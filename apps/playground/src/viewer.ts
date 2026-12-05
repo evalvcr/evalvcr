@@ -114,7 +114,50 @@ function getTimelineSummary(artifact: LoadedArtifact) {
   return buildTimelineFromCassette(artifact.actual);
 }
 
-function filterEntries(
+export const TIMELINE_CSV_COLUMNS = [
+  "id",
+  "kind",
+  "label",
+  "sublabel",
+  "startMs",
+  "durationMs",
+  "status",
+  "tokens",
+  "costUsd",
+] as const;
+
+export function escapeCsvField(value: string | number | undefined | null): string {
+  if (value === undefined || value === null) {
+    return "";
+  }
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replaceAll('"', '""')}"`;
+  }
+  return str;
+}
+
+export function serializeTimelineCsv(entries: readonly TimelineEntry[]): string {
+  const header = TIMELINE_CSV_COLUMNS.join(",");
+  const rows = entries.map((entry) =>
+    [
+      entry.id,
+      entry.kind,
+      entry.label,
+      entry.sublabel,
+      entry.startMs,
+      entry.durationMs,
+      entry.status,
+      entry.tokens,
+      entry.costUsd,
+    ]
+      .map(escapeCsvField)
+      .join(",")
+  );
+  return [header, ...rows].join("\r\n");
+}
+
+export function filterEntries(
   entries: TimelineEntry[],
   filter: SpanFilter,
   query: string
@@ -334,7 +377,18 @@ function renderTimelineSection(state: PlaygroundState): string {
         />
         <span class="kbd search-kbd">/</span>
       </div>
-      <div class="filter-pills">${filterButtons}</div>
+      <div class="waterfall-toolbar-actions">
+        <div class="filter-pills">${filterButtons}</div>
+        <button
+          type="button"
+          class="btn btn-xs"
+          data-action="export-csv"
+          title="Export currently filtered spans as CSV"
+          ${visible.length === 0 ? "disabled" : ""}
+        >
+          ${ICONS.download} Export CSV
+        </button>
+      </div>
     </div>
 
     <div class="split-pane">
@@ -1438,6 +1492,24 @@ export function mountPlayground(root: HTMLElement): void {
             buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel)
           );
           void copyText(svg, "SVG");
+        } else if (action === "export-csv") {
+          const visible = filterEntries(
+            getTimelineSummary(state.artifact).entries,
+            state.spanFilter,
+            state.spanQuery
+          );
+          const csv = serializeTimelineCsv(visible);
+          const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = "evalvcr-timeline.csv";
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+          setToast(`Exported ${visible.length} spans to evalvcr-timeline.csv`);
+          render();
         } else if (action === "download-svg") {
           const svg = generateSvgBadge(
             buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel)

@@ -36,6 +36,13 @@ import {
   buildTimelineFromCassette,
   buildTimelineFromReport,
 } from "../src/timeline";
+import type { TimelineEntry } from "../src/types";
+import {
+  TIMELINE_CSV_COLUMNS,
+  escapeCsvField,
+  filterEntries,
+  serializeTimelineCsv,
+} from "../src/viewer";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const playgroundRoot = resolve(testDir, "..");
@@ -276,5 +283,57 @@ describe("Markdown PR summary & SVG badge generation", () => {
     for (const content of [indexHtml, viewerTs]) {
       expect(content).not.toMatch(/\$0\b|zero-cost|free tier|0\/month/i);
     }
+  });
+
+  it("serializes filtered TimelineEntry rows to RFC-4180 CSV with proper escaping", () => {
+    const entries: TimelineEntry[] = [
+      {
+        id: "span-1",
+        kind: "llm",
+        label: 'chat, "gpt-4o"',
+        sublabel: "line1\nline2",
+        depth: 0,
+        startMs: 10,
+        durationMs: 245,
+        status: "ok",
+        tokens: 512,
+        costUsd: 0.0025,
+        detail: {},
+      },
+      {
+        id: "span-2",
+        kind: "tool",
+        label: "lookup_user",
+        sublabel: "err\r\ndetail",
+        depth: 1,
+        startMs: 260,
+        durationMs: 40,
+        status: "error",
+        detail: {},
+      },
+    ];
+
+    expect(escapeCsvField("plain")).toBe("plain");
+    expect(escapeCsvField('a, "b"\nc')).toBe('"a, ""b""\nc"');
+    expect(escapeCsvField(undefined)).toBe("");
+
+    const fullCsv = serializeTimelineCsv(entries);
+    expect(fullCsv).toBe(
+      [
+        TIMELINE_CSV_COLUMNS.join(","),
+        'span-1,llm,"chat, ""gpt-4o""","line1\nline2",10,245,ok,512,0.0025',
+        'span-2,tool,lookup_user,"err\r\ndetail",260,40,error,,',
+      ].join("\r\n")
+    );
+
+    const filtered = filterEntries(entries, "error", "");
+    expect(filtered).toHaveLength(1);
+    const filteredCsv = serializeTimelineCsv(filtered);
+    expect(filteredCsv).toBe(
+      [
+        "id,kind,label,sublabel,startMs,durationMs,status,tokens,costUsd",
+        'span-2,tool,lookup_user,"err\r\ndetail",260,40,error,,',
+      ].join("\r\n")
+    );
   });
 });

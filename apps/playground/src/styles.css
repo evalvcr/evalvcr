@@ -767,6 +767,13 @@ textarea.mono-input,
   background: var(--surface-2);
 }
 
+.waterfall-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .search-box {
   position: relative;
   display: flex;
