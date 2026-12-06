@@ -21,14 +21,6 @@ function makeTempDir(): string {
   return dir;
 }
 
-function findPython(): string | null {
-  for (const bin of ["python3", "python"]) {
-    const check = spawnSync(bin, ["--version"], { encoding: "utf8" });
-    if (check.status === 0) return bin;
-  }
-  return null;
-}
-
 async function collectAsync<T>(iter: AsyncIterable<T>): Promise<T[]> {
   const out: T[] = [];
   for await (const item of iter) {
@@ -288,8 +280,10 @@ describe("OpenAI & Anthropic streaming VCR replay", () => {
   });
 
   it("replays a TypeScript-recorded OpenAI stream strictly in Python wrap_client", async () => {
-    const py = findPython();
-    if (!py) return;
+    const pyExe = ["python3", "python"].find(
+      (cmd) => spawnSync(cmd, ["--version"], { encoding: "utf8" }).status === 0
+    );
+    if (!pyExe) return;
 
     const dir = makeTempDir();
     await withVCR({ name: "stream-interop", cassetteDir: dir, mode: "record" }, async (vcr) => {
@@ -298,11 +292,10 @@ describe("OpenAI & Anthropic streaming VCR replay", () => {
           chat: {
             completions: {
               async create() {
-                async function* gen() {
+                return (async function* () {
                   yield { choices: [{ delta: { content: "cross-" } }] };
                   yield { choices: [{ delta: { content: "lang" }, finish_reason: "stop" }] };
-                }
-                return gen();
+                })();
               },
             },
           },
@@ -318,28 +311,21 @@ describe("OpenAI & Anthropic streaming VCR replay", () => {
       );
     });
 
-    const pyScript = [
-      "import json, sys",
-      "from types import SimpleNamespace",
-      "from evalvcr import CassetteVCR, wrap_client",
-      "def fail(**_k): raise RuntimeError('live forbidden')",
-      "dead = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=fail)))",
-      "with CassetteVCR('stream-interop', cassette_dir=sys.argv[1], mode='strict') as vcr:",
-      "    oa = wrap_client(vcr, dead, adapter='openai')",
-      "    chunks = list(oa.chat.completions.create(model='gpt-4o-mini', stream=True, messages=[{'role': 'user', 'content': 'say hi'}]))",
-      "print(json.dumps(chunks))",
-    ].join("\n");
-
-    const proc = spawnSync(py, ["-c", pyScript, dir], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PYTHONPATH: process.env.PYTHONPATH
-          ? `${pySrcPath}${process.platform === "win32" ? ";" : ":"}${process.env.PYTHONPATH}`
-          : pySrcPath,
-        PYTHONIOENCODING: "utf-8",
-      },
-    });
+    const sep = process.platform === "win32" ? ";" : ":";
+    const pyEnv = {
+      ...process.env,
+      PYTHONPATH: [pySrcPath, process.env.PYTHONPATH].filter(Boolean).join(sep),
+      PYTHONIOENCODING: "utf-8",
+    };
+    const inlinePy =
+      "import json, sys; from types import SimpleNamespace; " +
+      "from evalvcr import CassetteVCR, wrap_client; " +
+      "dead = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_k: (_ for _ in ()).throw(RuntimeError('live'))))); " +
+      "vcr = CassetteVCR('stream-interop', cassette_dir=sys.argv[1], mode='strict'); " +
+      "oa = wrap_client(vcr, dead, adapter='openai'); " +
+      "chunks = list(oa.chat.completions.create(model='gpt-4o-mini', stream=True, messages=[{'role':'user','content':'say hi'}])); " +
+      "vcr.verify_complete(); print(json.dumps(chunks))";
+    const proc = spawnSync(pyExe, ["-c", inlinePy, dir], { encoding: "utf8", env: pyEnv });
     expect(proc.status, proc.stderr).toBe(0);
     const chunks = JSON.parse(proc.stdout) as Array<{ choices: Array<{ delta: { content: string } }> }>;
     expect(chunks.map((c) => c.choices[0]!.delta.content).join("")).toBe("cross-lang");

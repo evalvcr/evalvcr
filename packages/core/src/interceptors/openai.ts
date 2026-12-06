@@ -6,6 +6,12 @@ import type {
   CassetteToolCall,
   VCRController,
 } from "../types.js";
+import {
+  collectAsyncChunks,
+  getRecordedStreamChunks,
+  isAsyncIterable,
+  replayAsyncChunks,
+} from "./stream-utils.js";
 
 export interface OpenAIClientLike {
   chat?: {
@@ -26,23 +32,6 @@ export interface OpenAIClientLike {
     [key: string]: unknown;
   };
   [key: string]: unknown;
-}
-
-function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    Symbol.asyncIterator in value &&
-    typeof (value as Record<symbol, unknown>)[Symbol.asyncIterator] === "function"
-  );
-}
-
-async function* replayAsyncChunks(
-  chunks: ReadonlyArray<unknown>
-): AsyncIterable<unknown> {
-  for (const chunk of chunks) {
-    yield chunk;
-  }
 }
 
 function extractOpenAIStreamChunk(rec: Record<string, unknown>): {
@@ -109,12 +98,7 @@ async function collectOpenAIStream(raw: unknown): Promise<{
   };
   usage?: CassetteInteractionUsageV1;
 }> {
-  const chunks: unknown[] = [];
-  if (isAsyncIterable(raw)) {
-    for await (const chunk of raw) {
-      chunks.push(chunk);
-    }
-  }
+  const chunks = await collectAsyncChunks(raw);
   const meta = extractStreamTextAndMeta(chunks);
   return {
     response: {
@@ -127,18 +111,6 @@ async function collectOpenAIStream(raw: unknown): Promise<{
     },
     ...(meta.usage ? { usage: meta.usage } : {}),
   };
-}
-
-function getRecordedChunks(interaction: {
-  response: { body?: unknown; sdk?: { chunks?: unknown[] } };
-}): ReadonlyArray<unknown> {
-  if (Array.isArray(interaction.response.sdk?.chunks)) {
-    return interaction.response.sdk.chunks;
-  }
-  if (Array.isArray(interaction.response.body)) {
-    return interaction.response.body;
-  }
-  return [];
 }
 
 function extractOpenAIUsage(
@@ -278,7 +250,7 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
                     });
 
                     if (isStream || Array.isArray(interaction.response.sdk?.chunks)) {
-                      return replayAsyncChunks(getRecordedChunks(interaction));
+                      return replayAsyncChunks(getRecordedStreamChunks(interaction));
                     }
 
                     if (
@@ -373,7 +345,7 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
               });
 
               if (isStream || Array.isArray(interaction.response.sdk?.chunks)) {
-                return replayAsyncChunks(getRecordedChunks(interaction));
+                return replayAsyncChunks(getRecordedStreamChunks(interaction));
               }
 
               if (

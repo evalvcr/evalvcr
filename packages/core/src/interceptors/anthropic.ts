@@ -6,6 +6,12 @@ import type {
   CassetteToolCall,
   VCRController,
 } from "../types.js";
+import {
+  collectAsyncChunks,
+  getRecordedStreamChunks,
+  isAsyncIterable,
+  replayAsyncChunks,
+} from "./stream-utils.js";
 
 export interface AnthropicClientLike {
   messages: {
@@ -20,23 +26,6 @@ export interface AnthropicClientLike {
     [key: string]: unknown;
   };
   [key: string]: unknown;
-}
-
-function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    Symbol.asyncIterator in value &&
-    typeof (value as Record<symbol, unknown>)[Symbol.asyncIterator] === "function"
-  );
-}
-
-async function* replayAnthropicChunks(
-  chunks: ReadonlyArray<unknown>
-): AsyncIterable<Record<string, unknown>> {
-  for (const chunk of chunks) {
-    yield chunk as Record<string, unknown>;
-  }
 }
 
 function extractAnthropicStreamEvent(ev: Record<string, unknown>): {
@@ -115,12 +104,7 @@ async function collectAnthropicStream(raw: unknown): Promise<{
   };
   usage?: CassetteInteractionUsageV1;
 }> {
-  const chunks: unknown[] = [];
-  if (isAsyncIterable(raw)) {
-    for await (const chunk of raw) {
-      chunks.push(chunk);
-    }
-  }
+  const chunks = await collectAsyncChunks(raw);
   const meta = extractAnthropicStreamMeta(chunks);
   return {
     response: {
@@ -133,18 +117,6 @@ async function collectAnthropicStream(raw: unknown): Promise<{
     },
     ...(meta.usage ? { usage: meta.usage } : {}),
   };
-}
-
-function getRecordedAnthropicChunks(interaction: {
-  response: { body?: unknown; sdk?: { chunks?: unknown[] } };
-}): ReadonlyArray<unknown> {
-  if (Array.isArray(interaction.response.sdk?.chunks)) {
-    return interaction.response.sdk.chunks;
-  }
-  if (Array.isArray(interaction.response.body)) {
-    return interaction.response.body;
-  }
-  return [];
 }
 
 export interface ClaudeAgentRunnerLike {
@@ -263,7 +235,7 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
           });
 
           if (isStream || Array.isArray(interaction.response.sdk?.chunks)) {
-            return replayAnthropicChunks(getRecordedAnthropicChunks(interaction));
+            return replayAsyncChunks<Record<string, unknown>>(getRecordedStreamChunks(interaction));
           }
 
           if (
@@ -313,7 +285,7 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
               return collectAnthropicStream(raw);
             },
           });
-          for (const chunk of getRecordedAnthropicChunks(interaction)) {
+          for (const chunk of getRecordedStreamChunks(interaction)) {
             yield chunk as Record<string, unknown>;
           }
         };
