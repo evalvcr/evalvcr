@@ -94,6 +94,29 @@ const URL_CRED_SCHEMES: ReadonlySet<string> = new Set([
   "ssh",
 ]);
 
+export type ScrubbedValue<T> =
+  0 extends 1 & T
+    ? unknown
+    : T extends string | number | boolean | null | undefined | symbol | bigint
+      ? T
+      : T extends URL
+        ? string
+        : T extends Date | ArrayBufferView
+          ? T
+          : T extends Error
+            ? { name: string; message: string }
+            : T extends ReadonlySet<infer U>
+              ? Array<ScrubbedValue<U>>
+              : T extends ReadonlyMap<unknown, infer V>
+                ? Record<string, ScrubbedValue<V>>
+                : T extends Headers
+                  ? Record<string, string>
+                  : T extends ReadonlyArray<infer U>
+                    ? Array<ScrubbedValue<U>>
+                    : T extends object
+                      ? { [K in keyof T]: ScrubbedValue<T[K]> }
+                      : unknown;
+
 export interface ScrubDetailedResult<T> {
   value: T;
   redactedCount: number;
@@ -427,6 +450,24 @@ function redactEmails(input: string): { text: string; count: number } {
   return count === 0 ? { text: input, count: 0 } : { text: out + input.slice(cursor), count };
 }
 
+function redactCardCandidate(match: string): { text: string; matched: boolean } {
+  const digits = match.replace(/[ -]/g, "");
+  if (isKnownCardIin(digits) && passesLuhn(digits)) {
+    return { text: REDACTED_PII, matched: true };
+  }
+  for (let i = match.length - 1; i >= 0; i -= 1) {
+    const ch = match[i];
+    if (ch !== " " && ch !== "-") continue;
+    const prefix = match.slice(0, i);
+    const prefixDigits = prefix.replace(/[ -]/g, "");
+    if (prefixDigits.length < 13) break;
+    if (isKnownCardIin(prefixDigits) && passesLuhn(prefixDigits)) {
+      return { text: `${REDACTED_PII}${match.slice(i)}`, matched: true };
+    }
+  }
+  return { text: match, matched: false };
+}
+
 function recordRule(rules: string[], ruleId: string): void {
   if (!rules.includes(ruleId)) {
     rules.push(ruleId);
@@ -481,15 +522,15 @@ export function scrubTextDetailed(input: string): ScrubTextDetailedResult {
     return REDACTED_PII;
   });
 
-  // Step 6: Payment Cards (Luhn + IIN validated)
+  // Step 6: Payment Cards (Luhn + IIN validated, with shorter grouped-prefix fallback)
   current = current.replace(CARD_CANDIDATE_RE, (match) => {
-    const digits = match.replace(/[ -]/g, "");
-    if (!isKnownCardIin(digits) || !passesLuhn(digits)) {
+    const cardRes = redactCardCandidate(match);
+    if (!cardRes.matched) {
       return match;
     }
     redactedCount += 1;
     recordRule(rulesApplied, "payment-card");
-    return REDACTED_PII;
+    return cardRes.text;
   });
 
   // Step 7: Email Addresses (linear O(n) scan)
@@ -677,7 +718,7 @@ function isHeaderTupleArray(val: unknown): val is Array<[string, unknown]> {
 export function scrubValueDetailed<T>(
   value: T,
   fieldPrefix = ""
-): ScrubDetailedResult<T> {
+): ScrubDetailedResult<ScrubbedValue<T>> {
   let redactedCount = 0;
   const rulesApplied: string[] = [];
   const scrubbedFields: string[] = [];
@@ -783,11 +824,11 @@ export function scrubValueDetailed<T>(
     }
   };
 
-  const scrubbed = walk(value, fieldPrefix, 0) as T;
+  const scrubbed = walk(value, fieldPrefix, 0) as ScrubbedValue<T>;
   return { value: scrubbed, redactedCount, rulesApplied, scrubbedFields };
 }
 
-export function scrubValue<T>(value: T): T {
+export function scrubValue<T>(value: T): ScrubbedValue<T> {
   return scrubValueDetailed(value).value;
 }
 

@@ -14,7 +14,7 @@ const INTEGRITY_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   {
     label: "skipped-or-focused-test",
     pattern:
-      /\b(?:it|test|describe)\.(?:skip|only|todo|fixme|skipIf)(?:\.each)?\s*\(|\b(?:xit|xdescribe|fit|fdescribe)\s*\(/,
+      /\b(?:it|test|describe)\.(?:(?:skip|only|todo|fixme)(?:\.each)?\s*(?:\(|`)|skipIf\s*\((?!\s*false\s*\)))|\b(?:xit|xdescribe|fit|fdescribe)\s*\(/,
   },
   {
     label: "python-skipped-test",

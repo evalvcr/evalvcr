@@ -664,11 +664,12 @@ class CassetteVCR:
                     break
 
         if matched_index == -1:
-            target = (
-                scrubbed_req.value["target"]
-                if scrubbed_req is not None
-                else request["target"]
-            )
+            if self.scrub_enabled and hasattr(scrubbed_req, "value"):
+                target = scrubbed_req.value["target"]
+            elif isinstance(scrubbed_req, dict) and "target" in scrubbed_req:
+                target = scrubbed_req["target"]
+            else:
+                target = request["target"]
             raise CassetteMissError(
                 cassette_name=self.name,
                 kind=kind,

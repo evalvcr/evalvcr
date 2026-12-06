@@ -274,7 +274,7 @@ class _ReplayStream:
 
     @property
     def text_stream(self) -> Any:
-        for item in self._iter:
+        for item in self:
             if not isinstance(item, dict):
                 continue
             if item.get("type") == "content_block_delta":

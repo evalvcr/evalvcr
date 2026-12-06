@@ -134,15 +134,23 @@ describe("scrubber adversarial hardening", () => {
     expect(scrubbedOrphan).not.toContain("MIIEowIBAAKCAQEA9999");
   });
 
-  it("catches greedy-prefix cards, 19-digit grouped cards & underscore SSNs while preserving timestamps and dates", () => {
+  it("catches greedy-prefix cards, 19-digit grouped cards, invalid-19/valid-16 fallback & underscore SSNs while preserving timestamps and dates", () => {
     expect(scrubText("Qty 1 4111-1111-1111-1111")).toBe(`Qty 1 ${REDACTED_PII}`);
     expect(scrubText("Card 4000 0000 0000 0000 006")).toBe(`Card ${REDACTED_PII}`);
+    expect(scrubText("Card 4111 1111 1111 1111 006")).toBe(`Card ${REDACTED_PII} 006`);
+    expect(scrubText("id=4111111111111111006")).toBe("id=4111111111111111006");
     expect(scrubText("ssn_123-45-6789 card_4111111111111111")).toBe(
       `ssn_${REDACTED_PII} card_${REDACTED_PII}`
     );
     expect(scrubText("ts=1775000000006 date=2026-04-17 12-34-58")).toBe(
       "ts=1775000000006 date=2026-04-17 12-34-58"
     );
+
+    // Normalized return types: URL -> string, Set -> array
+    const scrubbedUrl: string = scrubValueDetailed(new URL("https://api.example.com?key=secret_123")).value;
+    expect(scrubbedUrl).toBe(`https://api.example.com/?key=${REDACTED_SECRET}`);
+    const scrubbedSet: string[] = scrubValueDetailed(new Set(["alice@example.com"])).value;
+    expect(scrubbedSet).toEqual([REDACTED_PII]);
   });
 
   it("scrubs sensitive headers/keys, non-plain objects, circular refs, __proto__, and cassette metadata", () => {

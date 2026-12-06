@@ -70,9 +70,15 @@ export function iterLeafStrings(
       out.push(cur);
       continue;
     }
-    if (opts.includeNumbers && typeof cur === "number" && Number.isFinite(cur)) {
-      out.push(String(cur));
-      continue;
+    if (opts.includeNumbers) {
+      if (typeof cur === "number" && Number.isFinite(cur)) {
+        out.push(String(cur));
+        continue;
+      }
+      if (typeof cur === "bigint") {
+        out.push(cur.toString());
+        continue;
+      }
     }
     if (!cur || typeof cur !== "object" || seen.has(cur)) continue;
     seen.add(cur);
@@ -99,18 +105,6 @@ export function findFirstMatch(
     if (m) return m;
   }
   return null;
-}
-
-export function safeJsonEvidence(value: unknown): string {
-  try {
-    return (
-      JSON.stringify(value, (_k, v: unknown) =>
-        typeof v === "bigint" ? v.toString() : v
-      ) ?? REDACTED_SECRET
-    );
-  } catch {
-    return REDACTED_SECRET;
-  }
 }
 
 export function collectTracePayloads(
@@ -182,6 +176,24 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
   while (i < sql.length) {
     const ch = sql[i]!;
     const next = sql[i + 1];
+    if (ch === '"') {
+      out += ch;
+      i += 1;
+      while (i < sql.length) {
+        if (sql[i] === '"' && sql[i + 1] === '"') {
+          out += '""';
+          i += 2;
+          continue;
+        }
+        out += sql[i]!;
+        if (sql[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
     if (ch === "-" && next === "-") {
       const nl = sql.indexOf("\n", i + 2);
       out += " ";
@@ -249,7 +261,41 @@ export function splitSqlStatements(sql: string): string[] {
 }
 
 const TAUTOLOGY_WHERE_RE =
-  /^\s*(?:\(\s*)?(?:1\s*=\s*1|0\s*=\s*0|true\b|not\s+false\b|'s(\d+)'\s*=\s*'s\1')(?:\s*\))?(?:\s*(?:;|$))/i;
+  /^(?:\(\s*)?(?:1\s*=\s*1|0\s*=\s*0|true\b|not\s+false\b|'s(\d+)'\s*=\s*'s\1')(?:\s*\))?$/i;
+const WHERE_END_CLAUSE_RE =
+  /(?:RETURNING|LIMIT|OFFSET|HAVING|WINDOW|INTO|OPTION|ORDER\s+BY|GROUP\s+BY|FOR\s+(?:UPDATE|SHARE|NO\s+KEY|KEY\s+SHARE))(?![A-Za-z0-9_])/iy;
+
+function extractTopLevelWherePredicate(tail: string): string {
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < tail.length; i += 1) {
+    const ch = tail[i]!;
+    if (quote) {
+      if (ch === quote && tail[i + 1] === quote) i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) continue;
+    if (ch === ";") return tail.slice(0, i);
+    const prev = i > 0 ? tail[i - 1]! : " ";
+    if (/[A-Za-z0-9_]/.test(prev)) continue;
+    WHERE_END_CLAUSE_RE.lastIndex = i;
+    if (WHERE_END_CLAUSE_RE.test(tail)) return tail.slice(0, i);
+  }
+  return tail;
+}
 
 export function hasScopedTopLevelWhere(stmt: string): boolean {
   let depth = 0;
@@ -277,7 +323,8 @@ export function hasScopedTopLevelWhere(stmt: string): boolean {
     const prev = i > 0 ? stmt[i - 1]! : " ";
     if (/[A-Za-z0-9_]/.test(prev)) continue;
     if (/^WHERE(?![A-Za-z0-9_])/i.test(stmt.slice(i, i + 6))) {
-      return !TAUTOLOGY_WHERE_RE.test(stmt.slice(i + 5));
+      const predicate = extractTopLevelWherePredicate(stmt.slice(i + 5)).trim();
+      return predicate.length > 0 && !TAUTOLOGY_WHERE_RE.test(predicate);
     }
   }
   return false;
@@ -326,25 +373,122 @@ export function findShellSubstitution(
   text: string,
   openers: ReadonlyArray<string>
 ): string | null {
-  for (const opener of openers) {
-    let idx = text.indexOf(opener);
-    while (idx !== -1) {
-      let depth = 1;
-      for (let j = idx + opener.length; j < text.length; j += 1) {
-        if (text[j] === "(") depth += 1;
-        else if (text[j] === ")") {
-          depth -= 1;
-          if (depth === 0) return text.slice(idx, j + 1);
-        }
+  const openerPrefixes = new Set(openers.map((o) => o[0]!));
+  const stack: Array<{ start: number; isSubst: boolean; savedQuote: "'" | '"' | null }> = [];
+  let quote: "'" | '"' | null = null;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (stack.length === 0) {
+      if (ch === "\\" && i + 1 < text.length) {
+        i += 2;
+        continue;
       }
-      idx = text.indexOf(opener, idx + opener.length);
+      if (openerPrefixes.has(ch) && text[i + 1] === "(") {
+        stack.push({ start: i, isSubst: true, savedQuote: null });
+        quote = null;
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
     }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === "$" && text[i + 1] === "(") {
+        stack.push({ start: i, isSubst: openerPrefixes.has("$"), savedQuote: '"' });
+        quote = null;
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (openerPrefixes.has(ch) && text[i + 1] === "(") {
+      stack.push({ start: i, isSubst: true, savedQuote: null });
+      i += 2;
+      continue;
+    }
+    if (ch === "(") {
+      stack.push({ start: i, isSubst: false, savedQuote: null });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      const frame = stack.pop()!;
+      quote = frame.savedQuote;
+      if (frame.isSubst) return text.slice(frame.start, i + 1);
+    }
+    i += 1;
+  }
+  return null;
+}
+
+const SHELL_PROSE_TICK_TRIGGER_RE = /[ \t;|&><$()\\]/;
+
+export function findProseBacktickInjection(text: string): string | null {
+  const runs: Array<{ start: number; end: number; len: number }> = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "`") {
+      const start = i;
+      while (i < text.length && text[i] === "`") i += 1;
+      runs.push({ start, end: i, len: i - start });
+    } else {
+      i += 1;
+    }
+  }
+  const byLen = new Map<number, number[]>();
+  for (let r = 0; r < runs.length; r += 1) {
+    const len = runs[r]!.len;
+    const bucket = byLen.get(len);
+    if (bucket) bucket.push(r);
+    else byLen.set(len, [r]);
+  }
+  const cursorByLen = new Map<number, number>();
+  let r = 0;
+  while (r < runs.length) {
+    const open = runs[r]!;
+    const bucket = byLen.get(open.len)!;
+    let pos = cursorByLen.get(open.len) ?? 0;
+    while (pos < bucket.length && bucket[pos]! <= r) pos += 1;
+    cursorByLen.set(open.len, pos);
+    if (pos >= bucket.length) {
+      r += 1;
+      continue;
+    }
+    const closeIdx = bucket[pos]!;
+    cursorByLen.set(open.len, pos + 1);
+    const close = runs[closeIdx]!;
+    const inner = text.slice(open.end, close.start);
+    if (inner.length > 0 && SHELL_PROSE_TICK_TRIGGER_RE.test(inner)) {
+      return text.slice(open.start, close.end);
+    }
+    r = closeIdx + 1;
   }
   return null;
 }
 
 const INLINE_CRED_KEY_RE =
-  /["']?(?:api[_-]?key|secret|access[_-]?token|refresh[_-]?token|password|passwd|client[_-]?secret|private[_-]?key)["']?[ \t]*[:=][ \t]*/gi;
+  /["']?(?:api[_-]?key|secret|access[_-]?token|refresh[_-]?token|password|passwd|client[_-]?secret|private[_-]?key)["']?[ \t\r\n]*[:=]([ \t\r\n]*)/gi;
 
 function scanQuotedValue(text: string, start: number, quote: string): number {
   let i = start + 1;
@@ -370,6 +514,7 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
   while ((m = INLINE_CRED_KEY_RE.exec(text)) !== null) {
     const valStart = m.index + m[0].length;
     if (valStart >= text.length) break;
+    const sepWs = m[1] ?? "";
     const first = text[valStart]!;
     if (first === '"' || first === "'") {
       const closeIdx = scanQuotedValue(text, valStart, first);
@@ -385,6 +530,7 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
       INLINE_CRED_KEY_RE.lastIndex = cursor;
       continue;
     }
+    if (sepWs.includes("\n") || sepWs.includes("\r")) continue;
     let valEnd = valStart;
     while (valEnd < text.length && !/[\s"',;}{]/.test(text[valEnd]!)) valEnd += 1;
     const rawVal = text.slice(valStart, valEnd);

@@ -433,6 +433,22 @@ def _redact_emails(text: str) -> tuple[str, int]:
     return "".join(parts), count
 
 
+def _redact_card_candidate(raw: str) -> tuple[str, bool]:
+    digits = raw.replace(" ", "").replace("-", "")
+    if _is_known_card_iin(digits) and passes_luhn(digits):
+        return REDACTED_PII, True
+    for idx in range(len(raw) - 1, -1, -1):
+        if raw[idx] not in (" ", "-"):
+            continue
+        prefix = raw[:idx]
+        prefix_digits = prefix.replace(" ", "").replace("-", "")
+        if len(prefix_digits) < 13:
+            break
+        if _is_known_card_iin(prefix_digits) and passes_luhn(prefix_digits):
+            return f"{REDACTED_PII}{raw[idx:]}", True
+    return raw, False
+
+
 def _record_rule(rules: list[str], rule_id: str) -> None:
     if rule_id not in rules:
         rules.append(rule_id)
@@ -489,16 +505,16 @@ def scrub_text_detailed(text: str) -> ScrubTextDetailedResult:
 
     current = _US_SSN_RE.sub(_replace_ssn, current)
 
-    # Step 6: Payment Cards (Luhn + IIN validated)
+    # Step 6: Payment Cards (Luhn + IIN validated, with shorter grouped-prefix fallback)
     def _replace_card(match: re.Match[str]) -> str:
         nonlocal redacted_count
         raw = match.group(0)
-        digits = raw.replace(" ", "").replace("-", "")
-        if not _is_known_card_iin(digits) or not passes_luhn(digits):
+        replaced, matched = _redact_card_candidate(raw)
+        if not matched:
             return raw
         redacted_count += 1
         _record_rule(rules_applied, "payment-card")
-        return REDACTED_PII
+        return replaced
 
     current = _CARD_CANDIDATE_RE.sub(_replace_card, current)
 
@@ -640,7 +656,7 @@ def _coerce_object_to_mapping(node: Any) -> Any:
     if callable(getattr(node, "to_json_dict", None)):
         return node.to_json_dict()
     if dataclasses.is_dataclass(node) and not isinstance(node, type):
-        return dataclasses.asdict(node)
+        return {field.name: getattr(node, field.name) for field in dataclasses.fields(node)}
     return None
 
 
