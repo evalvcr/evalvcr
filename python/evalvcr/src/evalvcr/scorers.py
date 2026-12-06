@@ -1408,21 +1408,25 @@ def _iter_annotated_arg_strings(
             items = list(cur.items())
             for k, v in reversed(items):
                 child_sensitive = sensitive or (isinstance(k, str) and is_sensitive_field_key(k))
-                if isinstance(k, str) and k.lower() == "headers" and _is_header_pair_list(v):
-                    v_id = id(v)
-                    if v_id not in visited:
-                        visited.add(v_id)
-                        for pair in reversed(v):
-                            p_id = id(pair)
-                            if p_id in visited:
-                                continue
-                            visited.add(p_id)
-                            hk, hv = pair
-                            pair_sensitive = child_sensitive or is_sensitive_field_key(hk)
-                            if not (skip_sensitive_values and pair_sensitive):
-                                stack.append((hv, pair_sensitive))
-                            if include_keys:
-                                stack.append((hk, sensitive))
+                if (
+                    isinstance(k, str)
+                    and k.lower() == "headers"
+                    and isinstance(v, (list, tuple))
+                    and id(v) not in visited
+                    and _is_header_pair_list(v)
+                ):
+                    visited.add(id(v))
+                    for pair in reversed(v):
+                        p_id = id(pair)
+                        if p_id in visited:
+                            continue
+                        visited.add(p_id)
+                        hk, hv = pair
+                        pair_sensitive = child_sensitive or is_sensitive_field_key(hk)
+                        if not (skip_sensitive_values and pair_sensitive):
+                            stack.append((hv, pair_sensitive))
+                        if not (skip_sensitive_values and child_sensitive):
+                            stack.append((hk, child_sensitive))
                 elif not (skip_sensitive_values and child_sensitive):
                     stack.append((v, child_sensitive))
                 if include_keys and isinstance(k, str):

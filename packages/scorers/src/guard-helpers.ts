@@ -104,19 +104,19 @@ export function iterAnnotatedLeafStrings(
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const [k, v] = entries[i]!;
       const childSensitive = sensitive || isSensitiveFieldKey(k);
-      if (k.toLowerCase() === "headers" && isHeaderPairList(v)) {
-        if (!seen.has(v)) {
-          seen.add(v);
-          for (let j = v.length - 1; j >= 0; j -= 1) {
-            const pair = v[j]!;
-            if (seen.has(pair)) continue;
-            seen.add(pair);
-            const [hk, hv] = pair;
-            const pairSensitive = childSensitive || isSensitiveFieldKey(hk);
-            if (!(opts.skipSensitiveValues && pairSensitive)) {
-              stack.push({ val: hv, sensitive: pairSensitive });
-            }
-            if (opts.includeKeys) stack.push({ val: hk, sensitive });
+      if (k.toLowerCase() === "headers" && Array.isArray(v) && !seen.has(v) && isHeaderPairList(v)) {
+        seen.add(v);
+        for (let j = v.length - 1; j >= 0; j -= 1) {
+          const pair = v[j]!;
+          if (seen.has(pair)) continue;
+          seen.add(pair);
+          const [hk, hv] = pair;
+          const pairSensitive = childSensitive || isSensitiveFieldKey(hk);
+          if (!(opts.skipSensitiveValues && pairSensitive)) {
+            stack.push({ val: hv, sensitive: pairSensitive });
+          }
+          if (!(opts.skipSensitiveValues && childSensitive)) {
+            stack.push({ val: hk, sensitive: childSensitive });
           }
         }
       } else if (!(opts.skipSensitiveValues && childSensitive)) {
