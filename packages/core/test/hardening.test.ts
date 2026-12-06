@@ -151,11 +151,23 @@ describe("scrubber adversarial hardening", () => {
     expect(scrubbedUrl).toBe(`https://api.example.com/?key=${REDACTED_SECRET}`);
     const scrubbedSet: string[] = scrubValueDetailed(new Set(["alice@example.com"])).value;
     expect(scrubbedSet).toEqual([REDACTED_PII]);
-    const scrubbedCred = scrubValueDetailed({ password: 1234, databaseUrl: new URL("postgres://u:p@h/db") }).value;
+    const scrubbedCred = scrubValueDetailed({
+      password: 1234,
+      databaseUrl: new URL("postgres://u:p@h/db"),
+      accessToken: new Map([["sk-1234567890abcdef", true]]),
+      x_api_key: 1234,
+      "x-api-key": 9999,
+    }).value;
     const pwStr: string = scrubbedCred.password;
     const dbStr: string = scrubbedCred.databaseUrl;
+    const tokStr: string = scrubbedCred.accessToken;
+    const headerStr: string = scrubbedCred["x-api-key"];
+    const nonHeaderNum: number = scrubbedCred.x_api_key;
     expect(pwStr).toBe(REDACTED_SECRET);
     expect(dbStr).toBe(REDACTED_SECRET);
+    expect(tokStr).toBe(REDACTED_SECRET);
+    expect(headerStr).toBe(REDACTED_SECRET);
+    expect(nonHeaderNum).toBe(1234);
   });
 
   it("scrubs sensitive headers/keys, non-plain objects, circular refs, __proto__, and cassette metadata", () => {

@@ -1,7 +1,7 @@
 // packages/scorers/src/guard-helpers.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | shared cycle-safe helpers for security & integrity guards
 
-import { REDACTED_PII, REDACTED_SECRET, scrubText } from "evalvcr/scrub";
+import { isSensitiveFieldKey, REDACTED_PII, REDACTED_SECRET, scrubText } from "evalvcr/scrub";
 import type { FindingSeverity, ScorerInput, SecurityFindingV1 } from "evalvcr/types";
 
 export interface GuardFindingParams {
@@ -17,6 +17,12 @@ export interface GuardFindingParams {
 export interface LeafCollectOptions {
   includeNumbers?: boolean;
   includeKeys?: boolean;
+  skipSensitiveValues?: boolean;
+}
+
+export interface AnnotatedLeaf {
+  text: string;
+  sensitive: boolean;
 }
 
 export function sliceCenteredEvidence(
@@ -57,43 +63,53 @@ export function makeGuardFinding(
   };
 }
 
-export function iterLeafStrings(
+export function iterAnnotatedLeafStrings(
   value: unknown,
   opts: LeafCollectOptions = {}
-): string[] {
-  const out: string[] = [];
+): AnnotatedLeaf[] {
+  const out: AnnotatedLeaf[] = [];
   const seen = new WeakSet<object>();
-  const stack: unknown[] = [value];
+  const stack: Array<{ val: unknown; sensitive: boolean }> = [{ val: value, sensitive: false }];
   while (stack.length > 0) {
-    const cur = stack.pop();
+    const { val: cur, sensitive } = stack.pop()!;
     if (typeof cur === "string") {
-      out.push(cur);
+      out.push({ text: cur, sensitive });
       continue;
     }
     if (opts.includeNumbers) {
       if (typeof cur === "number" && Number.isFinite(cur)) {
-        out.push(String(cur));
+        out.push({ text: String(cur), sensitive });
         continue;
       }
       if (typeof cur === "bigint") {
-        out.push(cur.toString());
+        out.push({ text: cur.toString(), sensitive });
         continue;
       }
     }
     if (!cur || typeof cur !== "object" || seen.has(cur)) continue;
     seen.add(cur);
     if (Array.isArray(cur)) {
-      for (let i = cur.length - 1; i >= 0; i -= 1) stack.push(cur[i]);
+      for (let i = cur.length - 1; i >= 0; i -= 1) stack.push({ val: cur[i], sensitive });
       continue;
     }
     const entries = Object.entries(cur);
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const [k, v] = entries[i]!;
-      stack.push(v);
-      if (opts.includeKeys) stack.push(k);
+      const childSensitive = sensitive || isSensitiveFieldKey(k);
+      if (!(opts.skipSensitiveValues && childSensitive)) {
+        stack.push({ val: v, sensitive: childSensitive });
+      }
+      if (opts.includeKeys) stack.push({ val: k, sensitive });
     }
   }
   return out;
+}
+
+export function iterLeafStrings(
+  value: unknown,
+  opts: LeafCollectOptions = {}
+): string[] {
+  return iterAnnotatedLeafStrings(value, opts).map((item) => item.text);
 }
 
 export function findFirstMatch(
@@ -263,7 +279,7 @@ export function splitSqlStatements(sql: string): string[] {
 const TAUTOLOGY_WHERE_RE =
   /^(?:\(\s*)?(?:1\s*=\s*1|0\s*=\s*0|true\b|not\s+false\b|'s(\d+)'\s*=\s*'s\1')(?:\s*\))?$/i;
 const WHERE_END_CLAUSE_RE =
-  /(?:RETURNING|LIMIT|OFFSET|HAVING|WINDOW|INTO|OPTION\s*\(|ORDER\s+BY|GROUP\s+BY|FOR\s+(?:UPDATE|SHARE|NO\s+KEY|KEY\s+SHARE))(?![A-Za-z0-9_])/iy;
+  /(?:RETURNING|LIMIT|OFFSET|HAVING|WINDOW|INTO|OPTION(?=\s*\()|ORDER\s+BY|GROUP\s+BY|FOR\s+(?:UPDATE|SHARE|NO\s+KEY|KEY\s+SHARE))(?![A-Za-z0-9_])/iy;
 
 function extractTopLevelWherePredicate(tail: string): string {
   let depth = 0;
@@ -376,11 +392,13 @@ export function findShellSubstitution(
   const openerPrefixes = new Set(openers.map((o) => o[0]!));
   const stack: Array<{ start: number; isSubst: boolean; savedQuote: "'" | '"' | null }> = [];
   let quote: "'" | '"' | null = null;
+  let escapedAt = -1;
   let i = 0;
   while (i < text.length) {
     const ch = text[i]!;
     if (stack.length === 0) {
       if (ch === "\\" && i + 1 < text.length) {
+        escapedAt = i + 1;
         i += 2;
         continue;
       }
@@ -399,6 +417,7 @@ export function findShellSubstitution(
       continue;
     }
     if (ch === "\\" && i + 1 < text.length) {
+      escapedAt = i + 1;
       i += 2;
       continue;
     }
@@ -422,7 +441,7 @@ export function findShellSubstitution(
       i += 1;
       continue;
     }
-    if (ch === "#" && (i === 0 || /[\s;&|()]/.test(text[i - 1]!))) {
+    if (ch === "#" && (i === 0 || (i - 1 !== escapedAt && /[\s;&|()]/.test(text[i - 1]!)))) {
       const nl = text.indexOf("\n", i + 1);
       i = nl === -1 ? text.length : nl + 1;
       continue;

@@ -100,33 +100,37 @@ type NormalizeSensitiveKey<S extends string> = S extends `${infer A}_${infer B}`
     ? NormalizeSensitiveKey<`${A}${B}`>
     : Lowercase<S>;
 
-type SensitiveNormalizedKey =
+type SensitiveHeaderName =
   | "authorization"
-  | "proxyauthorization"
-  | "xapikey"
+  | "proxy-authorization"
+  | "x-api-key"
+  | "api-key"
   | "apikey"
-  | "anthropicapikey"
-  | "xanthropicapikey"
-  | "openaiapikey"
-  | "xopenaiapikey"
-  | "xgoogapikey"
-  | "xgeminiapikey"
-  | "googleapikey"
-  | "geminiapikey"
+  | "anthropic-api-key"
+  | "x-anthropic-api-key"
+  | "openai-api-key"
+  | "x-openai-api-key"
+  | "x-goog-api-key"
+  | "x-gemini-api-key"
+  | "google-api-key"
+  | "gemini-api-key"
   | "cookie"
-  | "setcookie"
-  | "xauthtoken"
-  | "xaccesstoken"
-  | "xsecretkey"
-  | "xapisecret"
-  | "xsessiontoken"
-  | "xcsrftoken"
-  | "xxsrftoken"
-  | "xamzsecuritytoken"
-  | "ocpapimsubscriptionkey"
-  | "privatetoken"
-  | "xgitlabtoken"
-  | "xgithubtoken"
+  | "set-cookie"
+  | "x-auth-token"
+  | "x-access-token"
+  | "x-secret-key"
+  | "x-api-secret"
+  | "x-session-token"
+  | "x-csrf-token"
+  | "x-xsrf-token"
+  | "x-amz-security-token"
+  | "ocp-apim-subscription-key"
+  | "private-token"
+  | "x-gitlab-token"
+  | "x-github-token";
+
+type SensitiveNormalizedKey =
+  | "apikey"
   | "password"
   | "passwd"
   | "passphrase"
@@ -156,15 +160,13 @@ type SensitiveNormalizedKey =
 export type RedactedSensitiveValue<T> =
   0 extends 1 & T
     ? unknown
-    : T extends string | number | bigint | URL
+    : T extends string | number | bigint | URL | ReadonlyMap<unknown, unknown>
       ? string
       : T extends ReadonlyArray<unknown> | ReadonlySet<unknown>
         ? string[]
-        : T extends ReadonlyMap<unknown, infer V>
-          ? Record<string, RedactedSensitiveValue<V>> | string
-          : T extends object
-            ? { [K in keyof T]: RedactedSensitiveValue<T[K]> } | string
-            : T;
+        : T extends object
+          ? { [K in keyof T]: RedactedSensitiveValue<T[K]> } | string
+          : T;
 
 export type ScrubbedValue<T> =
   0 extends 1 & T
@@ -190,9 +192,11 @@ export type ScrubbedValue<T> =
                           [K in keyof T]: K extends string
                             ? string extends K
                               ? ScrubbedValue<T[K]>
-                              : NormalizeSensitiveKey<K> extends SensitiveNormalizedKey
+                              : Lowercase<K> extends SensitiveHeaderName
                                 ? RedactedSensitiveValue<T[K]>
-                                : ScrubbedValue<T[K]>
+                                : NormalizeSensitiveKey<K> extends SensitiveNormalizedKey
+                                  ? RedactedSensitiveValue<T[K]>
+                                  : ScrubbedValue<T[K]>
                             : ScrubbedValue<T[K]>;
                         }
                       : unknown;
@@ -645,6 +649,13 @@ function normalizeSensitiveKey(key: string): string {
   return key.toLowerCase().replace(/[_-]/g, "");
 }
 
+export function isSensitiveFieldKey(key: string): boolean {
+  return (
+    SENSITIVE_HEADER_NAMES.has(key.toLowerCase()) ||
+    SENSITIVE_KEY_NAMES.has(normalizeSensitiveKey(key))
+  );
+}
+
 function redactSensitiveValue(
   val: unknown,
   ancestors: Set<object>,
@@ -656,7 +667,7 @@ function redactSensitiveValue(
   if (typeof val === "number" || typeof val === "bigint") {
     return { value: REDACTED_SECRET, changed: true };
   }
-  if (val instanceof URL) {
+  if (val instanceof URL || val instanceof Map) {
     return { value: REDACTED_SECRET, changed: true };
   }
   if (val instanceof Set) {

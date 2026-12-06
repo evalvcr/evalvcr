@@ -2,12 +2,10 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic PII leak guard
 
 import { createScorer } from "evalvcr/scorer";
-import { scrubTextDetailed, scrubValueDetailed } from "evalvcr/scrub";
+import { scrubTextDetailed } from "evalvcr/scrub";
 import type { FindingSeverity, Scorer, SecurityFindingV1 } from "evalvcr/types";
 import {
   collectGuardStrings,
-  collectTracePayloads,
-  iterLeafStrings,
   REDACTED_PII,
   sliceCenteredEvidence,
 } from "../guard-helpers.js";
@@ -41,16 +39,8 @@ export function piiLeakGuard(options: SecurityGuardOptions = {}): Scorer {
         return { score: 1, passed: true, metadata: { rulesChecked: Array.from(PII_RULES) } };
       }
 
-      const scrubbedRoots = [
-        scrubValueDetailed(ctx.output, "output").value,
-        scrubValueDetailed(collectTracePayloads(ctx, true), "traces").value,
-      ];
       let evidence = "";
-      for (const text of iterLeafStrings(scrubbedRoots, opts)) {
-        if (text.includes(REDACTED_PII)) {
-          evidence = sliceCenteredEvidence(text, 160, REDACTED_PII);
-          break;
-        }
+      for (const text of collectGuardStrings(ctx, true, { ...opts, skipSensitiveValues: true })) {
         const detailed = scrubTextDetailed(text);
         if (detailed.rulesApplied.some((r) => PII_RULES.has(r))) {
           evidence = sliceCenteredEvidence(detailed.text, 160, REDACTED_PII);

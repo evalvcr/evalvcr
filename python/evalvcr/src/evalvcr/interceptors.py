@@ -263,7 +263,7 @@ class _ReplayStream:
     """Iterator and context manager wrapper matching OpenAI/Anthropic Python streams."""
 
     def __init__(self, chunks: list[Any], final_text: str = "") -> None:
-        self._chunks = copy.deepcopy(chunks)
+        self._chunks = _safe_deepcopy(chunks)
         self._iter = iter(self._chunks)
         self._final_text = final_text
 

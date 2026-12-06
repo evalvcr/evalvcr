@@ -539,6 +539,10 @@ def _normalize_sensitive_key(key: str) -> str:
     return key.lower().replace("_", "").replace("-", "")
 
 
+def is_sensitive_field_key(key: str) -> bool:
+    return key.lower() in SENSITIVE_HEADER_NAMES or _normalize_sensitive_key(key) in _SENSITIVE_KEY_NAMES
+
+
 def _redact_sensitive_value(
     val: Any,
     ancestors: set[int],
