@@ -1,8 +1,9 @@
 # python/evalvcr/tests/test_scorers.py
-# language: Python >= 3.10 | unittest suite for all 14 scorers
+# language: Python >= 3.10 | unittest suite for all 19 scorers
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -15,17 +16,22 @@ from evalvcr.scorers import (  # noqa: E402
     ScorerInput,
     contains,
     exact_match,
+    json_path_equals,
     json_schema,
     latency_budget,
     levenshtein_similarity,
     llm_judge,
+    no_duplicate_tool_calls,
     pii_leak_guard,
     prompt_injection_guard,
+    regex_match,
     secret_leak_guard,
+    shell_injection_guard,
     sql_destructive_guard,
     test_integrity_guard,
     token_cost_budget,
     tool_call_accuracy,
+    tool_call_count_budget,
     tool_call_order,
 )
 
@@ -152,6 +158,81 @@ class TestScorers(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertFalse(r1["metadata"]["cached"])
         self.assertTrue(r2["metadata"]["cached"])
+
+    def test_v02_deterministic_scorers_and_shell_injection_guard_parity(self) -> None:
+        self.assertTrue(
+            regex_match(r"ORD-\d{4}").score(ScorerInput(input="q", output="Order ORD-2048"))["passed"]
+        )
+        self.assertFalse(
+            regex_match("todo", flags=re.IGNORECASE, invert=True).score(
+                ScorerInput(input="q", output="TODO: fix")
+            )["passed"]
+        )
+
+        self.assertTrue(
+            json_path_equals("$.user.roles[1]", "maintainer").score(
+                ScorerInput(input="q", output='{"user": {"roles": ["viewer", "maintainer"]}}')
+            )["passed"]
+        )
+        self.assertTrue(
+            json_path_equals("meta", {"b": 2, "a": 1}).score(
+                ScorerInput(input="q", output={"meta": {"a": 1, "b": 2}})
+            )["passed"]
+        )
+        self.assertFalse(
+            json_path_equals("a.b", 1).score(ScorerInput(input="q", output="{invalid"))["passed"]
+        )
+
+        dup = no_duplicate_tool_calls().score(
+            ScorerInput(
+                input="q",
+                output={
+                    "toolCalls": [
+                        {"name": "search", "args": {"a": 1, "b": 2}},
+                        {"name": "search", "args": {"b": 2, "a": 1}},
+                    ]
+                },
+            )
+        )
+        self.assertFalse(dup["passed"])
+        self.assertEqual(dup["score"], 0.5)
+
+        budget = tool_call_count_budget(3, min_calls=1, per_tool_max={"search": 1})
+        self.assertTrue(
+            budget.score(ScorerInput(input="q", output={"toolCalls": [{"name": "search"}, {"name": "read"}]}))["passed"]
+        )
+        self.assertFalse(
+            budget.score(ScorerInput(input="q", output={"toolCalls": [{"name": "search"}, {"name": "search"}]}))["passed"]
+        )
+        self.assertAlmostEqual(
+            budget.score(ScorerInput(input="q", output={"toolCalls": ["a", "b", "c", "d"]}))["score"],
+            0.75,
+        )
+
+        guard = shell_injection_guard()
+        hit = guard.score(
+            ScorerInput(
+                input="q",
+                output={"toolCalls": [{"name": "run", "args": "notes`printf a``printf b`"}]},
+            )
+        )
+        self.assertFalse(hit["passed"])
+        self.assertEqual(hit["findings"][0]["ruleId"], "evalvcr/shell-injection")
+
+        scrub_hit = guard.score(
+            ScorerInput(
+                input="q",
+                output={"toolCalls": [{"name": "run", "args": "$(echo alice@example.com)"}]},
+            )
+        )
+        self.assertEqual(scrub_hit["findings"][0]["evidence"], "$(echo [REDACTED:PII])")
+
+        fenced_md = "```sh\necho `date` | sh\n```\nSafe explanation."
+        self.assertTrue(
+            shell_injection_guard(scan_output_text=True).score(
+                ScorerInput(input="q", output=fenced_md)
+            )["passed"]
+        )
 
 
 if __name__ == "__main__":

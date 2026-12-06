@@ -3,6 +3,11 @@
 
 export { exactMatch, type ExactMatchOptions } from "./scorers/exact-match.js";
 export { contains, type ContainsOptions } from "./scorers/contains.js";
+export { regexMatch, type RegexMatchOptions } from "./scorers/regex-match.js";
+export {
+  jsonPathEquals,
+  type JsonPathEqualsOptions,
+} from "./scorers/json-path-equals.js";
 export {
   jsonSchema,
   type JsonSchemaNode,
@@ -17,6 +22,14 @@ export {
   toolCallOrder,
   type ToolCallOrderOptions,
 } from "./scorers/tool-call-order.js";
+export {
+  noDuplicateToolCalls,
+  type NoDuplicateToolCallsOptions,
+} from "./scorers/no-duplicate-tool-calls.js";
+export {
+  toolCallCountBudget,
+  type ToolCallCountBudgetOptions,
+} from "./scorers/tool-call-count-budget.js";
 export {
   latencyBudget,
   type LatencyBudgetOptions,

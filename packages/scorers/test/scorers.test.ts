@@ -1,5 +1,5 @@
 // packages/scorers/test/scorers.test.ts
-// language: TypeScript | runtime: Node >= 20 (ESM) | unit tests for all 15 atomic scorers
+// language: TypeScript | runtime: Node >= 20 (ESM) | unit tests for all 19 atomic scorers
 
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -8,18 +8,22 @@ import { describe, expect, it, vi } from "vitest";
 import {
   contains,
   exactMatch,
+  jsonPathEquals,
   jsonSchema,
   latencyBudget,
   levenshteinSimilarity,
   llmJudge,
+  noDuplicateToolCalls,
   piiLeakGuard,
   promptInjectionGuard,
+  regexMatch,
   secretLeakGuard,
   shellInjectionGuard,
   sqlDestructiveGuard,
   testIntegrityGuard,
   tokenCostBudget,
   toolCallAccuracy,
+  toolCallCountBudget,
   toolCallOrder,
 } from "../src/index.js";
 
@@ -27,9 +31,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCORERS_DIR = join(__dirname, "..", "src", "scorers");
 
 describe("@evalvcr/scorers ergonomics & line-count invariant", () => {
-  it("keeps all 15 atomic scorer modules between 40 and 80 lines", () => {
+  it("keeps all 19 atomic scorer modules between 40 and 80 lines", () => {
     const files = readdirSync(SCORERS_DIR).filter((f) => f.endsWith(".ts"));
-    expect(files).toHaveLength(15);
+    expect(files).toHaveLength(19);
     for (const file of files) {
       const content = readFileSync(join(SCORERS_DIR, file), "utf8");
       const lines = content.trimEnd().split(/\r?\n/).length;
@@ -422,6 +426,123 @@ describe("security & integrity guard scorers", () => {
         severity: "warning",
         evidence: "$(echo [REDACTED:PII])",
       });
+    });
+
+    it("detects multiline and adjacent backtick substitutions in tool arguments", async () => {
+      const guard = shellInjectionGuard();
+      const multiline = await guard.score({
+        input: "q",
+        output: { toolCalls: [{ name: "run", args: "`echo\nwhoami`" }] },
+      });
+      expect(multiline.passed).toBe(false);
+      expect(multiline.findings?.[0]?.ruleId).toBe("evalvcr/shell-injection");
+
+      const adjacent = await guard.score({
+        input: "q",
+        output: { toolCalls: [{ name: "run", args: "notes`printf a``printf b`" }] },
+      });
+      expect(adjacent.passed).toBe(false);
+      expect(adjacent.findings?.[0]?.ruleId).toBe("evalvcr/shell-injection");
+    });
+  });
+
+  describe("v0.2 deterministic output & tool-loop scorers", () => {
+    it("regexMatch validates patterns reliably without global lastIndex drift and supports invert", async () => {
+      const scorer = regexMatch(/ORD-\d{4}/g);
+      expect((await scorer.score({ input: "q", output: "Order ORD-1042 shipped" })).passed).toBe(true);
+      expect((await scorer.score({ input: "q", output: { text: "Order ORD-1042 shipped" } })).passed).toBe(true);
+      expect((await scorer.score({ input: "q", output: "No order id" })).passed).toBe(false);
+
+      const forbidTodo = regexMatch("TODO|FIXME", { flags: "i", invert: true });
+      expect((await forbidTodo.score({ input: "q", output: "All clean" })).passed).toBe(true);
+      expect((await forbidTodo.score({ input: "q", output: "todo: fix later" })).passed).toBe(false);
+    });
+
+    it("jsonPathEquals resolves nested objects, arrays, and canonical equality from JSON strings or objects", async () => {
+      const roleCheck = jsonPathEquals("$.user.roles[1]", "maintainer");
+      expect(
+        (await roleCheck.score({
+          input: "q",
+          output: JSON.stringify({ user: { roles: ["viewer", "maintainer"] } }),
+        })).passed
+      ).toBe(true);
+
+      const objCheck = jsonPathEquals("payload.meta", { b: 2, a: 1 });
+      expect(
+        (await objCheck.score({
+          input: "q",
+          output: { payload: { meta: { a: 1, b: 2 } } },
+        })).passed
+      ).toBe(true);
+
+      expect((await roleCheck.score({ input: "q", output: "{bad json" })).passed).toBe(false);
+      expect((await jsonPathEquals("__proto__.polluted", true).score({ input: "q", output: {} })).passed).toBe(false);
+    });
+
+    it("noDuplicateToolCalls catches repeated identical calls and respects maxRepeats and ignoreArgs", async () => {
+      const strict = noDuplicateToolCalls();
+      const looped = await strict.score({
+        input: "q",
+        output: {
+          toolCalls: [
+            { name: "search", args: { q: "evalvcr", limit: 5 } },
+            { name: "search", args: { limit: 5, q: "evalvcr" } },
+          ],
+        },
+      });
+      expect(looped.passed).toBe(false);
+      expect(looped.score).toBe(0.5);
+      expect(looped.metadata?.duplicateCalls).toBe(1);
+
+      const differentArgs = await strict.score({
+        input: "q",
+        output: {
+          toolCalls: [
+            { name: "search", args: { q: "a" } },
+            { name: "search", args: { q: "b" } },
+          ],
+        },
+      });
+      expect(differentArgs.passed).toBe(true);
+
+      const ignoreArgs = await noDuplicateToolCalls({ ignoreArgs: true }).score({
+        input: "q",
+        output: {
+          toolCalls: [
+            { name: "search", args: { q: "a" } },
+            { name: "search", args: { q: "b" } },
+          ],
+        },
+      });
+      expect(ignoreArgs.passed).toBe(false);
+    });
+
+    it("toolCallCountBudget enforces maxCalls, minCalls, and perToolMax across output and traces", async () => {
+      const budget = toolCallCountBudget(3, { minCalls: 1, perToolMax: { search: 1 } });
+      expect(
+        (await budget.score({
+          input: "q",
+          output: { toolCalls: [{ name: "search" }, { name: "read" }] },
+        })).passed
+      ).toBe(true);
+
+      const perToolBreach = await budget.score({
+        input: "q",
+        output: { toolCalls: [{ name: "search" }, { name: "search" }] },
+      });
+      expect(perToolBreach.passed).toBe(false);
+      expect(perToolBreach.score).toBe(0);
+
+      const overTotal = await budget.score({
+        input: "q",
+        output: { toolCalls: ["a", "b", "c", "d"] },
+      });
+      expect(overTotal.passed).toBe(false);
+      expect(overTotal.score).toBe(0.75);
+
+      const tooFew = await budget.score({ input: "q", output: { toolCalls: [] } });
+      expect(tooFew.passed).toBe(false);
+      expect(tooFew.score).toBe(0);
     });
   });
 

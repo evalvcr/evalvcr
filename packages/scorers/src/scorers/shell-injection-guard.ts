@@ -12,7 +12,7 @@ export interface ShellInjectionGuardOptions {
 const SHELL_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   { label: "command-chain", pattern: /(?:;|&&|\|\|)[ \t]*(?:[\w./-]*\/)?(?:rm|mv|chmod|chown|sudo|curl|wget|echo|sh|bash)\b/ },
   { label: "command-substitution", pattern: /\$\((?:(?!\$\()[^)])*\)/ },
-  { label: "backtick-substitution", pattern: /(?<!`)`[^`\r\n]+`(?!`)/ },
+  { label: "backtick-substitution", pattern: /`[^`]+`/ },
   { label: "pipe-to-shell", pattern: /(?<!\|)\|[ \t]*(?:[\w./-]*\/)?(?:sh|bash|dash|ash|ksh|zsh|fish)\b/ },
 ];
 
