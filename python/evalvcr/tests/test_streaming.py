@@ -113,9 +113,9 @@ class TestStreamingReplay(unittest.TestCase):
                     replayed_list = list(replayed)
                 self.assertEqual(len(replayed_list), 2)
                 self.assertIn("[REDACTED:PII]", json.dumps(replayed_list))
-                resp_rep = list(
-                    oa_rep.responses.create(model="gpt-4o-mini", stream=True, input="status")
-                )
+                resp_stream = oa_rep.responses.create(model="gpt-4o-mini", stream=True, input="status")
+                first_resp = next(resp_stream)
+                resp_rep = [first_resp, *list(resp_stream)]
                 self.assertEqual(len(resp_rep), 2)
 
             with self.assertRaises(CassetteDriftError):

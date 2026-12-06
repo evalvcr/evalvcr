@@ -236,10 +236,13 @@ class _ReplayStream:
     """Iterator and context manager wrapper matching OpenAI/Anthropic Python streams."""
 
     def __init__(self, chunks: list[Any]) -> None:
-        self._chunks = list(chunks)
+        self._iter = iter(chunks)
 
-    def __iter__(self) -> Any:
-        return iter(self._chunks)
+    def __iter__(self) -> _ReplayStream:
+        return self
+
+    def __next__(self) -> Any:
+        return next(self._iter)
 
     def __enter__(self) -> _ReplayStream:
         return self
