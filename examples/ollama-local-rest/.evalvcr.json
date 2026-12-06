@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "interactions": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "http://localhost:11434/api/chat",
+        "body": {
+          "model": "llama3.2",
+          "stream": false,
+          "options": { "temperature": 0 },
+          "messages": [{ "role": "user", "content": "What is 2 + 2?" }]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "model": "llama3.2",
+          "message": { "role": "assistant", "content": "4" },
+          "done": true
+        }
+      }
+    }
+  ]
+}
