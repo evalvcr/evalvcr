@@ -10,10 +10,10 @@ export interface ShellInjectionGuardOptions {
 }
 
 const SHELL_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  { label: "command-chain", pattern: /(?:;|&&|\|\|)[ \t]*(?:[\w./-]*\/)?(?:rm|mv|chmod|chown|sudo|curl|wget|echo|sh|bash)\b/ },
+  { label: "command-chain", pattern: /(?:;|&&|\|\||\r?\n)[ \t\r\n]{0,16}(?:[\w./-]{0,64}\/)?(?:rm|mv|chmod|chown|sudo|curl|wget|echo|sh|bash)\b/ },
   { label: "command-substitution", pattern: /\$\((?:(?!\$\()[^)])*\)/ },
   { label: "backtick-substitution", pattern: /`[^`]+`/ },
-  { label: "pipe-to-shell", pattern: /(?<!\|)\|[ \t]*(?:[\w./-]*\/)?(?:sh|bash|dash|ash|ksh|zsh|fish)\b/ },
+  { label: "pipe-to-shell", pattern: /(?<!\|)\|[ \t\r\n]{0,16}(?:[\w./-]{0,64}\/)?(?:sh|bash|dash|ash|ksh|zsh|fish)\b/ },
 ];
 
 function parseFence(line: string): [string, string] | null {

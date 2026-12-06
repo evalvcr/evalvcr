@@ -411,7 +411,7 @@ describe("security & integrity guard scorers", () => {
           toolCalls: [{ name: "example", args: "```sh\necho `date`\n```" }],
         },
       });
-      expect(result).toMatchObject({ score: 0, passed: false, metadata: { matches: 1 } });
+      expect(result).toMatchObject({ score: 0, passed: false, metadata: { matches: 2 } });
     });
 
     it.each([null, undefined, "", { toolCalls: [] }])("passes for empty output (%j)", async (output) => {
@@ -450,6 +450,20 @@ describe("security & integrity guard scorers", () => {
       });
       expect(adjacent.passed).toBe(false);
       expect(adjacent.findings?.[0]?.ruleId).toBe("evalvcr/shell-injection");
+    });
+
+    it.each([
+      ["semicolon + newline", "file;\nrm -rf ./scratch"],
+      ["logical AND + newline", "notes.txt &&\nrm -rf ./scratch"],
+      ["newline-separated command", "notes.txt\nrm -rf ./scratch"],
+      ["pipe + newline to shell", "printf payload |\nsh"],
+    ])("detects %s command continuations in tool arguments", async (_label, payload) => {
+      const result = await shellInjectionGuard().score({
+        input: "q",
+        output: { toolCalls: [{ name: "run", args: { cmd: payload } }] },
+      });
+      expect(result.passed).toBe(false);
+      expect(result.findings?.[0]?.ruleId).toBe("evalvcr/shell-injection");
     });
   });
 

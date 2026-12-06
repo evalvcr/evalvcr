@@ -727,7 +727,7 @@ _SHELL_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "command-chain",
         re.compile(
-            r"(?:;|&&|\|\|)[ \t]*(?:[\w./-]*/)?(?:rm|mv|chmod|chown|sudo|curl|wget|echo|sh|bash)\b",
+            r"(?:;|&&|\|\||\r?\n)[ \t\r\n]{0,16}(?:[\w./-]{0,64}/)?(?:rm|mv|chmod|chown|sudo|curl|wget|echo|sh|bash)\b",
             re.ASCII,
         ),
     ),
@@ -736,7 +736,7 @@ _SHELL_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "pipe-to-shell",
         re.compile(
-            r"(?<!\|)\|[ \t]*(?:[\w./-]*/)?(?:sh|bash|dash|ash|ksh|zsh|fish)\b",
+            r"(?<!\|)\|[ \t\r\n]{0,16}(?:[\w./-]{0,64}/)?(?:sh|bash|dash|ash|ksh|zsh|fish)\b",
             re.ASCII,
         ),
     ),
