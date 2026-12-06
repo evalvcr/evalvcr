@@ -35,6 +35,20 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 
 ---
 
+## Interactive Playground
+
+Inspect `.evalvcr.json` cassettes, trace waterfalls, strict replay drift diffs, SARIF findings, CSV exports, and SVG badges directly in your browser at **[evalvcr.vercel.app](https://evalvcr.vercel.app)** (`connect-src 'none'` — files never leave your machine):
+
+[![evalvcr Playground — Passing Run trace waterfall across MCP, LLM, and tool spans](docs/assets/playground-passing.png)](https://evalvcr.vercel.app)
+
+*Split-pane trace waterfall (`Passing Run`) showing nested `eval → mcp → llm → tool` spans, token/latency telemetry, syntax-highlighted JSON payload inspection, and one-click CSV export.*
+
+[![evalvcr Playground — Strict Replay Drift diff catching model, temperature, and tool-argument mutations](docs/assets/playground-drift.png)](https://evalvcr.vercel.app)
+
+*Cross-language (`typescript → python`) strict replay drift viewer pinpointing canonical JCS SHA-256 mismatches, mutated tool arguments (`amountUsd: 49 → 490`), and unexpected HTTP calls.*
+
+---
+
 ## Feature Comparison
 
 | Capability | `evalvcr` | `evalite` | `mcp-evals` | `vitest-evals` |
@@ -196,10 +210,12 @@ evalvcr export <report.json> --format <sarif|markdown|json> [--json] [--output <
 evalvcr --version
 ```
 
-Run via the official multi-arch (`linux/amd64`, `linux/arm64`) non-root container image on Docker Hub:
+Run via the official multi-arch (`linux/amd64`, `linux/arm64`) non-root container image on [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr) (also mirrored publicly on [GHCR](https://github.com/evalvcr/evalvcr/pkgs/container/evalvcr)):
 
 ```bash
 docker run --rm -v "$(pwd):/workspace" evalvcr/evalvcr:latest run ./evals --mode strict
+# Or from GitHub Container Registry:
+docker run --rm -v "$(pwd):/workspace" ghcr.io/evalvcr/evalvcr:latest run ./evals --mode strict
 ```
 
 Exit codes: `0` = passed, `1` = evaluation threshold / drift / `--fail-on` failure, `2` = invalid CLI usage, missing file, or malformed schema (concise error on `stderr`, no stack trace).

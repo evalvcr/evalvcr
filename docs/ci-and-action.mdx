@@ -49,10 +49,14 @@ jobs:
 
 ## Docker Container
 
-Run the official multi-arch (`linux/amd64`, `linux/arm64`) non-root `node:22-alpine` container image from [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr):
+Run the official multi-arch (`linux/amd64`, `linux/arm64`) non-root `node:22-alpine` container image from [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr) (also mirrored publicly on [GHCR](https://github.com/evalvcr/evalvcr/pkgs/container/evalvcr)):
 
 ```bash
 docker run --rm -v "$(pwd):/workspace" evalvcr/evalvcr:latest \
+  run ./evals --mode strict --format pretty
+
+# Or from GitHub Container Registry:
+docker run --rm -v "$(pwd):/workspace" ghcr.io/evalvcr/evalvcr:latest \
   run ./evals --mode strict --format pretty
 ```
 

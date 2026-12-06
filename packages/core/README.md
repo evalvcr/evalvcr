@@ -35,6 +35,16 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 
 ---
 
+## Interactive Playground
+
+Inspect `.evalvcr.json` cassettes, trace waterfalls, strict replay drift diffs, SARIF findings, CSV exports, and SVG badges locally in your browser at **[evalvcr.vercel.app](https://evalvcr.vercel.app)** (`connect-src 'none'` — files never leave your machine):
+
+[![evalvcr Playground — Passing Run trace waterfall across MCP, LLM, and tool spans](https://raw.githubusercontent.com/evalvcr/evalvcr/main/docs/assets/playground-passing.png)](https://evalvcr.vercel.app)
+
+[![evalvcr Playground — Strict Replay Drift diff catching model, temperature, and tool-argument mutations](https://raw.githubusercontent.com/evalvcr/evalvcr/main/docs/assets/playground-drift.png)](https://evalvcr.vercel.app)
+
+---
+
 ## Quick Start (TypeScript)
 
 ```bash
@@ -103,6 +113,8 @@ Run the multi-arch (`linux/amd64`, `linux/arm64`) CLI container directly:
 
 ```bash
 docker run --rm -v "$(pwd):/workspace" evalvcr/evalvcr:latest run ./evals --mode strict
+# Also mirrored publicly on GitHub Container Registry:
+docker run --rm -v "$(pwd):/workspace" ghcr.io/evalvcr/evalvcr:latest run ./evals --mode strict
 ```
 
 Or install the pure-Python companion (`>= 3.10`, zero runtime dependencies):
