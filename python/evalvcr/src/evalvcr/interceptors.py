@@ -232,6 +232,131 @@ class _WrappedNamespace:
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
 
+class _ReplayStream:
+    """Iterator and context manager wrapper matching OpenAI/Anthropic Python streams."""
+
+    def __init__(self, chunks: list[Any]) -> None:
+        self._chunks = list(chunks)
+
+    def __iter__(self) -> Any:
+        return iter(self._chunks)
+
+    def __enter__(self) -> _ReplayStream:
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> bool:
+        return False
+
+
+def _serialize_stream_chunk(chunk: Any) -> Any:
+    if isinstance(chunk, dict):
+        return chunk
+    if callable(getattr(chunk, "model_dump", None)):
+        try:
+            return chunk.model_dump(mode="json", exclude_none=True)
+        except TypeError:
+            return chunk.model_dump()
+    return chunk
+
+
+def _extract_openai_chunk(item: dict[str, Any]) -> tuple[str | None, str | None]:
+    text: str | None = None
+    finish_reason: str | None = None
+    choices = item.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        first = choices[0]
+        delta = first.get("delta")
+        if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+            text = delta["content"]
+        if isinstance(first.get("finish_reason"), str):
+            finish_reason = first["finish_reason"]
+    if text is None:
+        if isinstance(item.get("delta"), str):
+            text = item["delta"]
+        elif isinstance(item.get("output_text"), str):
+            text = item["output_text"]
+    if isinstance(item.get("status"), str):
+        finish_reason = item["status"]
+    return text, finish_reason
+
+
+def _extract_anthropic_event(
+    item: dict[str, Any],
+) -> tuple[str | None, str | None, int | None, int | None]:
+    ev_type = item.get("type")
+    if ev_type == "content_block_delta":
+        delta = item.get("delta")
+        text = delta.get("text") if isinstance(delta, dict) else None
+        return (text if isinstance(text, str) else None), None, None, None
+    if ev_type == "message_start":
+        msg = item.get("message")
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        in_tok = usage.get("input_tokens") if isinstance(usage, dict) else None
+        return None, None, (in_tok if _is_int(in_tok) else None), None
+    if ev_type == "message_delta":
+        delta = item.get("delta")
+        stop = delta.get("stop_reason") if isinstance(delta, dict) else None
+        usage = item.get("usage")
+        out_tok = usage.get("output_tokens") if isinstance(usage, dict) else None
+        return (
+            None,
+            (stop if isinstance(stop, str) else None),
+            None,
+            (out_tok if _is_int(out_tok) else None),
+        )
+    return None, None, None, None
+
+
+def _build_token_usage(in_tok: int | None, out_tok: int | None) -> dict[str, Any] | None:
+    if in_tok is None and out_tok is None:
+        return None
+    usage: dict[str, Any] = {}
+    if in_tok is not None:
+        usage["inputTokens"] = in_tok
+    if out_tok is not None:
+        usage["outputTokens"] = out_tok
+    if in_tok is not None and out_tok is not None:
+        usage["totalTokens"] = in_tok + out_tok
+    return usage
+
+
+def _extract_stream_meta(
+    chunks: list[Any],
+) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    texts: list[str] = []
+    finish_reason: str | None = None
+    usage: dict[str, Any] | None = None
+    ant_in: int | None = None
+    ant_out: int | None = None
+
+    for item in chunks:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") in {"content_block_delta", "message_start", "message_delta"}:
+            t, fin, in_t, out_t = _extract_anthropic_event(item)
+            if t is not None:
+                texts.append(t)
+            if fin is not None:
+                finish_reason = fin
+            if in_t is not None:
+                ant_in = in_t
+            if out_t is not None:
+                ant_out = out_t
+        else:
+            chunk_usage = _extract_usage(item)
+            if chunk_usage is not None:
+                usage = chunk_usage
+            t, fin = _extract_openai_chunk(item)
+            if t is not None:
+                texts.append(t)
+            if fin is not None:
+                finish_reason = fin
+
+    if usage is None:
+        usage = _build_token_usage(ant_in, ant_out)
+    return ("".join(texts) if texts else None), finish_reason, usage
+
+
 def wrap_client(
     vcr: CassetteVCR,
     client: Any,
@@ -239,7 +364,7 @@ def wrap_client(
     adapter: str = "custom",
     provider: str | None = None,
 ) -> Any:
-    """Wrap an OpenAI, Anthropic, or generic callable LLM client with CassetteVCR."""
+    """Wrap an OpenAI, Anthropic, Google GenAI, or generic callable LLM client with CassetteVCR."""
     resolved_provider = provider or adapter
 
     def _invoke(
@@ -249,23 +374,44 @@ def wrap_client(
         operation: str,
         target: str,
         kwargs: dict[str, Any],
+        force_stream: bool = False,
     ) -> Any:
         model = kwargs.get("model")
+        is_stream = force_stream or bool(kwargs.get("stream") is True)
+        body_payload = {**kwargs, "stream": True} if force_stream else kwargs
+        op_name = f"{operation}.stream" if (is_stream and not operation.endswith(".stream")) else operation
         req_record: dict[str, Any] = {
             "method": "POST",
             "target": target,
-            "body": kwargs,
+            "body": body_payload,
             "sdk": {
                 "adapter": adapter,
                 "model": model,
-                "operation": operation,
+                "operation": op_name,
             },
         }
 
         def _execute() -> dict[str, Any]:
             raw = fn(**kwargs)
+            if is_stream:
+                if hasattr(raw, "__enter__") and hasattr(raw, "__exit__"):
+                    with raw as stream_obj:
+                        chunks = [_serialize_stream_chunk(item) for item in stream_obj]
+                else:
+                    chunks = [_serialize_stream_chunk(item) for item in raw]
+                stream_text, finish_reason, stream_usage = _extract_stream_meta(chunks)
+                sdk_resp: dict[str, Any] = {"chunks": chunks}
+                if stream_text is not None:
+                    sdk_resp["text"] = stream_text
+                if finish_reason is not None:
+                    sdk_resp["finishReason"] = finish_reason
+                return {
+                    "response": {"body": chunks, "sdk": sdk_resp},
+                    **({"usage": stream_usage} if stream_usage is not None else {}),
+                }
+
             usage = _extract_usage(raw)
-            sdk_resp: dict[str, Any] = {}
+            sdk_resp = {}
             if isinstance(raw, dict):
                 if isinstance(raw.get("text"), str):
                     sdk_resp["text"] = raw["text"]
@@ -282,6 +428,13 @@ def wrap_client(
             }
 
         interaction = vcr.interact(kind, resolved_provider, req_record, _execute)
+        if is_stream:
+            recorded = (
+                interaction["response"].get("sdk", {}).get("chunks")
+                or interaction["response"].get("body")
+                or []
+            )
+            return _ReplayStream(list(recorded))
         return interaction["response"].get("body")
 
     if callable(client) and not (
@@ -299,19 +452,30 @@ def wrap_client(
         return _wrapped_callable
 
     attrs: dict[str, Any] = {}
-    if hasattr(client, "messages") and hasattr(client.messages, "create"):
-        msg_create = client.messages.create
-        attrs["messages"] = _WrappedNamespace(
-            {
-                "create": lambda **kwargs: _invoke(
-                    msg_create,
-                    kind="llm.chat",
-                    operation="messages.create",
-                    target="https://api.anthropic.com/v1/messages",
-                    kwargs=kwargs,
-                )
-            }
-        )
+    if hasattr(client, "messages") and (
+        hasattr(client.messages, "create") or hasattr(client.messages, "stream")
+    ):
+        msg_attrs: dict[str, Any] = {}
+        if hasattr(client.messages, "create"):
+            msg_create = client.messages.create
+            msg_attrs["create"] = lambda **kwargs: _invoke(
+                msg_create,
+                kind="llm.chat",
+                operation="messages.create",
+                target="https://api.anthropic.com/v1/messages",
+                kwargs=kwargs,
+            )
+        if hasattr(client.messages, "stream"):
+            msg_stream = client.messages.stream
+            msg_attrs["stream"] = lambda **kwargs: _invoke(
+                msg_stream,
+                kind="llm.chat",
+                operation="messages.stream",
+                target="https://api.anthropic.com/v1/messages",
+                kwargs=kwargs,
+                force_stream=True,
+            )
+        attrs["messages"] = _WrappedNamespace(msg_attrs, target=client.messages)
 
     if hasattr(client, "chat") and hasattr(client.chat, "completions") and hasattr(
         client.chat.completions, "create"

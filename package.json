@@ -14,6 +14,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "demo": "node packages/core/dist/cli.js run examples/ts-agent-eval --mode strict --cassette-dir examples/ts-agent-eval/cassettes --storage-dir .evalvcr/demo",
+    "bench": "node scripts/benchmark.mjs",
     "ci": "pnpm build && pnpm typecheck && pnpm test"
   },
   "devDependencies": {
