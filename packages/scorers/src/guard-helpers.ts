@@ -263,7 +263,7 @@ export function splitSqlStatements(sql: string): string[] {
 const TAUTOLOGY_WHERE_RE =
   /^(?:\(\s*)?(?:1\s*=\s*1|0\s*=\s*0|true\b|not\s+false\b|'s(\d+)'\s*=\s*'s\1')(?:\s*\))?$/i;
 const WHERE_END_CLAUSE_RE =
-  /(?:RETURNING|LIMIT|OFFSET|HAVING|WINDOW|INTO|OPTION|ORDER\s+BY|GROUP\s+BY|FOR\s+(?:UPDATE|SHARE|NO\s+KEY|KEY\s+SHARE))(?![A-Za-z0-9_])/iy;
+  /(?:RETURNING|LIMIT|OFFSET|HAVING|WINDOW|INTO|OPTION\s*\(|ORDER\s+BY|GROUP\s+BY|FOR\s+(?:UPDATE|SHARE|NO\s+KEY|KEY\s+SHARE))(?![A-Za-z0-9_])/iy;
 
 function extractTopLevelWherePredicate(tail: string): string {
   let depth = 0;
@@ -420,6 +420,11 @@ export function findShellSubstitution(
     if (ch === "'" || ch === '"') {
       quote = ch;
       i += 1;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /[\s;&|()]/.test(text[i - 1]!))) {
+      const nl = text.indexOf("\n", i + 1);
+      i = nl === -1 ? text.length : nl + 1;
       continue;
     }
     if (openerPrefixes.has(ch) && text[i + 1] === "(") {

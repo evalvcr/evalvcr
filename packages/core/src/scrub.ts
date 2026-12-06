@@ -94,6 +94,78 @@ const URL_CRED_SCHEMES: ReadonlySet<string> = new Set([
   "ssh",
 ]);
 
+type NormalizeSensitiveKey<S extends string> = S extends `${infer A}_${infer B}`
+  ? NormalizeSensitiveKey<`${A}${B}`>
+  : S extends `${infer A}-${infer B}`
+    ? NormalizeSensitiveKey<`${A}${B}`>
+    : Lowercase<S>;
+
+type SensitiveNormalizedKey =
+  | "authorization"
+  | "proxyauthorization"
+  | "xapikey"
+  | "apikey"
+  | "anthropicapikey"
+  | "xanthropicapikey"
+  | "openaiapikey"
+  | "xopenaiapikey"
+  | "xgoogapikey"
+  | "xgeminiapikey"
+  | "googleapikey"
+  | "geminiapikey"
+  | "cookie"
+  | "setcookie"
+  | "xauthtoken"
+  | "xaccesstoken"
+  | "xsecretkey"
+  | "xapisecret"
+  | "xsessiontoken"
+  | "xcsrftoken"
+  | "xxsrftoken"
+  | "xamzsecuritytoken"
+  | "ocpapimsubscriptionkey"
+  | "privatetoken"
+  | "xgitlabtoken"
+  | "xgithubtoken"
+  | "password"
+  | "passwd"
+  | "passphrase"
+  | "secret"
+  | "clientsecret"
+  | "appsecret"
+  | "webhooksecret"
+  | "signingsecret"
+  | "jwtsecret"
+  | "secretkey"
+  | "secretaccesskey"
+  | "awssecretaccesskey"
+  | "privatekey"
+  | "accesstoken"
+  | "refreshtoken"
+  | "idtoken"
+  | "authtoken"
+  | "sessiontoken"
+  | "bearertoken"
+  | "apitoken"
+  | "csrftoken"
+  | "oauthtoken"
+  | "connectionstring"
+  | "databaseurl"
+  | "dburl";
+
+export type RedactedSensitiveValue<T> =
+  0 extends 1 & T
+    ? unknown
+    : T extends string | number | bigint | URL
+      ? string
+      : T extends ReadonlyArray<unknown> | ReadonlySet<unknown>
+        ? string[]
+        : T extends ReadonlyMap<unknown, infer V>
+          ? Record<string, RedactedSensitiveValue<V>> | string
+          : T extends object
+            ? { [K in keyof T]: RedactedSensitiveValue<T[K]> } | string
+            : T;
+
 export type ScrubbedValue<T> =
   0 extends 1 & T
     ? unknown
@@ -108,13 +180,21 @@ export type ScrubbedValue<T> =
             : T extends ReadonlySet<infer U>
               ? Array<ScrubbedValue<U>>
               : T extends ReadonlyMap<unknown, infer V>
-                ? Record<string, ScrubbedValue<V>>
+                ? Record<string, ScrubbedValue<V> | RedactedSensitiveValue<V>>
                 : T extends Headers
                   ? Record<string, string>
                   : T extends ReadonlyArray<infer U>
                     ? Array<ScrubbedValue<U>>
                     : T extends object
-                      ? { [K in keyof T]: ScrubbedValue<T[K]> }
+                      ? {
+                          [K in keyof T]: K extends string
+                            ? string extends K
+                              ? ScrubbedValue<T[K]>
+                              : NormalizeSensitiveKey<K> extends SensitiveNormalizedKey
+                                ? RedactedSensitiveValue<T[K]>
+                                : ScrubbedValue<T[K]>
+                            : ScrubbedValue<T[K]>;
+                        }
                       : unknown;
 
 export interface ScrubDetailedResult<T> {
@@ -573,8 +653,16 @@ function redactSensitiveValue(
   if (typeof val === "string") {
     return { value: REDACTED_SECRET, changed: val !== REDACTED_SECRET };
   }
-  if (typeof val === "number") {
+  if (typeof val === "number" || typeof val === "bigint") {
     return { value: REDACTED_SECRET, changed: true };
+  }
+  if (val instanceof URL) {
+    return { value: REDACTED_SECRET, changed: true };
+  }
+  if (val instanceof Set) {
+    const arr = Array.from(val);
+    const changed = arr.some((item) => item !== REDACTED_SECRET);
+    return { value: arr.map(() => REDACTED_SECRET), changed };
   }
   if (Array.isArray(val)) {
     let changed = false;
@@ -589,15 +677,18 @@ function redactSensitiveValue(
       return { value: REDACTED_SECRET, changed: true };
     }
     ancestors.add(val);
-    let changed = false;
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(val)) {
-      const res = redactSensitiveValue(v, ancestors, depth + 1);
-      if (res.changed) changed = true;
-      setOwnProp(out, k, res.value);
+    try {
+      let changed = false;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of toScrubbableEntries(val)) {
+        const res = redactSensitiveValue(v, ancestors, depth + 1);
+        if (res.changed) changed = true;
+        setOwnProp(out, k, res.value);
+      }
+      return { value: out, changed };
+    } finally {
+      ancestors.delete(val);
     }
-    ancestors.delete(val);
-    return { value: out, changed };
   }
   return { value: val, changed: false };
 }

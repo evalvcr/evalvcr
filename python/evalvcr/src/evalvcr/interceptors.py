@@ -105,7 +105,7 @@ def wrap_http_call(
             }
 
         interaction = vcr.interact("http.fetch", provider, req_payload, _execute)
-        return copy.deepcopy(dict(interaction["response"]))
+        return _safe_deepcopy(dict(interaction["response"]))
 
     return _call
 
@@ -160,7 +160,7 @@ def _wrap_mcp(
             return {"response": {"mcp": mcp_resp}}
 
         interaction = vcr.interact(kind, provider, req_record, _execute)
-        mcp_out = copy.deepcopy(dict(interaction["response"].get("mcp") or {}))
+        mcp_out = _safe_deepcopy(dict(interaction["response"].get("mcp") or {}))
         mcp_out["id"] = rpc_id
         return mcp_out
 
@@ -199,6 +199,13 @@ def wrap_mcp_http(
         provider=provider,
         target=target,
     )
+
+
+def _safe_deepcopy(value: Any) -> Any:
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
 
 
 def _extract_usage(resp: Any) -> dict[str, Any] | None:
@@ -622,7 +629,7 @@ def wrap_client(
             sdk_block = interaction["response"].get("sdk")
             final_text = sdk_block.get("text", "") if isinstance(sdk_block, dict) else ""
             return _ReplayStream(recorded, final_text=final_text if isinstance(final_text, str) else "")
-        return copy.deepcopy(interaction["response"].get("body"))
+        return _safe_deepcopy(interaction["response"].get("body"))
 
     models_ns = getattr(client, "models", None)
     has_gemini_models = models_ns is not None and (
@@ -676,7 +683,7 @@ def wrap_client(
                 default_model="claude",
                 force_stream=True,
             )
-        attrs["messages"] = _WrappedNamespace(msg_attrs, target=client.messages)
+        attrs["messages"] = _WrappedNamespace(msg_attrs)
 
     if hasattr(client, "chat") and hasattr(client.chat, "completions") and hasattr(
         client.chat.completions, "create"
@@ -695,11 +702,9 @@ def wrap_client(
                             default_adapter="openai",
                             default_model="gpt",
                         )
-                    },
-                    target=client.chat.completions,
+                    }
                 )
-            },
-            target=client.chat,
+            }
         )
 
     if hasattr(client, "responses") and hasattr(client.responses, "create"):
@@ -715,8 +720,7 @@ def wrap_client(
                     default_adapter="openai",
                     default_model="gpt",
                 )
-            },
-            target=client.responses,
+            }
         )
 
     if hasattr(client, "models") and (
@@ -726,7 +730,7 @@ def wrap_client(
         gemini_wrapped = wrap_google_genai(vcr, client)
         attrs["models"] = gemini_wrapped.models
 
-    return _WrappedNamespace(attrs, target=client)
+    return _WrappedNamespace(attrs)
 
 
 class GeminiReplayResponse(dict[str, Any]):

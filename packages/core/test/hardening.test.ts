@@ -146,11 +146,16 @@ describe("scrubber adversarial hardening", () => {
       "ts=1775000000006 date=2026-04-17 12-34-58"
     );
 
-    // Normalized return types: URL -> string, Set -> array
+    // Normalized return types: URL -> string, Set -> array, sensitive keys -> redacted string
     const scrubbedUrl: string = scrubValueDetailed(new URL("https://api.example.com?key=secret_123")).value;
     expect(scrubbedUrl).toBe(`https://api.example.com/?key=${REDACTED_SECRET}`);
     const scrubbedSet: string[] = scrubValueDetailed(new Set(["alice@example.com"])).value;
     expect(scrubbedSet).toEqual([REDACTED_PII]);
+    const scrubbedCred = scrubValueDetailed({ password: 1234, databaseUrl: new URL("postgres://u:p@h/db") }).value;
+    const pwStr: string = scrubbedCred.password;
+    const dbStr: string = scrubbedCred.databaseUrl;
+    expect(pwStr).toBe(REDACTED_SECRET);
+    expect(dbStr).toBe(REDACTED_SECRET);
   });
 
   it("scrubs sensitive headers/keys, non-plain objects, circular refs, __proto__, and cassette metadata", () => {

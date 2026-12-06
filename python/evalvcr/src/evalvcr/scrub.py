@@ -566,6 +566,15 @@ def _redact_sensitive_value(
             return out, changed
         finally:
             ancestors.discard(id(val))
+    coerced = _coerce_object_to_mapping(val)
+    if coerced is not None:
+        if depth >= _MAX_WALK_DEPTH or id(val) in ancestors:
+            return REDACTED_SECRET, True
+        ancestors.add(id(val))
+        try:
+            return _redact_sensitive_value(coerced, ancestors, depth + 1)
+        finally:
+            ancestors.discard(id(val))
     return val, False
 
 

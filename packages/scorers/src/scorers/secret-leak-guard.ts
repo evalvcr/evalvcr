@@ -34,24 +34,26 @@ export function secretLeakGuard(options: SecretLeakGuardOptions = {}): Scorer {
     scorer(ctx) {
       const detected = new Set<string>();
       let firstEvidence = "";
+      const traces = collectTracePayloads(ctx, true);
       const outRes = scrubValueDetailed(ctx.output, "output");
-      const traceRes = scrubValueDetailed(collectTracePayloads(ctx, true), "traces");
+      const traceRes = scrubValueDetailed(traces, "traces");
       for (const r of [...outRes.rulesApplied, ...traceRes.rulesApplied]) {
         if (SECRET_RULES.has(r)) detected.add(r);
       }
-      const sources: Array<[unknown, boolean]> = [
-        [outRes.value, outRes.rulesApplied.some((r) => SECRET_RULES.has(r))],
-        [traceRes.value, traceRes.rulesApplied.some((r) => SECRET_RULES.has(r))],
+      const pairs: Array<[unknown, unknown, boolean]> = [
+        [ctx.output, outRes.value, outRes.rulesApplied.some((r) => SECRET_RULES.has(r))],
+        [traces, traceRes.value, traceRes.rulesApplied.some((r) => SECRET_RULES.has(r))],
       ];
-      for (const [val, hasStructured] of sources) {
-        for (const text of iterLeafStrings(val)) {
-          const inline = redactInlineCredentials(text);
-          if (inline.matched) {
-            detected.add("inline-credential-assignment");
-            if (!firstEvidence) firstEvidence = sliceCenteredEvidence(scrubText(inline.text), 160, REDACTED_SECRET);
-          } else if (hasStructured && !firstEvidence && text.includes(REDACTED_SECRET)) {
-            firstEvidence = sliceCenteredEvidence(text, 160, REDACTED_SECRET);
-          }
+      for (const [rawSrc, scrubbedSrc, hasStructured] of pairs) {
+        for (const raw of iterLeafStrings(rawSrc)) {
+          const inline = redactInlineCredentials(raw);
+          if (!inline.matched) continue;
+          detected.add("inline-credential-assignment");
+          if (!firstEvidence && !hasStructured) firstEvidence = sliceCenteredEvidence(scrubText(inline.text), 160, REDACTED_SECRET);
+        }
+        if (hasStructured && !firstEvidence) {
+          const hit = iterLeafStrings(scrubbedSrc).find((t) => t.includes(REDACTED_SECRET));
+          if (hit) firstEvidence = sliceCenteredEvidence(redactInlineCredentials(hit).text, 160, REDACTED_SECRET);
         }
       }
       const matchedRules = Array.from(detected);
