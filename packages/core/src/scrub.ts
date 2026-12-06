@@ -195,11 +195,15 @@ function redactPemPrivateKeys(input: string): { text: string; count: number } {
   let out = "";
   let cursor = 0;
   let count = 0;
+  let cachedEnd: PemMarker | null | undefined;
   while (cursor < input.length) {
     const begin = findPemMarker(input, PEM_BEGIN_PREFIX, cursor);
     if (!begin) break;
     const nextBegin = findPemMarker(input, PEM_BEGIN_PREFIX, begin.end);
-    const end = findPemMarker(input, PEM_END_PREFIX, begin.end);
+    if (cachedEnd === undefined || (cachedEnd !== null && cachedEnd.start < begin.end)) {
+      cachedEnd = findPemMarker(input, PEM_END_PREFIX, begin.end);
+    }
+    const end = cachedEnd;
     if (end && end.label === begin.label && (!nextBegin || end.start < nextBegin.start)) {
       out += input.slice(cursor, begin.start) + REDACTED_SECRET;
       cursor = end.end;
@@ -291,7 +295,7 @@ function redactUrlCredentials(
 }
 
 const URL_QUERY_SECRET_RE =
-  /([?&#](?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n"'<>]{1,512})/gi;
+  /([?&#](?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n"'<>]+)/gi;
 
 const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
   /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{16,}/gi,
@@ -314,7 +318,7 @@ const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
 const US_SSN_RE = /(?<![0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])/g;
 
 const CARD_CANDIDATE_RE =
-  /(?<![0-9])(?:[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{5}|[0-9]{13,19})(?![0-9])/g;
+  /(?<![0-9])(?:[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{3}|[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{5}|[0-9]{13,19})(?![0-9])/g;
 
 export function passesLuhn(digits: string): boolean {
   if (!/^[0-9]{13,19}$/.test(digits)) {
@@ -539,7 +543,10 @@ function redactSensitiveValue(
     });
     return { value: out, changed };
   }
-  if (typeof val === "object" && val !== null && depth < MAX_WALK_DEPTH && !ancestors.has(val)) {
+  if (typeof val === "object" && val !== null) {
+    if (depth >= MAX_WALK_DEPTH || ancestors.has(val)) {
+      return { value: REDACTED_SECRET, changed: true };
+    }
     ancestors.add(val);
     let changed = false;
     const out: Record<string, unknown> = {};
@@ -554,6 +561,18 @@ function redactSensitiveValue(
   return { value: val, changed: false };
 }
 
+export function scrubHeadersDetailed(
+  headers: Record<string, string>,
+  fieldPrefix?: string
+): ScrubDetailedResult<Record<string, string>>;
+export function scrubHeadersDetailed(
+  headers: Record<string, string> | undefined,
+  fieldPrefix?: string
+): ScrubDetailedResult<Record<string, string> | undefined>;
+export function scrubHeadersDetailed(
+  headers: Record<string, string | string[]> | undefined,
+  fieldPrefix?: string
+): ScrubDetailedResult<Record<string, string | string[]> | undefined>;
 export function scrubHeadersDetailed(
   headers: Record<string, string | string[]> | undefined,
   fieldPrefix = "headers"
@@ -790,11 +809,10 @@ export function scrubCassette(cassette: CassetteV1): CassetteV1 {
   }
 
   const interactions = cassette.interactions.map((interaction) => {
-    const provRes = scrubTextDetailed(interaction.provider);
     const reqRes = scrubValueDetailed(interaction.request, "request");
     const respRes = scrubValueDetailed(interaction.response, "response");
-    totalRedacted += provRes.redactedCount + reqRes.redactedCount + respRes.redactedCount;
-    for (const r of [...provRes.rulesApplied, ...reqRes.rulesApplied, ...respRes.rulesApplied]) {
+    totalRedacted += reqRes.redactedCount + respRes.redactedCount;
+    for (const r of [...reqRes.rulesApplied, ...respRes.rulesApplied]) {
       recordRule(allRules, r);
     }
     const existingFields = interaction.scrubbedFields ?? [];
@@ -804,7 +822,6 @@ export function scrubCassette(cassette: CassetteV1): CassetteV1 {
 
     return {
       ...interaction,
-      provider: provRes.text,
       request: reqRes.value,
       response: respRes.value,
       ...(mergedFields.length > 0 ? { scrubbedFields: mergedFields } : {}),

@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from evalvcr.cassette import CassetteVCR
 
-_TRANSPORT_ONLY_KWARGS: frozenset[str] = frozenset({"extra_headers", "extra_query", "timeout"})
+_TRANSPORT_ONLY_KWARGS: frozenset[str] = frozenset({"extra_headers", "timeout"})
 
 
 def _is_int(val: Any) -> bool:
@@ -274,7 +274,7 @@ class _ReplayStream:
 
     @property
     def text_stream(self) -> Any:
-        for item in self._chunks:
+        for item in self._iter:
             if not isinstance(item, dict):
                 continue
             if item.get("type") == "content_block_delta":
@@ -624,11 +624,15 @@ def wrap_client(
             return _ReplayStream(recorded, final_text=final_text if isinstance(final_text, str) else "")
         return copy.deepcopy(interaction["response"].get("body"))
 
+    models_ns = getattr(client, "models", None)
+    has_gemini_models = models_ns is not None and (
+        hasattr(models_ns, "generate_content") or hasattr(models_ns, "generate_content_stream")
+    )
     has_sdk_ns = (
         hasattr(client, "messages")
         or hasattr(client, "chat")
         or hasattr(client, "responses")
-        or hasattr(client, "models")
+        or has_gemini_models
     )
     if callable(client) and not has_sdk_ns:
         def _wrapped_callable(**kwargs: Any) -> Any:

@@ -160,18 +160,32 @@ function extractGeminiSdkInfo(resp: Record<string, unknown>): {
   };
 }
 
-function deepPlainify(value: unknown, seen = new WeakSet<object>()): unknown {
+function deepPlainify(value: unknown, ancestors = new Set<object>()): unknown {
   if (value === null || typeof value !== "object") return value;
-  if (seen.has(value)) return "[CIRCULAR]";
-  seen.add(value);
-  if (Array.isArray(value)) return value.map((item) => deepPlainify(item, seen));
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (typeof v !== "function" && v !== undefined) {
-      out[k] = deepPlainify(v, seen);
+  if (ancestors.has(value)) return "[CIRCULAR]";
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((item) => deepPlainify(item, ancestors));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (typeof v !== "function" && v !== undefined) {
+        const plain = deepPlainify(v, ancestors);
+        if (k === "__proto__") {
+          Object.defineProperty(out, k, {
+            value: plain,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        } else {
+          out[k] = plain;
+        }
+      }
     }
+    return out;
+  } finally {
+    ancestors.delete(value);
   }
-  return out;
 }
 
 function serializeGeminiResponse(

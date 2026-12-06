@@ -91,6 +91,12 @@ describe("scrubber adversarial hardening", () => {
     // Must NOT corrupt ordinary English slugs containing "sk-"
     const safeUrl = "https://example.com/ask-questions-about-evalvcr task-runner-configuration";
     expect(scrubText(safeUrl)).toBe(safeUrl);
+
+    // Query secrets > 512 chars must be redacted completely with zero suffix leak
+    const longTok = `tok_${"x".repeat(600)}`;
+    expect(scrubText(`https://api.example.com?access_token=${longTok}&ok=1`)).toBe(
+      `https://api.example.com?access_token=${REDACTED_SECRET}&ok=1`
+    );
   });
 
   it("handles ED25519, PGP, unclosed PEM blocks, and orphan PEM markers safely", () => {
@@ -128,8 +134,9 @@ describe("scrubber adversarial hardening", () => {
     expect(scrubbedOrphan).not.toContain("MIIEowIBAAKCAQEA9999");
   });
 
-  it("catches greedy-prefix cards & underscore SSNs while preserving timestamps and dates", () => {
+  it("catches greedy-prefix cards, 19-digit grouped cards & underscore SSNs while preserving timestamps and dates", () => {
     expect(scrubText("Qty 1 4111-1111-1111-1111")).toBe(`Qty 1 ${REDACTED_PII}`);
+    expect(scrubText("Card 4000 0000 0000 0000 006")).toBe(`Card ${REDACTED_PII}`);
     expect(scrubText("ssn_123-45-6789 card_4111111111111111")).toBe(
       `ssn_${REDACTED_PII} card_${REDACTED_PII}`
     );
@@ -177,6 +184,13 @@ describe("scrubber adversarial hardening", () => {
     expect(Object.getPrototypeOf(protoRes.value)).toBe(Object.prototype);
     expect((Object.getOwnPropertyDescriptor(protoRes.value, "__proto__")?.value as Record<string, string>).authorization).toBe(REDACTED_SECRET);
 
+    // Sensitive subtree at depth limit must be replaced with secret marker (not leaked)
+    let deep: Record<string, unknown> = { password: { raw: "deep-secret-val" } };
+    for (let i = 0; i < 63; i += 1) deep = { n: deep };
+    const deepRes = scrubValueDetailed(deep);
+    expect(JSON.stringify(deepRes.value)).not.toContain("deep-secret-val");
+    expect(JSON.stringify(deepRes.value)).toContain(REDACTED_SECRET);
+
     const cassette: CassetteV1 = {
       schemaVersion: "evalvcr.cassette.v1",
       id: "c1",
@@ -198,11 +212,13 @@ describe("scrubber adversarial hardening", () => {
     const dbAttack = "postgres://a:".repeat(8000) + "!";
     const emailDots = "a.".repeat(8000) + "!";
     const emailAt = "a.".repeat(4000) + "@" + "a.".repeat(4000) + "1";
+    const orphanPems = `${["-----BEGIN", "PRIVATE KEY-----"].join(" ")} `.repeat(1500);
 
     const t0 = performance.now();
     expect(scrubText(dbAttack)).toBe(dbAttack);
     expect(scrubText(emailDots)).toBe(emailDots);
     expect(scrubText(emailAt)).toBe(emailAt);
+    expect(scrubText(orphanPems)).toBe(orphanPems);
     expect(performance.now() - t0).toBeLessThan(200);
   });
 });
@@ -314,14 +330,16 @@ describe("runner & interceptor hardening", () => {
         // consume
       }
 
+      let liveSeenMessages: unknown;
       const anthropic = wrapAnthropic(
         {
           messages: {
             async create() {
               return {};
             },
-            stream() {
+            stream(forwardedParams) {
               return (async function* () {
+                liveSeenMessages = forwardedParams.messages;
                 yield { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "tu_1", name: "lookup", input: {} } };
                 yield { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"k":"v"}' } };
                 yield { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "ok-text" } };
@@ -338,6 +356,7 @@ describe("runner & interceptor hardening", () => {
       };
       mutableParams.messages.push({ role: "user", content: "MUTATED_AFTER_CALL" });
       expect(await stream.finalText()).toBe("ok-text");
+      expect(liveSeenMessages).toEqual([{ role: "user", content: "initial" }]);
     });
 
     const parsed = JSON.parse(readFileSync(join(dir, "stream-hard.evalvcr.json"), "utf8")) as CassetteV1;

@@ -323,30 +323,32 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
           }
           const model =
             typeof snapshot.model === "string" ? snapshot.model : "claude";
-          const interactionPromise = vcr.interact({
-            kind: "llm.chat",
-            provider: "anthropic",
-            request: {
-              method: "POST",
-              target: "https://api.anthropic.com/v1/messages",
-              body: { ...forwardParams, stream: true },
-              sdk: {
-                adapter: "anthropic",
-                model,
-                operation: "messages.stream",
+          let pending: ReturnType<VCRController["interact"]> | undefined;
+          const ensureInteraction = (): ReturnType<VCRController["interact"]> => {
+            pending ??= vcr.interact({
+              kind: "llm.chat",
+              provider: "anthropic",
+              request: {
+                method: "POST",
+                target: "https://api.anthropic.com/v1/messages",
+                body: { ...forwardParams, stream: true },
+                sdk: {
+                  adapter: "anthropic",
+                  model,
+                  operation: "messages.stream",
+                },
               },
-            },
-            execute: async () => {
-              const raw = await origStream(forwardParams, options);
-              return collectAnthropicStream(raw);
-            },
-          });
-          // Prevent unhandled rejection if caller inspects later; error rethrows on iteration/finalText
-          interactionPromise.catch(() => undefined);
+              execute: async () => {
+                const raw = await origStream(forwardParams, options);
+                return collectAnthropicStream(raw);
+              },
+            });
+            return pending;
+          };
 
           return {
             async *[Symbol.asyncIterator]() {
-              const interaction = await interactionPromise;
+              const interaction = await ensureInteraction();
               for await (const chunk of replayAsyncChunks<Record<string, unknown>>(
                 getRecordedStreamChunks(interaction)
               )) {
@@ -354,7 +356,7 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
               }
             },
             async finalText(): Promise<string> {
-              const interaction = await interactionPromise;
+              const interaction = await ensureInteraction();
               return interaction.response.sdk?.text ?? "";
             },
           };

@@ -29,7 +29,7 @@ export function piiLeakGuard(options: SecurityGuardOptions = {}): Scorer {
     scorer(ctx) {
       const detected = new Set<string>();
       let firstEvidence = "";
-      for (const text of collectGuardStrings(ctx)) {
+      for (const text of collectGuardStrings(ctx, true, { includeNumbers: true, includeKeys: true })) {
         const detailed = scrubTextDetailed(text);
         const hits = detailed.rulesApplied.filter((rule) => PII_RULES.has(rule));
         if (hits.length === 0) continue;

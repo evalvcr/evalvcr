@@ -5,6 +5,7 @@ import { createScorer } from "evalvcr/scorer";
 import type { FindingSeverity, Scorer, SecurityFindingV1 } from "evalvcr/types";
 import {
   collectGuardStrings,
+  findFirstMatch,
   makeGuardFinding,
   normalizeInjectionText,
 } from "../guard-helpers.js";
@@ -51,7 +52,7 @@ export function promptInjectionGuard(options: PromptInjectionGuardOptions = {}):
       const normalized = collectGuardStrings(ctx).map(normalizeInjectionText);
       const findings: SecurityFindingV1[] = [];
       for (const { label, pattern } of INJECTION_PATTERNS) {
-        const hit = normalized.map((s) => pattern.exec(s)).find((m) => m !== null);
+        const hit = findFirstMatch(normalized, pattern);
         if (!hit) continue;
         findings.push(
           makeGuardFinding(ctx, {

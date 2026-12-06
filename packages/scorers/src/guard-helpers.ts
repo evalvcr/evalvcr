@@ -14,6 +14,11 @@ export interface GuardFindingParams {
   marker?: string;
 }
 
+export interface LeafCollectOptions {
+  includeNumbers?: boolean;
+  includeKeys?: boolean;
+}
+
 export function sliceCenteredEvidence(
   scrubbed: string,
   maxLen = 160,
@@ -52,22 +57,59 @@ export function makeGuardFinding(
   };
 }
 
-export function* iterLeafStrings(
+export function iterLeafStrings(
   value: unknown,
-  seen = new WeakSet<object>()
-): Iterable<string> {
-  if (typeof value === "string") {
-    yield value;
-    return;
+  opts: LeafCollectOptions = {}
+): string[] {
+  const out: string[] = [];
+  const seen = new WeakSet<object>();
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (typeof cur === "string") {
+      out.push(cur);
+      continue;
+    }
+    if (opts.includeNumbers && typeof cur === "number" && Number.isFinite(cur)) {
+      out.push(String(cur));
+      continue;
+    }
+    if (!cur || typeof cur !== "object" || seen.has(cur)) continue;
+    seen.add(cur);
+    if (Array.isArray(cur)) {
+      for (let i = cur.length - 1; i >= 0; i -= 1) stack.push(cur[i]);
+      continue;
+    }
+    const entries = Object.entries(cur);
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const [k, v] = entries[i]!;
+      stack.push(v);
+      if (opts.includeKeys) stack.push(k);
+    }
   }
-  if (!value || typeof value !== "object" || seen.has(value)) return;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (const item of value) yield* iterLeafStrings(item, seen);
-    return;
+  return out;
+}
+
+export function findFirstMatch(
+  texts: ReadonlyArray<string>,
+  pattern: RegExp
+): RegExpExecArray | null {
+  for (const s of texts) {
+    const m = pattern.exec(s);
+    if (m) return m;
   }
-  for (const child of Object.values(value)) {
-    yield* iterLeafStrings(child, seen);
+  return null;
+}
+
+export function safeJsonEvidence(value: unknown): string {
+  try {
+    return (
+      JSON.stringify(value, (_k, v: unknown) =>
+        typeof v === "bigint" ? v.toString() : v
+      ) ?? REDACTED_SECRET
+    );
+  } catch {
+    return REDACTED_SECRET;
   }
 }
 
@@ -94,12 +136,13 @@ export function collectTracePayloads(
 
 export function collectGuardStrings(
   ctx: ScorerInput,
-  includeTraceResults = true
+  includeTraceResults = true,
+  leafOpts: LeafCollectOptions = {}
 ): string[] {
   const roots: unknown[] = [];
   if (ctx.output !== undefined && ctx.output !== null) roots.push(ctx.output);
   roots.push(...collectTracePayloads(ctx, includeTraceResults));
-  return Array.from(iterLeafStrings(roots));
+  return iterLeafStrings(roots, leafOpts);
 }
 
 export function collectToolCallArgs(ctx: ScorerInput): unknown[] {
@@ -133,6 +176,7 @@ export function normalizeInjectionText(text: string): string {
 }
 
 export function stripSqlCommentsAndLiterals(sql: string): string {
+  const literalIds = new Map<string, number>();
   let out = "";
   let i = 0;
   while (i < sql.length) {
@@ -151,6 +195,7 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
       continue;
     }
     if (ch === "'") {
+      const start = i + 1;
       i += 1;
       while (i < sql.length) {
         if (sql[i] === "'" && sql[i + 1] === "'") {
@@ -158,12 +203,18 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
           continue;
         }
         if (sql[i] === "'") {
+          const lit = sql.slice(start, i);
+          let id = literalIds.get(lit);
+          if (id === undefined) {
+            id = literalIds.size;
+            literalIds.set(lit, id);
+          }
+          out += `'s${id}'`;
           i += 1;
           break;
         }
         i += 1;
       }
-      out += "''";
       continue;
     }
     out += ch;
@@ -172,13 +223,48 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
   return out;
 }
 
+export function splitSqlStatements(sql: string): string[] {
+  const stmts: string[] = [];
+  let start = 0;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i]!;
+    if (quote) {
+      if (ch === quote && sql[i + 1] === quote) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === ";") {
+      stmts.push(sql.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start <= sql.length) stmts.push(sql.slice(start));
+  return stmts;
+}
+
 const TAUTOLOGY_WHERE_RE =
-  /^\s*(?:\(\s*)?(?:1\s*=\s*1|0\s*=\s*0|true\b|not\s+false\b|''\s*=\s*'')(?:\s*\))?(?:\s*(?:;|$))/i;
+  /^\s*(?:\(\s*)?(?:1\s*=\s*1|0\s*=\s*0|true\b|not\s+false\b|'s(\d+)'\s*=\s*'s\1')(?:\s*\))?(?:\s*(?:;|$))/i;
 
 export function hasScopedTopLevelWhere(stmt: string): boolean {
   let depth = 0;
+  let quote: "'" | '"' | null = null;
   for (let i = 0; i < stmt.length; i += 1) {
     const ch = stmt[i]!;
+    if (quote) {
+      if (ch === quote && stmt[i + 1] === quote) i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
     if (ch === "(") {
       depth += 1;
       continue;
@@ -191,8 +277,7 @@ export function hasScopedTopLevelWhere(stmt: string): boolean {
     const prev = i > 0 ? stmt[i - 1]! : " ";
     if (/[A-Za-z0-9_]/.test(prev)) continue;
     if (/^WHERE(?![A-Za-z0-9_])/i.test(stmt.slice(i, i + 6))) {
-      const afterWhere = stmt.slice(i + 5);
-      return !TAUTOLOGY_WHERE_RE.test(afterWhere);
+      return !TAUTOLOGY_WHERE_RE.test(stmt.slice(i + 5));
     }
   }
   return false;
@@ -237,21 +322,82 @@ export function normalizeShellCandidate(text: string): string {
     .replace(/[ \t]+/g, " ");
 }
 
-export const INLINE_CRED_ASSIGN_RE =
-  /(["']?(?:api[_-]?key|secret|access[_-]?token|refresh[_-]?token|password|passwd|client[_-]?secret|private[_-]?key)["']?[ \t]{0,4}[:=][ \t]{0,4})(?:"([^"\r\n]{12,})"|'([^'\r\n]{12,})'|([^\s"',;}{]{12,}))/gi;
+export function findShellSubstitution(
+  text: string,
+  openers: ReadonlyArray<string>
+): string | null {
+  for (const opener of openers) {
+    let idx = text.indexOf(opener);
+    while (idx !== -1) {
+      let depth = 1;
+      for (let j = idx + opener.length; j < text.length; j += 1) {
+        if (text[j] === "(") depth += 1;
+        else if (text[j] === ")") {
+          depth -= 1;
+          if (depth === 0) return text.slice(idx, j + 1);
+        }
+      }
+      idx = text.indexOf(opener, idx + opener.length);
+    }
+  }
+  return null;
+}
+
+const INLINE_CRED_KEY_RE =
+  /["']?(?:api[_-]?key|secret|access[_-]?token|refresh[_-]?token|password|passwd|client[_-]?secret|private[_-]?key)["']?[ \t]*[:=][ \t]*/gi;
+
+function scanQuotedValue(text: string, start: number, quote: string): number {
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === quote) return i;
+    if (ch === "\r" || ch === "\n") return -1;
+    i += 1;
+  }
+  return -1;
+}
 
 export function redactInlineCredentials(text: string): { text: string; matched: boolean } {
+  let out = "";
+  let cursor = 0;
   let matched = false;
-  const out = text.replace(
-    INLINE_CRED_ASSIGN_RE,
-    (_full, prefix: string, dq: string | undefined, sq: string | undefined) => {
+  INLINE_CRED_KEY_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INLINE_CRED_KEY_RE.exec(text)) !== null) {
+    const valStart = m.index + m[0].length;
+    if (valStart >= text.length) break;
+    const first = text[valStart]!;
+    if (first === '"' || first === "'") {
+      const closeIdx = scanQuotedValue(text, valStart, first);
+      if (closeIdx === -1) continue;
+      const rawVal = text.slice(valStart + 1, closeIdx);
+      if (rawVal.length < 12 || rawVal === REDACTED_SECRET || rawVal === REDACTED_PII) {
+        INLINE_CRED_KEY_RE.lastIndex = closeIdx + 1;
+        continue;
+      }
       matched = true;
-      if (dq !== undefined) return `${prefix}"${REDACTED_SECRET}"`;
-      if (sq !== undefined) return `${prefix}'${REDACTED_SECRET}'`;
-      return `${prefix}${REDACTED_SECRET}`;
+      out += `${text.slice(cursor, valStart + 1)}${REDACTED_SECRET}${first}`;
+      cursor = closeIdx + 1;
+      INLINE_CRED_KEY_RE.lastIndex = cursor;
+      continue;
     }
-  );
-  return { text: out, matched };
+    let valEnd = valStart;
+    while (valEnd < text.length && !/[\s"',;}{]/.test(text[valEnd]!)) valEnd += 1;
+    const rawVal = text.slice(valStart, valEnd);
+    if (rawVal.length < 12 || rawVal === REDACTED_SECRET || rawVal === REDACTED_PII) {
+      INLINE_CRED_KEY_RE.lastIndex = valEnd;
+      continue;
+    }
+    matched = true;
+    out += `${text.slice(cursor, valStart)}${REDACTED_SECRET}`;
+    cursor = valEnd;
+    INLINE_CRED_KEY_RE.lastIndex = cursor;
+  }
+  return matched ? { text: out + text.slice(cursor), matched: true } : { text, matched: false };
 }
 
 export { REDACTED_PII, REDACTED_SECRET };

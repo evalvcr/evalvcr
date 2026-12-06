@@ -174,12 +174,17 @@ def _redact_pem_private_keys(text: str) -> tuple[str, int]:
     cursor = 0
     count = 0
     length = len(text)
+    cached_end: tuple[int, int, str] | None = None
+    end_searched = False
     while cursor < length:
         begin = _find_pem_marker(text, _PEM_BEGIN_PREFIX, cursor)
         if begin is None:
             break
         next_begin = _find_pem_marker(text, _PEM_BEGIN_PREFIX, begin[1])
-        end = _find_pem_marker(text, _PEM_END_PREFIX, begin[1])
+        if not end_searched or (cached_end is not None and cached_end[0] < begin[1]):
+            cached_end = _find_pem_marker(text, _PEM_END_PREFIX, begin[1])
+            end_searched = True
+        end = cached_end
         if end is not None and end[2] == begin[2] and (next_begin is None or end[0] < next_begin[0]):
             parts.append(text[cursor : begin[0]])
             parts.append(REDACTED_SECRET)
@@ -268,7 +273,7 @@ def _redact_url_credentials(text: str) -> tuple[str, int, int]:
 
 
 _URL_QUERY_SECRET_RE = re.compile(
-    r"([?&#](?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n\"'<>]{1,512})",
+    r"([?&#](?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n\"'<>]+)",
     re.I | re.ASCII,
 )
 
@@ -296,7 +301,7 @@ _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
 _US_SSN_RE = re.compile(r"(?<![0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])", re.ASCII)
 
 _CARD_CANDIDATE_RE = re.compile(
-    r"(?<![0-9])(?:[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{5}|[0-9]{13,19})(?![0-9])",
+    r"(?<![0-9])(?:[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{3}|[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{5}|[0-9]{13,19})(?![0-9])",
     re.ASCII,
 )
 
@@ -530,7 +535,9 @@ def _redact_sensitive_value(
     if isinstance(val, (list, tuple)):
         changed = any(item != REDACTED_SECRET for item in val)
         return [REDACTED_SECRET for _ in val], changed
-    if isinstance(val, Mapping) and depth < _MAX_WALK_DEPTH and id(val) not in ancestors:
+    if isinstance(val, Mapping):
+        if depth >= _MAX_WALK_DEPTH or id(val) in ancestors:
+            return REDACTED_SECRET, True
         ancestors.add(id(val))
         try:
             changed = False
@@ -760,11 +767,10 @@ def scrub_cassette(cassette: dict[str, Any]) -> dict[str, Any]:
 
     new_interactions: list[dict[str, Any]] = []
     for interaction in cassette.get("interactions", []):
-        prov_res = scrub_text_detailed(str(interaction.get("provider", "")))
         req_res = scrub_value_detailed(interaction.get("request"), "request")
         resp_res = scrub_value_detailed(interaction.get("response"), "response")
-        total_redacted += prov_res.redacted_count + req_res.redacted_count + resp_res.redacted_count
-        for r in [*prov_res.rules_applied, *req_res.rules_applied, *resp_res.rules_applied]:
+        total_redacted += req_res.redacted_count + resp_res.redacted_count
+        for r in [*req_res.rules_applied, *resp_res.rules_applied]:
             _record_rule(all_rules, r)
 
         existing_fields = list(interaction.get("scrubbedFields") or [])
@@ -774,7 +780,6 @@ def scrub_cassette(cassette: dict[str, Any]) -> dict[str, Any]:
                 merged_fields.append(f)
 
         updated = copy.deepcopy(interaction)
-        updated["provider"] = prov_res.text
         updated["request"] = req_res.value
         updated["response"] = resp_res.value
         if merged_fields:
