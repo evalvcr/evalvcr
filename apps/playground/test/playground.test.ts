@@ -362,4 +362,27 @@ describe("Markdown PR summary & SVG badge generation", () => {
       ].join("\r\n")
     );
   });
+
+  it("keeps mobile sample presets, tabs, span labels, and waterfall tracks visible at <=720px", () => {
+    const css = readFileSync(resolve(playgroundRoot, "src/styles.css"), "utf8");
+    const mobileIdx = css.indexOf("@media (max-width: 720px)");
+    expect(mobileIdx).toBeGreaterThan(-1);
+    const mobileBlock = css.slice(mobileIdx);
+
+    // Presets and tabs render as visible 2-column grids instead of silent horizontal scroll strips
+    expect(mobileBlock).toMatch(
+      /\.scenario-pills\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s
+    );
+    expect(mobileBlock).toMatch(
+      /\.tabs-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s
+    );
+    // Waterfall timing bars remain visible on mobile and span descriptions wrap without ellipsis truncation
+    expect(mobileBlock).toMatch(
+      /\.wf-track\s*\{[^}]*display:\s*block;[^}]*grid-column:\s*1\s*\/\s*-1/s
+    );
+    expect(mobileBlock).toMatch(
+      /\.wf-label,\s*\.wf-sub\s*\{[^}]*white-space:\s*normal/s
+    );
+    expect(mobileBlock).not.toMatch(/\.wf-track\s*\{\s*display:\s*none/);
+  });
 });
