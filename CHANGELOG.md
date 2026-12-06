@@ -3,6 +3,11 @@
 All notable changes to `evalvcr` are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **CLI Project Scaffolder (`evalvcr init`)**: Added `evalvcr init [dir] [--ci] [--force] [--json]` across both TypeScript and Python CLIs to scaffold a zero-API-key starter eval (`evals/agent.eval.mjs` or `evals/agent_eval.py`), `.evalvcr/cassettes/.gitkeep`, idempotent `.gitignore` entries for local run storage, and an optional `.github/workflows/evalvcr.yml` strict-replay CI workflow.
+
 ## [0.1.2] - 2026-12-06
 
 ### Added

@@ -157,6 +157,67 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(fail_report["status"], "failed")
             self.assertEqual(fail_report["exitCode"], 1)
 
+    def test_init_scaffolds_runnable_project_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+
+            first = _run_cli("init", str(tmp_path), "--ci", "--json")
+            self.assertEqual(first.returncode, 0, msg=first.stderr)
+            payload = json.loads(first.stdout)
+            self.assertEqual(payload["runtime"], "python")
+            self.assertIn("evals/agent_eval.py", payload["created"])
+            self.assertIn(".evalvcr/cassettes/.gitkeep", payload["created"])
+            self.assertIn(".github/workflows/evalvcr.yml", payload["created"])
+            self.assertEqual(payload["updated"], [".gitignore"])
+
+            gitignore = (tmp_path / ".gitignore").read_text(encoding="utf-8")
+            self.assertIn(".venv/", gitignore)
+            self.assertIn(".evalvcr/*.db", gitignore)
+
+            # Second run without --force skips existing files
+            second = _run_cli("init", str(tmp_path), "--ci", "--json")
+            self.assertEqual(second.returncode, 0, msg=second.stderr)
+            second_payload = json.loads(second.stdout)
+            self.assertEqual(second_payload["created"], [])
+            self.assertEqual(second_payload["updated"], [])
+            self.assertIn("evals/agent_eval.py", second_payload["skipped"])
+
+            # Generated starter runs cleanly in --mode auto then --mode strict
+            cassette_dir = tmp_path / ".evalvcr" / "cassettes"
+            auto_run = _run_cli(
+                "run",
+                str(tmp_path / "evals"),
+                "--mode",
+                "auto",
+                "--cassette-dir",
+                str(cassette_dir),
+                "--json",
+            )
+            self.assertEqual(auto_run.returncode, 0, msg=auto_run.stderr)
+            self.assertTrue(
+                (cassette_dir / "starter-agent--refund-eligibility.evalvcr.json").exists()
+            )
+
+            strict_run = _run_cli(
+                "run",
+                str(tmp_path / "evals"),
+                "--mode",
+                "strict",
+                "--cassette-dir",
+                str(cassette_dir),
+                "--json",
+            )
+            self.assertEqual(strict_run.returncode, 0, msg=strict_run.stderr)
+
+            # Passing a file target fails cleanly with exit code 2 without traceback
+            not_a_dir = tmp_path / "file.txt"
+            not_a_dir.write_text("x", encoding="utf-8")
+            bad = _run_cli("init", str(not_a_dir))
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("evalvcr:", bad.stderr)
+            self.assertNotIn("Traceback", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

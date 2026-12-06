@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, NoReturn, Sequence
 
 from evalvcr._version import __version__
+from evalvcr.init_project import init_project
 from evalvcr.cassette import (
     VALID_MODES,
     validate_cassette_v1,
@@ -76,6 +77,32 @@ def _parse_threshold(raw: str | None) -> float | None:
     if val < 0.0 or val > 1.0:
         raise EvalVCRCLIError(f"Threshold must be between 0 and 1, got {val}")
     return val
+
+
+def _handle_init(args: argparse.Namespace) -> int:
+    fmt = "json" if args.json else args.format
+    target = args.dir_opt if args.dir_opt is not None else args.dir
+    try:
+        result = init_project(target, ci=bool(args.ci), force=bool(args.force))
+    except (ValueError, OSError) as exc:
+        raise EvalVCRCLIError(str(exc)) from exc
+
+    if fmt == "json":
+        sys.stdout.write(to_json_pretty(result))
+        return 0
+
+    lines = [f"Initialized evalvcr in {result['rootDir']}"]
+    for item in result["created"]:
+        lines.append(f"  created  {item}")
+    for item in result["updated"]:
+        lines.append(f"  updated  {item}")
+    for item in result["skipped"]:
+        lines.append(f"  skipped  {item} (already exists)")
+    lines.extend(["", "Next steps:"])
+    for step in result["nextSteps"]:
+        lines.append(f"  {step}")
+    sys.stdout.write("\n".join(lines) + "\n")
+    return 0
 
 
 def _handle_run(args: argparse.Namespace) -> int:
@@ -183,6 +210,14 @@ def build_parser() -> _StrictArgumentParser:
     )
     sub = parser.add_subparsers(dest="command")
 
+    init_p = sub.add_parser("init", help="Scaffold starter evals, cassettes directory, and optional CI workflow")
+    init_p.add_argument("dir", nargs="?", default=".", help="Target directory (default: .)")
+    init_p.add_argument("--dir", dest="dir_opt", default=None, help="Target directory override")
+    init_p.add_argument("--ci", action="store_true", help="Also generate .github/workflows/evalvcr.yml")
+    init_p.add_argument("--force", action="store_true", help="Overwrite existing scaffolded files")
+    init_p.add_argument("--format", choices=("pretty", "json"), default="pretty")
+    init_p.add_argument("--json", action="store_true", help="Alias for --format json")
+
     run_p = sub.add_parser("run", help="Run Python eval suites")
     run_p.add_argument("paths", nargs="*", help="Eval file or directory paths")
     run_p.add_argument(
@@ -239,6 +274,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command is None:
             parser.print_help()
             return 0
+        if args.command == "init":
+            return _handle_init(args)
         if args.command == "run":
             return _handle_run(args)
         if args.command == "inspect":

@@ -73,9 +73,11 @@ from evalvcr.scrub import (
 )
 
 from evalvcr._version import __version__
+from evalvcr.init_project import init_project
 
 __all__ = [
     "__version__",
+    "init_project",
     "REDACTED_PII",
     "REDACTED_SECRET",
     "SENSITIVE_HEADER_NAMES",

@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { initProject } from "./init.js";
 import { migrateEvalite } from "./migrate-evalite.js";
 import { formatReport, type ReportFormat } from "./reporters/index.js";
 import { EvalVCRInputError, runEvals, startEvalWatch } from "./runner.js";
@@ -26,6 +27,7 @@ const VALID_FAIL_ON = new Set<FailOnLevel>(["error", "warning", "off"]);
 const HELP_TEXT = `evalvcr — Local-first AI-agent & MCP evaluation and deterministic VCR cassette CLI
 
 Usage:
+  evalvcr init [dir] [--ci] [--force] [--format pretty|json] [--json]
   evalvcr run [paths...] [options]
   evalvcr migrate-evalite [dir] [--dry-run | --write] [--native]
   evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr]
@@ -43,6 +45,8 @@ Options:
   --storage-dir <dir>   Storage directory (default: .evalvcr)
   --watch               Watch eval files and re-run on change
   --output <file>       Write formatted output to file
+  --ci                  Also generate .github/workflows/evalvcr.yml (init)
+  --force               Overwrite existing scaffolded files (init)
   --write               Apply modifications in-place (migrate-evalite, scrub)
   --dry-run             Preview migration changes without writing (default)
   -h, --help            Show help
@@ -67,6 +71,8 @@ const ALL_BOOLEAN_FLAGS = new Set([
   "write",
   "dry-run",
   "native",
+  "ci",
+  "force",
 ]);
 
 const ALL_VALUE_FLAGS = new Set([
@@ -83,6 +89,7 @@ const ALL_VALUE_FLAGS = new Set([
 ]);
 
 const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
+  init: new Set(["help", "version", "dir", "ci", "force", "format"]),
   run: new Set([
     "help",
     "version",
@@ -317,6 +324,46 @@ async function handleRun(
   return report.exitCode;
 }
 
+function handleInit(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): number {
+  const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
+  if (fmtRaw !== "pretty" && fmtRaw !== "json") {
+    throw new EvalVCRInputError(
+      `Invalid --format "${fmtRaw}" for init. Expected pretty|json.`
+    );
+  }
+  const dir = positionals[0] ?? getStringFlag(flags, "dir") ?? ".";
+  const result = initProject({
+    dir,
+    ci: flags.get("ci") === true,
+    force: flags.get("force") === true,
+  });
+
+  if (fmtRaw === "json") {
+    writeOutput(JSON.stringify(result, null, 2));
+    return 0;
+  }
+
+  const lines = [`Initialized evalvcr in ${result.rootDir}`];
+  for (const file of result.created) {
+    lines.push(`  created  ${file}`);
+  }
+  for (const file of result.updated) {
+    lines.push(`  updated  ${file}`);
+  }
+  for (const file of result.skipped) {
+    lines.push(`  skipped  ${file} (already exists)`);
+  }
+  lines.push("", "Next steps:");
+  for (const step of result.nextSteps) {
+    lines.push(`  ${step}`);
+  }
+  writeOutput(lines.join("\n"));
+  return 0;
+}
+
 function handleMigrateEvalite(
   positionals: string[],
   flags: Map<string, string | boolean>
@@ -486,6 +533,8 @@ export async function runCli(argv: string[]): Promise<number> {
     }
 
     switch (command) {
+      case "init":
+        return handleInit(positionals, flags);
       case "run":
         return await handleRun(positionals, flags);
       case "migrate-evalite":
