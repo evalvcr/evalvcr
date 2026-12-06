@@ -220,9 +220,16 @@ def _extract_usage(resp: Any) -> dict[str, Any] | None:
 
 
 class _WrappedNamespace:
-    def __init__(self, attrs: dict[str, Any]) -> None:
+    def __init__(self, attrs: dict[str, Any], target: Any = None) -> None:
+        self._evalvcr_target = target
         for k, v in attrs.items():
             setattr(self, k, v)
+
+    def __getattr__(self, name: str) -> Any:
+        target = object.__getattribute__(self, "_evalvcr_target")
+        if target is not None:
+            return getattr(target, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
 
 def wrap_client(
@@ -340,4 +347,315 @@ def wrap_client(
             }
         )
 
+    if hasattr(client, "models") and (
+        hasattr(client.models, "generate_content")
+        or hasattr(client.models, "generate_content_stream")
+    ):
+        gemini_wrapped = wrap_google_genai(vcr, client)
+        attrs["models"] = gemini_wrapped.models
+
     return _WrappedNamespace(attrs)
+
+
+class GeminiReplayResponse(dict[str, Any]):
+    """JSON-serializable dict supporting attribute access matching `google-genai` responses."""
+
+    @property
+    def text(self) -> str | None:
+        val = self.get("text")
+        return val if isinstance(val, str) else None
+
+    @property
+    def candidates(self) -> list[Any]:
+        val = self.get("candidates")
+        return val if isinstance(val, list) else []
+
+    @property
+    def function_calls(self) -> list[Any]:
+        val = self.get("functionCalls", self.get("function_calls"))
+        return val if isinstance(val, list) else []
+
+    @property
+    def usage_metadata(self) -> dict[str, Any] | None:
+        val = self.get("usageMetadata", self.get("usage_metadata"))
+        return val if isinstance(val, dict) else None
+
+
+def _normalize_gemini_model(raw_model: Any) -> str:
+    if not isinstance(raw_model, str) or not raw_model.strip():
+        return "gemini"
+    trimmed = raw_model.strip()
+    return trimmed[7:] if trimmed.startswith("models/") else trimmed
+
+
+def _is_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _extract_gemini_usage(resp: dict[str, Any]) -> dict[str, Any] | None:
+    usage = resp.get("usageMetadata") or resp.get("usage_metadata")
+    if not isinstance(usage, dict):
+        return None
+    in_tok = usage.get("promptTokenCount", usage.get("prompt_token_count"))
+    out_tok = usage.get("candidatesTokenCount", usage.get("candidates_token_count"))
+    total_tok = usage.get("totalTokenCount", usage.get("total_token_count"))
+    if total_tok is None and _is_int(in_tok) and _is_int(out_tok):
+        total_tok = in_tok + out_tok
+    if in_tok is None and out_tok is None and total_tok is None:
+        return None
+    out: dict[str, Any] = {}
+    if _is_int(in_tok):
+        out["inputTokens"] = in_tok
+    if _is_int(out_tok):
+        out["outputTokens"] = out_tok
+    if _is_int(total_tok):
+        out["totalTokens"] = total_tok
+    return out or None
+
+
+def _extract_gemini_parts(resp: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]], str | None]:
+    candidates = resp.get("candidates")
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        return [], [], None
+    first = candidates[0]
+    finish_reason = first.get("finishReason", first.get("finish_reason"))
+    content = first.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list):
+        return [], [], finish_reason if isinstance(finish_reason, str) else None
+
+    texts: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if isinstance(part.get("text"), str):
+            texts.append(part["text"])
+        fc = part.get("functionCall", part.get("function_call"))
+        if isinstance(fc, dict):
+            call: dict[str, Any] = {
+                "name": str(fc.get("name", "unknown")),
+                "args": fc.get("args") if fc.get("args") is not None else {},
+            }
+            if isinstance(fc.get("id"), str):
+                call["id"] = fc["id"]
+            tool_calls.append(call)
+    return texts, tool_calls, finish_reason if isinstance(finish_reason, str) else None
+
+
+def _extract_gemini_sdk_info(resp: dict[str, Any]) -> dict[str, Any]:
+    texts, cand_calls, finish_reason = _extract_gemini_parts(resp)
+    direct_text = resp.get("text") if isinstance(resp.get("text"), str) else None
+    text = direct_text if direct_text is not None else ("".join(texts) if texts else None)
+
+    prop_calls_raw = resp.get("functionCalls", resp.get("function_calls"))
+    prop_calls: list[dict[str, Any]] = []
+    if isinstance(prop_calls_raw, list):
+        for item in prop_calls_raw:
+            if isinstance(item, dict):
+                call: dict[str, Any] = {
+                    "name": str(item.get("name", "unknown")),
+                    "args": item.get("args") if item.get("args") is not None else {},
+                }
+                if isinstance(item.get("id"), str):
+                    call["id"] = item["id"]
+                prop_calls.append(call)
+
+    tool_calls = prop_calls if prop_calls else cand_calls
+    info: dict[str, Any] = {}
+    if text is not None:
+        info["text"] = text
+    if tool_calls:
+        info["toolCalls"] = tool_calls
+    if finish_reason is not None:
+        info["finishReason"] = finish_reason
+    return info
+
+
+def _serialize_gemini_response(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        data = dict(raw)
+    elif callable(getattr(raw, "model_dump", None)):
+        try:
+            data = raw.model_dump(mode="json", by_alias=True, exclude_none=True)
+        except TypeError:
+            data = raw.model_dump()
+    elif callable(getattr(raw, "to_json_dict", None)):
+        data = dict(raw.to_json_dict())
+    else:
+        data = {}
+        for attr, key in (
+            ("text", "text"),
+            ("candidates", "candidates"),
+            ("function_calls", "functionCalls"),
+            ("functionCalls", "functionCalls"),
+            ("usage_metadata", "usageMetadata"),
+            ("usageMetadata", "usageMetadata"),
+            ("model_version", "modelVersion"),
+            ("modelVersion", "modelVersion"),
+        ):
+            val = getattr(raw, attr, None)
+            if val is not None and key not in data:
+                data[key] = val
+
+    # Preserve computed properties like `.text` on SDK objects
+    raw_text = getattr(raw, "text", None) if not isinstance(raw, dict) else None
+    if isinstance(raw_text, str) and "text" not in data:
+        data["text"] = raw_text
+
+    sdk_info = _extract_gemini_sdk_info(data)
+    if "text" in sdk_info and "text" not in data:
+        data["text"] = sdk_info["text"]
+    if "toolCalls" in sdk_info and "functionCalls" not in data:
+        data["functionCalls"] = sdk_info["toolCalls"]
+    return data
+
+
+def _build_gemini_fallback(model: str, sdk_resp: dict[str, Any] | None) -> GeminiReplayResponse:
+    sdk = sdk_resp or {}
+    parts: list[dict[str, Any]] = []
+    if isinstance(sdk.get("text"), str):
+        parts.append({"text": sdk["text"]})
+    for tc in sdk.get("toolCalls") or []:
+        if isinstance(tc, dict):
+            parts.append(
+                {
+                    "functionCall": {
+                        **({"id": tc["id"]} if isinstance(tc.get("id"), str) else {}),
+                        "name": tc.get("name", "unknown"),
+                        "args": tc.get("args", {}),
+                    }
+                }
+            )
+    payload: dict[str, Any] = {
+        "modelVersion": model,
+        "text": sdk.get("text", ""),
+        "candidates": [
+            {
+                "content": {"role": "model", "parts": parts},
+                "finishReason": sdk.get("finishReason", "STOP"),
+            }
+        ],
+    }
+    if sdk.get("toolCalls"):
+        payload["functionCalls"] = sdk["toolCalls"]
+    return GeminiReplayResponse(payload)
+
+
+def wrap_google_genai(vcr: CassetteVCR, client: Any) -> Any:
+    """Wrap a `google-genai` Client (`client.models.generate_content` & `generate_content_stream`)."""
+    models_obj = getattr(client, "models", None)
+    if models_obj is None:
+        raise TypeError("Expected a google-genai client with a .models attribute")
+
+    model_attrs: dict[str, Any] = {}
+
+    if hasattr(models_obj, "generate_content"):
+        orig_generate = models_obj.generate_content
+
+        def _generate_content(**kwargs: Any) -> GeminiReplayResponse:
+            model = _normalize_gemini_model(kwargs.get("model"))
+            req_record: dict[str, Any] = {
+                "method": "POST",
+                "target": f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                "body": kwargs,
+                "sdk": {
+                    "adapter": "google-genai",
+                    "model": model,
+                    "operation": "models.generateContent",
+                },
+            }
+
+            def _execute() -> dict[str, Any]:
+                raw = orig_generate(**kwargs)
+                serialized = _serialize_gemini_response(raw)
+                sdk_info = _extract_gemini_sdk_info(serialized)
+                usage = _extract_gemini_usage(serialized)
+                return {
+                    "response": {
+                        "body": serialized,
+                        **({"sdk": sdk_info} if sdk_info else {}),
+                    },
+                    **({"usage": usage} if usage is not None else {}),
+                }
+
+            interaction = vcr.interact("llm.chat", "google", req_record, _execute)
+            body = interaction["response"].get("body")
+            if isinstance(body, dict):
+                return GeminiReplayResponse(body)
+            return _build_gemini_fallback(model, interaction["response"].get("sdk"))
+
+        model_attrs["generate_content"] = _generate_content
+
+    if hasattr(models_obj, "generate_content_stream"):
+        orig_stream = models_obj.generate_content_stream
+
+        def _generate_content_stream(**kwargs: Any) -> Any:
+            model = _normalize_gemini_model(kwargs.get("model"))
+            req_record: dict[str, Any] = {
+                "method": "POST",
+                "target": f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent",
+                "body": kwargs,
+                "sdk": {
+                    "adapter": "google-genai",
+                    "model": model,
+                    "operation": "models.generateContentStream",
+                },
+            }
+
+            def _execute() -> dict[str, Any]:
+                chunks: list[dict[str, Any]] = []
+                texts: list[str] = []
+                tool_calls: list[dict[str, Any]] = []
+                finish_reason: str | None = None
+                usage: dict[str, Any] | None = None
+
+                for raw_chunk in orig_stream(**kwargs):
+                    chunk = _serialize_gemini_response(raw_chunk)
+                    chunks.append(chunk)
+                    info = _extract_gemini_sdk_info(chunk)
+                    if isinstance(info.get("text"), str):
+                        texts.append(info["text"])
+                    if isinstance(info.get("toolCalls"), list):
+                        tool_calls.extend(info["toolCalls"])
+                    if isinstance(info.get("finishReason"), str):
+                        finish_reason = info["finishReason"]
+                    chunk_usage = _extract_gemini_usage(chunk)
+                    if chunk_usage is not None:
+                        usage = chunk_usage
+
+                sdk_resp: dict[str, Any] = {"chunks": chunks}
+                if texts:
+                    sdk_resp["text"] = "".join(texts)
+                if tool_calls:
+                    sdk_resp["toolCalls"] = tool_calls
+                if finish_reason is not None:
+                    sdk_resp["finishReason"] = finish_reason
+
+                return {
+                    "response": {
+                        "body": chunks,
+                        "sdk": sdk_resp,
+                    },
+                    **({"usage": usage} if usage is not None else {}),
+                }
+
+            interaction = vcr.interact("llm.chat", "google", req_record, _execute)
+            recorded = (
+                interaction["response"].get("sdk", {}).get("chunks")
+                or interaction["response"].get("body")
+                or []
+            )
+
+            def _replay_iter() -> Any:
+                for item in recorded:
+                    yield GeminiReplayResponse(item) if isinstance(item, dict) else item
+
+            return _replay_iter()
+
+        model_attrs["generate_content_stream"] = _generate_content_stream
+
+    return _WrappedNamespace(
+        {"models": _WrappedNamespace(model_attrs, target=models_obj)},
+        target=client,
+    )

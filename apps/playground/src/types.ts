@@ -16,6 +16,7 @@ export type SDKAdapterName =
   | "anthropic"
   | "claude-agent"
   | "openai"
+  | "google-genai"
   | "custom";
 
 export interface CassetteRuntimeInfo {

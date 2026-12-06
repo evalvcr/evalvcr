@@ -6,6 +6,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- **Google Gemini (`@google/genai` / `google-genai`) VCR Interceptors**: Added `wrapGoogleGenAI` (TypeScript) and `wrap_google_genai` / `wrap_client` integration (Python) supporting both `generateContent` and streaming `generateContentStream`, extracting `usageMetadata` token telemetry, prototype/object getters (`text`, `functionCalls`), and cross-language TS↔Python canonical SHA-256 cassette parity.
 - **CLI Cassette Drift Diff (`evalvcr diff`)**: Added `evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]` across both TypeScript and Python CLIs (plus programmatic `diffCassettes` / `diff_cassettes` APIs) emitting `evalvcr.diff.v1` field-level drift reports with exit code `0` (clean), `1` (drift detected), or `2` (invalid/missing input), pre-scrubbing outputs, and ignoring volatile MCP JSON-RPC IDs.
 - **CLI Project Scaffolder (`evalvcr init`)**: Added `evalvcr init [dir] [--ci] [--force] [--json]` across both TypeScript and Python CLIs to scaffold a zero-API-key starter eval (`evals/agent.eval.mjs` or `evals/agent_eval.py`), `.evalvcr/cassettes/.gitkeep`, idempotent `.gitignore` entries for local run storage, and an optional `.github/workflows/evalvcr.yml` strict-replay CI workflow.
 

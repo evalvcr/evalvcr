@@ -19,7 +19,9 @@ from evalvcr.cassette import (
     with_vcr,
 )
 from evalvcr.interceptors import (
+    GeminiReplayResponse,
     wrap_client,
+    wrap_google_genai,
     wrap_http_call,
     wrap_mcp_http,
     wrap_mcp_stdio,
@@ -140,7 +142,9 @@ __all__ = [
     "secret_leak_guard",
     "test_integrity_guard",
     "llm_judge",
+    "GeminiReplayResponse",
     "wrap_client",
+    "wrap_google_genai",
     "wrap_http_call",
     "wrap_mcp_stdio",
     "wrap_mcp_http",
