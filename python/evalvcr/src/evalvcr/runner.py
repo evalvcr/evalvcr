@@ -20,6 +20,7 @@ from evalvcr.cassette import (
 )
 from evalvcr.report import build_report
 from evalvcr.scorers import Scorer, ScorerInput
+from evalvcr.scrub import scrub_text
 
 _active_traces_var: contextvars.ContextVar[list[dict[str, Any]] | None] = (
     contextvars.ContextVar("evalvcr_active_traces", default=None)
@@ -185,14 +186,14 @@ def _run_case(
             vcr.verify_complete()
         except (CassetteDriftError, CassetteMissError) as exc:
             has_cassette_fail = True
-            error_msg = str(exc)
+            error_msg = scrub_text(str(exc))
             try:
                 vcr.save_if_dirty()
             except Exception:
                 pass
         except Exception as exc:
             has_unhandled = True
-            error_msg = f"{type(exc).__name__}: {exc}"
+            error_msg = scrub_text(f"{type(exc).__name__}: {exc}")
             try:
                 vcr.save_if_dirty()
             except Exception:

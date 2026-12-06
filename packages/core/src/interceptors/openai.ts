@@ -7,9 +7,11 @@ import type {
   VCRController,
 } from "../types.js";
 import {
+  cloneReplayValue,
   collectAsyncChunks,
   getRecordedStreamChunks,
   isAsyncIterable,
+  parseToolArgsJson,
   replayAsyncChunks,
 } from "./stream-utils.js";
 
@@ -34,54 +36,117 @@ export interface OpenAIClientLike {
   [key: string]: unknown;
 }
 
-function extractOpenAIStreamChunk(rec: Record<string, unknown>): {
+interface PendingToolCall {
+  id?: string;
+  name: string;
+  argsParts: string[];
+}
+
+function mergeDeltaToolCalls(
+  delta: Record<string, unknown> | undefined,
+  acc: Map<number, PendingToolCall>
+): void {
+  if (!delta || !Array.isArray(delta.tool_calls)) return;
+  for (let i = 0; i < delta.tool_calls.length; i += 1) {
+    const raw = delta.tool_calls[i];
+    if (typeof raw !== "object" || raw === null) continue;
+    const tc = raw as Record<string, unknown>;
+    const idx = typeof tc.index === "number" ? tc.index : i;
+    const entry = acc.get(idx) ?? { name: "", argsParts: [] };
+    if (typeof tc.id === "string" && tc.id.length > 0) entry.id = tc.id;
+    const fn = tc.function as Record<string, unknown> | undefined;
+    if (fn && typeof fn.name === "string" && fn.name.length > 0) entry.name = fn.name;
+    if (fn && typeof fn.arguments === "string") entry.argsParts.push(fn.arguments);
+    acc.set(idx, entry);
+  }
+}
+
+function extractOpenAIStreamChunk(
+  rec: Record<string, unknown>,
+  toolAcc: Map<number, PendingToolCall>
+): {
   text?: string;
+  fallbackText?: string;
   finishReason?: string;
   usage?: CassetteInteractionUsageV1;
 } {
-  const usage = extractOpenAIUsage(rec);
+  let usage = extractOpenAIUsage(rec);
   const choices = Array.isArray(rec.choices) ? rec.choices : [];
   const first = choices[0] as Record<string, unknown> | undefined;
   let text: string | undefined;
+  let fallbackText: string | undefined;
   let finishReason: string | undefined;
 
   if (first && typeof first === "object") {
     const delta = first.delta as Record<string, unknown> | undefined;
     if (delta && typeof delta.content === "string") text = delta.content;
+    mergeDeltaToolCalls(delta, toolAcc);
     if (typeof first.finish_reason === "string") finishReason = first.finish_reason;
   }
+
+  const evType = typeof rec.type === "string" ? rec.type : undefined;
   if (text === undefined) {
-    if (typeof rec.delta === "string") text = rec.delta;
-    else if (typeof rec.output_text === "string") text = rec.output_text;
+    if (
+      typeof rec.delta === "string" &&
+      (evType === undefined || evType === "response.output_text.delta")
+    ) {
+      text = rec.delta;
+    } else if (typeof rec.output_text === "string") {
+      fallbackText = rec.output_text;
+    }
   }
   if (typeof rec.status === "string") finishReason = rec.status;
 
+  const nestedResp = rec.response as Record<string, unknown> | undefined;
+  if (nestedResp && typeof nestedResp === "object") {
+    if (typeof nestedResp.status === "string") finishReason = nestedResp.status;
+    const nestedUsage = extractOpenAIUsage(nestedResp);
+    if (nestedUsage) usage = nestedUsage;
+  }
+
   return {
     ...(text !== undefined ? { text } : {}),
+    ...(fallbackText !== undefined ? { fallbackText } : {}),
     ...(finishReason !== undefined ? { finishReason } : {}),
     ...(usage ? { usage } : {}),
   };
 }
 
+function finalizePendingToolCalls(acc: Map<number, PendingToolCall>): CassetteToolCall[] {
+  const ordered = Array.from(acc.entries()).sort((a, b) => a[0] - b[0]);
+  return ordered.map(([, item]) => ({
+    ...(item.id ? { id: item.id } : {}),
+    name: item.name || "unknown",
+    args: parseToolArgsJson(item.argsParts.join("")),
+  }));
+}
+
 function extractStreamTextAndMeta(chunks: ReadonlyArray<unknown>): {
   text?: string;
+  toolCalls?: CassetteToolCall[];
   finishReason?: string;
   usage?: CassetteInteractionUsageV1;
 } {
   const texts: string[] = [];
+  let fallbackText: string | undefined;
   let finishReason: string | undefined;
   let usage: CassetteInteractionUsageV1 | undefined;
+  const toolAcc = new Map<number, PendingToolCall>();
 
   for (const raw of chunks) {
     if (typeof raw !== "object" || raw === null) continue;
-    const item = extractOpenAIStreamChunk(raw as Record<string, unknown>);
+    const item = extractOpenAIStreamChunk(raw as Record<string, unknown>, toolAcc);
     if (item.text !== undefined) texts.push(item.text);
+    if (item.fallbackText !== undefined) fallbackText = item.fallbackText;
     if (item.finishReason !== undefined) finishReason = item.finishReason;
     if (item.usage) usage = item.usage;
   }
 
+  const resolvedText = texts.length > 0 ? texts.join("") : fallbackText;
+  const toolCalls = finalizePendingToolCalls(toolAcc);
   return {
-    ...(texts.length > 0 ? { text: texts.join("") } : {}),
+    ...(resolvedText !== undefined ? { text: resolvedText } : {}),
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
     ...(finishReason !== undefined ? { finishReason } : {}),
     ...(usage ? { usage } : {}),
   };
@@ -92,6 +157,7 @@ async function collectOpenAIStream(raw: unknown): Promise<{
     body: unknown[];
     sdk: {
       text?: string;
+      toolCalls?: CassetteToolCall[];
       finishReason?: string;
       chunks: unknown[];
     };
@@ -105,6 +171,7 @@ async function collectOpenAIStream(raw: unknown): Promise<{
       body: chunks,
       sdk: {
         ...(meta.text !== undefined ? { text: meta.text } : {}),
+        ...(meta.toolCalls ? { toolCalls: meta.toolCalls } : {}),
         ...(meta.finishReason !== undefined ? { finishReason: meta.finishReason } : {}),
         chunks,
       },
@@ -117,9 +184,7 @@ function extractOpenAIUsage(
   resp: Record<string, unknown>
 ): CassetteInteractionUsageV1 | undefined {
   const usage = resp.usage as Record<string, unknown> | undefined;
-  if (!usage || typeof usage !== "object") {
-    return undefined;
-  }
+  if (!usage || typeof usage !== "object") return undefined;
   const inputTokens =
     typeof usage.prompt_tokens === "number"
       ? usage.prompt_tokens
@@ -160,34 +225,21 @@ function extractChatResponse(resp: Record<string, unknown>): {
 } {
   const choices = Array.isArray(resp.choices) ? resp.choices : [];
   const first = choices[0] as Record<string, unknown> | undefined;
-  if (!first) {
-    return {};
-  }
+  if (!first) return {};
   const msg = first.message as Record<string, unknown> | undefined;
-  const text =
-    msg && typeof msg.content === "string" ? msg.content : undefined;
+  const text = msg && typeof msg.content === "string" ? msg.content : undefined;
   const finishReason =
     typeof first.finish_reason === "string" ? first.finish_reason : undefined;
   const rawCalls = msg && Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
   const toolCalls: CassetteToolCall[] = [];
   for (const tc of rawCalls) {
-    if (typeof tc !== "object" || tc === null) {
-      continue;
-    }
+    if (typeof tc !== "object" || tc === null) continue;
     const rec = tc as Record<string, unknown>;
     const fn = rec.function as Record<string, unknown> | undefined;
-    let parsedArgs: unknown = fn?.arguments ?? {};
-    if (typeof parsedArgs === "string") {
-      try {
-        parsedArgs = JSON.parse(parsedArgs);
-      } catch {
-        // Keep raw string if non-JSON
-      }
-    }
     toolCalls.push({
       ...(typeof rec.id === "string" ? { id: rec.id } : {}),
       name: String(fn?.name ?? rec.name ?? "unknown"),
-      args: parsedArgs,
+      args: parseToolArgsJson(fn?.arguments),
     });
   }
   return {
@@ -201,89 +253,88 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
   client: T,
   vcr: VCRController
 ): T {
+  const wrappedCompletions = client.chat?.completions
+    ? new Proxy(client.chat.completions, {
+        get(compTarget, compProp, compReceiver) {
+          if (compProp === "create") {
+            const orig = compTarget.create.bind(compTarget);
+            return async (
+              params: Record<string, unknown>,
+              options?: unknown
+            ): Promise<unknown> => {
+              const model =
+                typeof params.model === "string" ? params.model : "gpt";
+              const isStream = params.stream === true;
+              const interaction = await vcr.interact({
+                kind: "llm.chat",
+                provider: "openai",
+                request: {
+                  method: "POST",
+                  target: "https://api.openai.com/v1/chat/completions",
+                  body: params,
+                  sdk: {
+                    adapter: "openai",
+                    model,
+                    operation: isStream
+                      ? "chat.completions.create.stream"
+                      : "chat.completions.create",
+                  },
+                },
+                execute: async () => {
+                  const raw = await orig(params, options);
+                  if (isStream || isAsyncIterable(raw)) {
+                    return collectOpenAIStream(raw);
+                  }
+                  const res = (raw ?? {}) as Record<string, unknown>;
+                  const sdkInfo = extractChatResponse(res);
+                  const usage = extractOpenAIUsage(res);
+                  return {
+                    response: { body: res, sdk: sdkInfo },
+                    ...(usage ? { usage } : {}),
+                  };
+                },
+              });
+
+              if (isStream || Array.isArray(interaction.response.sdk?.chunks)) {
+                return replayAsyncChunks(getRecordedStreamChunks(interaction));
+              }
+              if (
+                interaction.response.body &&
+                typeof interaction.response.body === "object"
+              ) {
+                return cloneReplayValue(
+                  interaction.response.body as Record<string, unknown>
+                );
+              }
+              return {
+                id: "chatcmpl_replay",
+                object: "chat.completion",
+                model,
+                choices: [
+                  {
+                    index: 0,
+                    message: {
+                      role: "assistant",
+                      content: interaction.response.sdk?.text ?? "",
+                    },
+                    finish_reason:
+                      interaction.response.sdk?.finishReason ?? "stop",
+                  },
+                ],
+              };
+            };
+          }
+          const val = Reflect.get(compTarget, compProp, compReceiver);
+          return typeof val === "function" ? val.bind(compTarget) : val;
+        },
+      })
+    : undefined;
+
   const wrappedChat = client.chat
     ? new Proxy(client.chat, {
         get(chatTarget, chatProp, chatReceiver) {
-          if (chatProp === "completions" && chatTarget.completions) {
-            return new Proxy(chatTarget.completions, {
-              get(compTarget, compProp, compReceiver) {
-                if (compProp === "create") {
-                  const orig = compTarget.create.bind(compTarget);
-                  return async (
-                    params: Record<string, unknown>,
-                    options?: unknown
-                  ): Promise<unknown> => {
-                    const model =
-                      typeof params.model === "string" ? params.model : "gpt";
-                    const isStream = params.stream === true;
-                    const interaction = await vcr.interact({
-                      kind: "llm.chat",
-                      provider: "openai",
-                      request: {
-                        method: "POST",
-                        target: "https://api.openai.com/v1/chat/completions",
-                        body: params,
-                        sdk: {
-                          adapter: "openai",
-                          model,
-                          operation: isStream
-                            ? "chat.completions.create.stream"
-                            : "chat.completions.create",
-                        },
-                      },
-                      execute: async () => {
-                        const raw = await orig(params, options);
-                        if (isStream || isAsyncIterable(raw)) {
-                          return collectOpenAIStream(raw);
-                        }
-                        const res = (raw ?? {}) as Record<string, unknown>;
-                        const sdkInfo = extractChatResponse(res);
-                        const usage = extractOpenAIUsage(res);
-                        return {
-                          response: {
-                            body: res,
-                            sdk: sdkInfo,
-                          },
-                          ...(usage ? { usage } : {}),
-                        };
-                      },
-                    });
-
-                    if (isStream || Array.isArray(interaction.response.sdk?.chunks)) {
-                      return replayAsyncChunks(getRecordedStreamChunks(interaction));
-                    }
-
-                    if (
-                      interaction.response.body &&
-                      typeof interaction.response.body === "object"
-                    ) {
-                      return interaction.response.body as Record<
-                        string,
-                        unknown
-                      >;
-                    }
-                    return {
-                      id: "chatcmpl_replay",
-                      object: "chat.completion",
-                      model,
-                      choices: [
-                        {
-                          index: 0,
-                          message: {
-                            role: "assistant",
-                            content: interaction.response.sdk?.text ?? "",
-                          },
-                          finish_reason:
-                            interaction.response.sdk?.finishReason ?? "stop",
-                        },
-                      ],
-                    };
-                  };
-                }
-                const val = Reflect.get(compTarget, compProp, compReceiver);
-                return typeof val === "function" ? val.bind(compTarget) : val;
-              },
-            });
+          if (chatProp === "completions" && wrappedCompletions) {
+            return wrappedCompletions;
           }
           const val = Reflect.get(chatTarget, chatProp, chatReceiver);
           return typeof val === "function" ? val.bind(chatTarget) : val;
@@ -347,12 +398,13 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
               if (isStream || Array.isArray(interaction.response.sdk?.chunks)) {
                 return replayAsyncChunks(getRecordedStreamChunks(interaction));
               }
-
               if (
                 interaction.response.body &&
                 typeof interaction.response.body === "object"
               ) {
-                return interaction.response.body as Record<string, unknown>;
+                return cloneReplayValue(
+                  interaction.response.body as Record<string, unknown>
+                );
               }
               return {
                 id: "resp_replay",
@@ -370,12 +422,8 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
 
   return new Proxy(client, {
     get(targetObj, prop, receiver) {
-      if (prop === "chat" && wrappedChat) {
-        return wrappedChat;
-      }
-      if (prop === "responses" && wrappedResponses) {
-        return wrappedResponses;
-      }
+      if (prop === "chat" && wrappedChat) return wrappedChat;
+      if (prop === "responses" && wrappedResponses) return wrappedResponses;
       const value = Reflect.get(targetObj, prop, receiver);
       return typeof value === "function" ? value.bind(targetObj) : value;
     },

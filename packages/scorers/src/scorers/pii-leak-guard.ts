@@ -2,8 +2,13 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic PII leak guard
 
 import { createScorer } from "evalvcr/scorer";
-import { scrubText, scrubTextDetailed } from "evalvcr/scrub";
+import { scrubTextDetailed } from "evalvcr/scrub";
 import type { FindingSeverity, Scorer, SecurityFindingV1 } from "evalvcr/types";
+import {
+  collectGuardStrings,
+  REDACTED_PII,
+  sliceCenteredEvidence,
+} from "../guard-helpers.js";
 
 export interface SecurityGuardOptions {
   name?: string;
@@ -11,12 +16,8 @@ export interface SecurityGuardOptions {
 }
 
 const PII_RULES = new Set(["us-ssn", "payment-card", "email-address"]);
-
-function serializeOutput(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value === null || value === undefined) return "";
-  return typeof value === "object" ? JSON.stringify(value) : String(value);
-}
+const REMEDIATION =
+  "Mask or redact PII fields (SSN, payment card numbers, email addresses) before returning output or persisting cassettes.";
 
 export function piiLeakGuard(options: SecurityGuardOptions = {}): Scorer {
   const name = options.name ?? "piiLeakGuard";
@@ -24,16 +25,23 @@ export function piiLeakGuard(options: SecurityGuardOptions = {}): Scorer {
 
   return createScorer({
     name,
-    description: "Detects US SSNs, Luhn-valid payment cards, and emails in model output",
+    description: "Detects US SSNs, Luhn-valid payment cards, and emails in output and traces",
     scorer(ctx) {
-      const text = serializeOutput(ctx.output);
-      const detailed = scrubTextDetailed(text);
-      const piiRules = detailed.rulesApplied.filter((rule) => PII_RULES.has(rule));
+      const detected = new Set<string>();
+      let firstEvidence = "";
+      for (const text of collectGuardStrings(ctx)) {
+        const detailed = scrubTextDetailed(text);
+        const hits = detailed.rulesApplied.filter((rule) => PII_RULES.has(rule));
+        if (hits.length === 0) continue;
+        for (const h of hits) detected.add(h);
+        if (!firstEvidence) firstEvidence = sliceCenteredEvidence(detailed.text, 160, REDACTED_PII);
+      }
+
+      const piiRules = Array.from(detected);
       if (piiRules.length === 0) {
         return { score: 1, passed: true, metadata: { rulesChecked: Array.from(PII_RULES) } };
       }
 
-      const scrubbedEvidence = scrubText(text).slice(0, 200);
       const findings: SecurityFindingV1[] = piiRules.map((rule) => ({
         ruleId: "evalvcr/pii-leak",
         severity,
@@ -41,11 +49,9 @@ export function piiLeakGuard(options: SecurityGuardOptions = {}): Scorer {
         ...(ctx.file ? { file: ctx.file } : {}),
         ...(ctx.suite ? { suite: ctx.suite } : {}),
         ...(ctx.caseName ? { caseName: ctx.caseName } : {}),
-        evidence: scrubbedEvidence,
-        remediation:
-          "Mask or redact PII fields (SSN, payment card numbers, email addresses) before returning output or persisting cassettes.",
+        evidence: firstEvidence,
+        remediation: REMEDIATION,
       }));
-
       return { score: 0, passed: false, findings, metadata: { detectedRules: piiRules } };
     },
   });

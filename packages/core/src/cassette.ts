@@ -251,10 +251,17 @@ export class VCREngine implements VCRController {
   }
 
   async interact(input: VCRInteractionInput): Promise<CassetteInteractionV1> {
+    const cloneFallback = <T>(val: T): T => {
+      try {
+        return structuredClone(val);
+      } catch {
+        return val;
+      }
+    };
     const scrubbedReq = this.scrubEnabled
       ? scrubValueDetailed(input.request, "request")
       : {
-          value: input.request,
+          value: cloneFallback(input.request),
           redactedCount: 0,
           rulesApplied: [] as string[],
           scrubbedFields: [] as string[],

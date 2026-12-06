@@ -3,12 +3,23 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import urllib.error
 import urllib.request
 from typing import Any, Callable
 
 from evalvcr.cassette import CassetteVCR
+
+_TRANSPORT_ONLY_KWARGS: frozenset[str] = frozenset({"extra_headers", "extra_query", "timeout"})
+
+
+def _is_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _is_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
 
 
 def _default_http_transport(
@@ -77,10 +88,7 @@ def wrap_http_call(
         body: Any = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        req_payload: dict[str, Any] = {
-            "method": method.upper(),
-            "target": url,
-        }
+        req_payload: dict[str, Any] = {"method": method.upper(), "target": url}
         if headers is not None:
             req_payload["headers"] = dict(headers)
         if body is not None:
@@ -97,7 +105,7 @@ def wrap_http_call(
             }
 
         interaction = vcr.interact("http.fetch", provider, req_payload, _execute)
-        return dict(interaction["response"])
+        return copy.deepcopy(dict(interaction["response"]))
 
     return _call
 
@@ -126,11 +134,7 @@ def _wrap_mcp(
         else:
             rpc_id = request_id
 
-        rpc_payload: dict[str, Any] = {
-            "jsonrpc": "2.0",
-            "id": rpc_id,
-            "method": method,
-        }
+        rpc_payload: dict[str, Any] = {"jsonrpc": "2.0", "id": rpc_id, "method": method}
         if params is not None:
             rpc_payload["params"] = params
 
@@ -148,10 +152,7 @@ def _wrap_mcp(
 
         def _execute() -> dict[str, Any]:
             raw_resp = handler(rpc_payload)
-            mcp_resp: dict[str, Any] = {
-                "jsonrpc": "2.0",
-                "id": raw_resp.get("id", rpc_id),
-            }
+            mcp_resp: dict[str, Any] = {"jsonrpc": "2.0", "id": raw_resp.get("id", rpc_id)}
             if "error" in raw_resp and raw_resp["error"] is not None:
                 mcp_resp["error"] = raw_resp["error"]
             else:
@@ -159,7 +160,7 @@ def _wrap_mcp(
             return {"response": {"mcp": mcp_resp}}
 
         interaction = vcr.interact(kind, provider, req_record, _execute)
-        mcp_out = dict(interaction["response"].get("mcp") or {})
+        mcp_out = copy.deepcopy(dict(interaction["response"].get("mcp") or {}))
         mcp_out["id"] = rpc_id
         return mcp_out
 
@@ -206,16 +207,35 @@ def _extract_usage(resp: Any) -> dict[str, Any] | None:
     usage = resp.get("usage")
     if not isinstance(usage, dict):
         return None
-    in_tok = usage.get("inputTokens", usage.get("input_tokens", usage.get("prompt_tokens", 0)))
-    out_tok = usage.get("outputTokens", usage.get("output_tokens", usage.get("completion_tokens", 0)))
-    total_tok = usage.get("totalTokens", usage.get("total_tokens", int(in_tok) + int(out_tok)))
-    out: dict[str, Any] = {
-        "inputTokens": int(in_tok),
-        "outputTokens": int(out_tok),
-        "totalTokens": int(total_tok),
-    }
-    if "costUsd" in usage or "cost_usd" in usage:
-        out["costUsd"] = float(usage.get("costUsd", usage.get("cost_usd", 0.0)))
+    raw_in = next(
+        (usage[k] for k in ("inputTokens", "input_tokens", "prompt_tokens") if _is_int(usage.get(k))),
+        None,
+    )
+    raw_out = next(
+        (usage[k] for k in ("outputTokens", "output_tokens", "completion_tokens") if _is_int(usage.get(k))),
+        None,
+    )
+    raw_total = next(
+        (usage[k] for k in ("totalTokens", "total_tokens") if _is_int(usage.get(k))),
+        None,
+    )
+    if raw_total is None and raw_in is not None and raw_out is not None:
+        raw_total = raw_in + raw_out
+    raw_cost = next(
+        (usage[k] for k in ("costUsd", "cost_usd") if _is_number(usage.get(k))),
+        None,
+    )
+    if raw_in is None and raw_out is None and raw_total is None and raw_cost is None:
+        return None
+    out: dict[str, Any] = {}
+    if raw_in is not None:
+        out["inputTokens"] = raw_in
+    if raw_out is not None:
+        out["outputTokens"] = raw_out
+    if raw_total is not None:
+        out["totalTokens"] = raw_total
+    if raw_cost is not None:
+        out["costUsd"] = float(raw_cost)
     return out
 
 
@@ -235,8 +255,10 @@ class _WrappedNamespace:
 class _ReplayStream:
     """Iterator and context manager wrapper matching OpenAI/Anthropic Python streams."""
 
-    def __init__(self, chunks: list[Any]) -> None:
-        self._iter = iter(chunks)
+    def __init__(self, chunks: list[Any], final_text: str = "") -> None:
+        self._chunks = copy.deepcopy(chunks)
+        self._iter = iter(self._chunks)
+        self._final_text = final_text
 
     def __iter__(self) -> _ReplayStream:
         return self
@@ -250,6 +272,38 @@ class _ReplayStream:
     def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> bool:
         return False
 
+    @property
+    def text_stream(self) -> Any:
+        for item in self._chunks:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "content_block_delta":
+                delta = item.get("delta")
+                if isinstance(delta, dict) and isinstance(delta.get("text"), str):
+                    yield delta["text"]
+                continue
+            t, _fb, _fin, _u = _extract_openai_chunk(item, {})
+            if t is not None:
+                yield t
+
+    def get_final_text(self) -> str:
+        return self._final_text
+
+    def close(self) -> None:
+        self._iter = iter(())
+
+
+def _parse_tool_args_json(raw_args: Any) -> Any:
+    if not isinstance(raw_args, str):
+        return raw_args if raw_args is not None else {}
+    trimmed = raw_args.strip()
+    if not trimmed:
+        return {}
+    try:
+        return json.loads(trimmed)
+    except json.JSONDecodeError:
+        return raw_args
+
 
 def _serialize_stream_chunk(chunk: Any) -> Any:
     if isinstance(chunk, dict):
@@ -259,28 +313,102 @@ def _serialize_stream_chunk(chunk: Any) -> Any:
             return chunk.model_dump(mode="json", exclude_none=True)
         except TypeError:
             return chunk.model_dump()
+    if callable(getattr(chunk, "to_json_dict", None)):
+        return chunk.to_json_dict()
     return chunk
 
 
-def _extract_openai_chunk(item: dict[str, Any]) -> tuple[str | None, str | None]:
+def _get_recorded_stream_chunks(interaction: dict[str, Any]) -> list[Any]:
+    resp = interaction.get("response")
+    if not isinstance(resp, dict):
+        return []
+    sdk = resp.get("sdk")
+    if isinstance(sdk, dict) and isinstance(sdk.get("chunks"), list):
+        return list(sdk["chunks"])
+    body = resp.get("body")
+    if isinstance(body, list):
+        return list(body)
+    return []
+
+
+def _merge_openai_delta_tools(delta: Any, acc: dict[int, dict[str, Any]]) -> None:
+    if not isinstance(delta, dict) or not isinstance(delta.get("tool_calls"), list):
+        return
+    for i, tc in enumerate(delta["tool_calls"]):
+        if not isinstance(tc, dict):
+            continue
+        idx = tc["index"] if _is_int(tc.get("index")) else i
+        entry = acc.setdefault(idx, {"id": None, "name": "", "args": []})
+        if isinstance(tc.get("id"), str) and tc["id"]:
+            entry["id"] = tc["id"]
+        fn = tc.get("function")
+        if isinstance(fn, dict):
+            if isinstance(fn.get("name"), str) and fn["name"]:
+                entry["name"] = fn["name"]
+            if isinstance(fn.get("arguments"), str):
+                entry["args"].append(fn["arguments"])
+
+
+def _extract_openai_chunk(
+    item: dict[str, Any],
+    tool_acc: dict[int, dict[str, Any]],
+) -> tuple[str | None, str | None, str | None, dict[str, Any] | None]:
     text: str | None = None
+    fallback_text: str | None = None
     finish_reason: str | None = None
+    usage = _extract_usage(item)
+
     choices = item.get("choices")
     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
         first = choices[0]
         delta = first.get("delta")
         if isinstance(delta, dict) and isinstance(delta.get("content"), str):
             text = delta["content"]
+        _merge_openai_delta_tools(delta, tool_acc)
         if isinstance(first.get("finish_reason"), str):
             finish_reason = first["finish_reason"]
+
+    ev_type = item.get("type") if isinstance(item.get("type"), str) else None
     if text is None:
-        if isinstance(item.get("delta"), str):
+        if isinstance(item.get("delta"), str) and ev_type in (None, "response.output_text.delta"):
             text = item["delta"]
         elif isinstance(item.get("output_text"), str):
-            text = item["output_text"]
+            fallback_text = item["output_text"]
     if isinstance(item.get("status"), str):
         finish_reason = item["status"]
-    return text, finish_reason
+
+    nested = item.get("response")
+    if isinstance(nested, dict):
+        if isinstance(nested.get("status"), str):
+            finish_reason = nested["status"]
+        nested_usage = _extract_usage(nested)
+        if nested_usage is not None:
+            usage = nested_usage
+
+    return text, fallback_text, finish_reason, usage
+
+
+def _update_anthropic_tool_acc(item: dict[str, Any], acc: dict[int, dict[str, Any]]) -> None:
+    idx = item["index"] if _is_int(item.get("index")) else 0
+    if item.get("type") == "content_block_start":
+        block = item.get("content_block")
+        if isinstance(block, dict) and block.get("type") == "tool_use":
+            acc[idx] = {
+                "id": block.get("id") if isinstance(block.get("id"), str) else None,
+                "name": block["name"] if isinstance(block.get("name"), str) else "unknown",
+                "initial": block.get("input"),
+                "args": [],
+            }
+        return
+    if item.get("type") == "content_block_delta":
+        delta = item.get("delta")
+        if (
+            isinstance(delta, dict)
+            and delta.get("type") == "input_json_delta"
+            and isinstance(delta.get("partial_json"), str)
+            and idx in acc
+        ):
+            acc[idx]["args"].append(delta["partial_json"])
 
 
 def _extract_anthropic_event(
@@ -323,19 +451,38 @@ def _build_token_usage(in_tok: int | None, out_tok: int | None) -> dict[str, Any
     return usage
 
 
+def _finalize_stream_tools(acc: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+    for idx in sorted(acc):
+        entry = acc[idx]
+        joined = "".join(entry["args"])
+        parsed_args = _parse_tool_args_json(joined) if joined else (entry.get("initial") or {})
+        call: dict[str, Any] = {
+            "name": entry["name"] or "unknown",
+            "args": parsed_args,
+        }
+        if isinstance(entry.get("id"), str) and entry["id"]:
+            call["id"] = entry["id"]
+        calls.append(call)
+    return calls
+
+
 def _extract_stream_meta(
     chunks: list[Any],
-) -> tuple[str | None, str | None, dict[str, Any] | None]:
+) -> tuple[str | None, list[dict[str, Any]], str | None, dict[str, Any] | None]:
     texts: list[str] = []
+    fallback_text: str | None = None
     finish_reason: str | None = None
     usage: dict[str, Any] | None = None
     ant_in: int | None = None
     ant_out: int | None = None
+    tool_acc: dict[int, dict[str, Any]] = {}
 
     for item in chunks:
         if not isinstance(item, dict):
             continue
-        if item.get("type") in {"content_block_delta", "message_start", "message_delta"}:
+        if item.get("type") in {"content_block_start", "content_block_delta", "message_start", "message_delta"}:
+            _update_anthropic_tool_acc(item, tool_acc)
             t, fin, in_t, out_t = _extract_anthropic_event(item)
             if t is not None:
                 texts.append(t)
@@ -346,18 +493,53 @@ def _extract_stream_meta(
             if out_t is not None:
                 ant_out = out_t
         else:
-            chunk_usage = _extract_usage(item)
-            if chunk_usage is not None:
-                usage = chunk_usage
-            t, fin = _extract_openai_chunk(item)
+            t, fb, fin, chunk_usage = _extract_openai_chunk(item, tool_acc)
             if t is not None:
                 texts.append(t)
+            if fb is not None:
+                fallback_text = fb
             if fin is not None:
                 finish_reason = fin
+            if chunk_usage is not None:
+                usage = chunk_usage
 
     if usage is None:
         usage = _build_token_usage(ant_in, ant_out)
-    return ("".join(texts) if texts else None), finish_reason, usage
+    resolved_text = "".join(texts) if texts else fallback_text
+    return resolved_text, _finalize_stream_tools(tool_acc), finish_reason, usage
+
+
+def _extract_non_stream_sdk(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    sdk_resp: dict[str, Any] = {}
+    if isinstance(raw.get("text"), str):
+        sdk_resp["text"] = raw["text"]
+    elif isinstance(raw.get("output_text"), str):
+        sdk_resp["text"] = raw["output_text"]
+    if isinstance(raw.get("toolCalls"), list):
+        sdk_resp["toolCalls"] = raw["toolCalls"]
+    if isinstance(raw.get("finishReason"), str):
+        sdk_resp["finishReason"] = raw["finishReason"]
+    elif isinstance(raw.get("stop_reason"), str):
+        sdk_resp["finishReason"] = raw["stop_reason"]
+    elif isinstance(raw.get("status"), str):
+        sdk_resp["finishReason"] = raw["status"]
+
+    choices = raw.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message")
+        if isinstance(msg, dict) and isinstance(msg.get("content"), str) and "text" not in sdk_resp:
+            sdk_resp["text"] = msg["content"]
+        if isinstance(choices[0].get("finish_reason"), str) and "finishReason" not in sdk_resp:
+            sdk_resp["finishReason"] = choices[0]["finish_reason"]
+
+    content = raw.get("content")
+    if isinstance(content, list) and "text" not in sdk_resp:
+        parts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+        if parts:
+            sdk_resp["text"] = "".join(parts)
+    return sdk_resp
 
 
 def wrap_client(
@@ -368,7 +550,6 @@ def wrap_client(
     provider: str | None = None,
 ) -> Any:
     """Wrap an OpenAI, Anthropic, Google GenAI, or generic callable LLM client with CassetteVCR."""
-    resolved_provider = provider or adapter
 
     def _invoke(
         fn: Callable[..., Any],
@@ -377,35 +558,46 @@ def wrap_client(
         operation: str,
         target: str,
         kwargs: dict[str, Any],
+        default_adapter: str,
+        default_model: str | None,
         force_stream: bool = False,
     ) -> Any:
-        model = kwargs.get("model")
+        eff_adapter = default_adapter if adapter == "custom" else adapter
+        eff_provider = provider or eff_adapter
+        raw_model = kwargs.get("model")
+        model = raw_model if isinstance(raw_model, str) else default_model
         is_stream = force_stream or bool(kwargs.get("stream") is True)
-        body_payload = {**kwargs, "stream": True} if force_stream else kwargs
+        clean_kwargs = {k: v for k, v in kwargs.items() if k not in _TRANSPORT_ONLY_KWARGS}
+        forward_kwargs = dict(kwargs)
+        if force_stream and forward_kwargs.get("stream") is False:
+            forward_kwargs.pop("stream", None)
+        body_payload = {**clean_kwargs, "stream": True} if force_stream else clean_kwargs
         op_name = f"{operation}.stream" if (is_stream and not operation.endswith(".stream")) else operation
         req_record: dict[str, Any] = {
             "method": "POST",
             "target": target,
             "body": body_payload,
             "sdk": {
-                "adapter": adapter,
+                "adapter": eff_adapter,
                 "model": model,
                 "operation": op_name,
             },
         }
 
         def _execute() -> dict[str, Any]:
-            raw = fn(**kwargs)
+            raw = fn(**forward_kwargs)
             if is_stream:
                 if hasattr(raw, "__enter__") and hasattr(raw, "__exit__"):
                     with raw as stream_obj:
                         chunks = [_serialize_stream_chunk(item) for item in stream_obj]
                 else:
                     chunks = [_serialize_stream_chunk(item) for item in raw]
-                stream_text, finish_reason, stream_usage = _extract_stream_meta(chunks)
+                stream_text, stream_tools, finish_reason, stream_usage = _extract_stream_meta(chunks)
                 sdk_resp: dict[str, Any] = {"chunks": chunks}
                 if stream_text is not None:
                     sdk_resp["text"] = stream_text
+                if stream_tools:
+                    sdk_resp["toolCalls"] = stream_tools
                 if finish_reason is not None:
                     sdk_resp["finishReason"] = finish_reason
                 return {
@@ -413,43 +605,41 @@ def wrap_client(
                     **({"usage": stream_usage} if stream_usage is not None else {}),
                 }
 
-            usage = _extract_usage(raw)
-            sdk_resp = {}
-            if isinstance(raw, dict):
-                if isinstance(raw.get("text"), str):
-                    sdk_resp["text"] = raw["text"]
-                if isinstance(raw.get("toolCalls"), list):
-                    sdk_resp["toolCalls"] = raw["toolCalls"]
-                if isinstance(raw.get("finishReason"), str):
-                    sdk_resp["finishReason"] = raw["finishReason"]
+            serialized = _serialize_stream_chunk(raw)
+            usage = _extract_usage(serialized)
+            sdk_resp = _extract_non_stream_sdk(serialized)
             return {
                 "response": {
-                    "body": raw,
+                    "body": serialized,
                     **({"sdk": sdk_resp} if sdk_resp else {}),
                 },
                 **({"usage": usage} if usage is not None else {}),
             }
 
-        interaction = vcr.interact(kind, resolved_provider, req_record, _execute)
+        interaction = vcr.interact(kind, eff_provider, req_record, _execute)
         if is_stream:
-            recorded = (
-                interaction["response"].get("sdk", {}).get("chunks")
-                or interaction["response"].get("body")
-                or []
-            )
-            return _ReplayStream(list(recorded))
-        return interaction["response"].get("body")
+            recorded = _get_recorded_stream_chunks(interaction)
+            sdk_block = interaction["response"].get("sdk")
+            final_text = sdk_block.get("text", "") if isinstance(sdk_block, dict) else ""
+            return _ReplayStream(recorded, final_text=final_text if isinstance(final_text, str) else "")
+        return copy.deepcopy(interaction["response"].get("body"))
 
-    if callable(client) and not (
-        hasattr(client, "messages") or hasattr(client, "chat") or hasattr(client, "responses")
-    ):
+    has_sdk_ns = (
+        hasattr(client, "messages")
+        or hasattr(client, "chat")
+        or hasattr(client, "responses")
+        or hasattr(client, "models")
+    )
+    if callable(client) and not has_sdk_ns:
         def _wrapped_callable(**kwargs: Any) -> Any:
             return _invoke(
                 client,
                 kind="llm.chat",
                 operation="generate",
-                target=f"sdk://{resolved_provider}/generate",
+                target=f"sdk://{provider or adapter}/generate",
                 kwargs=kwargs,
+                default_adapter=adapter,
+                default_model=None,
             )
 
         return _wrapped_callable
@@ -467,6 +657,8 @@ def wrap_client(
                 operation="messages.create",
                 target="https://api.anthropic.com/v1/messages",
                 kwargs=kwargs,
+                default_adapter="anthropic",
+                default_model="claude",
             )
         if hasattr(client.messages, "stream"):
             msg_stream = client.messages.stream
@@ -476,6 +668,8 @@ def wrap_client(
                 operation="messages.stream",
                 target="https://api.anthropic.com/v1/messages",
                 kwargs=kwargs,
+                default_adapter="anthropic",
+                default_model="claude",
                 force_stream=True,
             )
         attrs["messages"] = _WrappedNamespace(msg_attrs, target=client.messages)
@@ -494,10 +688,14 @@ def wrap_client(
                             operation="chat.completions.create",
                             target="https://api.openai.com/v1/chat/completions",
                             kwargs=kwargs,
+                            default_adapter="openai",
+                            default_model="gpt",
                         )
-                    }
+                    },
+                    target=client.chat.completions,
                 )
-            }
+            },
+            target=client.chat,
         )
 
     if hasattr(client, "responses") and hasattr(client.responses, "create"):
@@ -510,8 +708,11 @@ def wrap_client(
                     operation="responses.create",
                     target="https://api.openai.com/v1/responses",
                     kwargs=kwargs,
+                    default_adapter="openai",
+                    default_model="gpt",
                 )
-            }
+            },
+            target=client.responses,
         )
 
     if hasattr(client, "models") and (
@@ -521,7 +722,7 @@ def wrap_client(
         gemini_wrapped = wrap_google_genai(vcr, client)
         attrs["models"] = gemini_wrapped.models
 
-    return _WrappedNamespace(attrs)
+    return _WrappedNamespace(attrs, target=client)
 
 
 class GeminiReplayResponse(dict[str, Any]):
@@ -552,11 +753,8 @@ def _normalize_gemini_model(raw_model: Any) -> str:
     if not isinstance(raw_model, str) or not raw_model.strip():
         return "gemini"
     trimmed = raw_model.strip()
-    return trimmed[7:] if trimmed.startswith("models/") else trimmed
-
-
-def _is_int(val: Any) -> bool:
-    return isinstance(val, int) and not isinstance(val, bool)
+    stripped = trimmed[7:].strip() if trimmed.startswith("models/") else trimmed
+    return stripped or "gemini"
 
 
 def _extract_gemini_usage(resp: dict[str, Any]) -> dict[str, Any] | None:
@@ -596,12 +794,13 @@ def _extract_gemini_parts(resp: dict[str, Any]) -> tuple[list[str], list[dict[st
     for part in parts:
         if not isinstance(part, dict):
             continue
-        if isinstance(part.get("text"), str):
+        if isinstance(part.get("text"), str) and part.get("thought") is not True:
             texts.append(part["text"])
         fc = part.get("functionCall", part.get("function_call"))
         if isinstance(fc, dict):
+            fc_name = fc.get("name")
             call: dict[str, Any] = {
-                "name": str(fc.get("name", "unknown")),
+                "name": fc_name if isinstance(fc_name, str) else "unknown",
                 "args": fc.get("args") if fc.get("args") is not None else {},
             }
             if isinstance(fc.get("id"), str):
@@ -620,8 +819,9 @@ def _extract_gemini_sdk_info(resp: dict[str, Any]) -> dict[str, Any]:
     if isinstance(prop_calls_raw, list):
         for item in prop_calls_raw:
             if isinstance(item, dict):
+                item_name = item.get("name")
                 call: dict[str, Any] = {
-                    "name": str(item.get("name", "unknown")),
+                    "name": item_name if isinstance(item_name, str) else "unknown",
                     "args": item.get("args") if item.get("args") is not None else {},
                 }
                 if isinstance(item.get("id"), str):
@@ -661,14 +861,20 @@ def _serialize_gemini_response(raw: Any) -> dict[str, Any]:
             ("model_version", "modelVersion"),
             ("modelVersion", "modelVersion"),
         ):
-            val = getattr(raw, attr, None)
+            try:
+                val = getattr(raw, attr, None)
+            except Exception:
+                val = None
             if val is not None and key not in data:
                 data[key] = val
 
-    # Preserve computed properties like `.text` on SDK objects
-    raw_text = getattr(raw, "text", None) if not isinstance(raw, dict) else None
-    if isinstance(raw_text, str) and "text" not in data:
-        data["text"] = raw_text
+    if not isinstance(raw, dict):
+        try:
+            raw_text = getattr(raw, "text", None)
+        except Exception:
+            raw_text = None
+        if isinstance(raw_text, str) and "text" not in data:
+            data["text"] = raw_text
 
     sdk_info = _extract_gemini_sdk_info(data)
     if "text" in sdk_info and "text" not in data:
@@ -681,26 +887,29 @@ def _serialize_gemini_response(raw: Any) -> dict[str, Any]:
 def _build_gemini_fallback(model: str, sdk_resp: dict[str, Any] | None) -> GeminiReplayResponse:
     sdk = sdk_resp or {}
     parts: list[dict[str, Any]] = []
-    if isinstance(sdk.get("text"), str):
-        parts.append({"text": sdk["text"]})
+    sdk_text = sdk.get("text")
+    if isinstance(sdk_text, str):
+        parts.append({"text": sdk_text})
     for tc in sdk.get("toolCalls") or []:
         if isinstance(tc, dict):
+            tc_name = tc.get("name")
             parts.append(
                 {
                     "functionCall": {
                         **({"id": tc["id"]} if isinstance(tc.get("id"), str) else {}),
-                        "name": tc.get("name", "unknown"),
-                        "args": tc.get("args", {}),
+                        "name": tc_name if isinstance(tc_name, str) else "unknown",
+                        "args": tc.get("args") if tc.get("args") is not None else {},
                     }
                 }
             )
+    fin = sdk.get("finishReason")
     payload: dict[str, Any] = {
         "modelVersion": model,
-        "text": sdk.get("text", ""),
+        "text": sdk_text if isinstance(sdk_text, str) else "",
         "candidates": [
             {
                 "content": {"role": "model", "parts": parts},
-                "finishReason": sdk.get("finishReason", "STOP"),
+                "finishReason": fin if isinstance(fin, str) else "STOP",
             }
         ],
     }
@@ -749,7 +958,7 @@ def wrap_google_genai(vcr: CassetteVCR, client: Any) -> Any:
             interaction = vcr.interact("llm.chat", "google", req_record, _execute)
             body = interaction["response"].get("body")
             if isinstance(body, dict):
-                return GeminiReplayResponse(body)
+                return GeminiReplayResponse(copy.deepcopy(body))
             return _build_gemini_fallback(model, interaction["response"].get("sdk"))
 
         model_attrs["generate_content"] = _generate_content
@@ -800,23 +1009,16 @@ def wrap_google_genai(vcr: CassetteVCR, client: Any) -> Any:
                     sdk_resp["finishReason"] = finish_reason
 
                 return {
-                    "response": {
-                        "body": chunks,
-                        "sdk": sdk_resp,
-                    },
+                    "response": {"body": chunks, "sdk": sdk_resp},
                     **({"usage": usage} if usage is not None else {}),
                 }
 
             interaction = vcr.interact("llm.chat", "google", req_record, _execute)
-            recorded = (
-                interaction["response"].get("sdk", {}).get("chunks")
-                or interaction["response"].get("body")
-                or []
-            )
+            recorded = _get_recorded_stream_chunks(interaction)
 
             def _replay_iter() -> Any:
                 for item in recorded:
-                    yield GeminiReplayResponse(item) if isinstance(item, dict) else item
+                    yield GeminiReplayResponse(copy.deepcopy(item)) if isinstance(item, dict) else item
 
             return _replay_iter()
 

@@ -6,6 +6,11 @@ import type {
   CassetteToolCall,
   VCRController,
 } from "../types.js";
+import {
+  cloneReplayValue,
+  getRecordedStreamChunks,
+  replayAsyncChunks,
+} from "./stream-utils.js";
 
 export interface GoogleGenAIModelsLike {
   generateContent: (
@@ -29,24 +34,29 @@ function normalizeGeminiModel(rawModel: unknown): string {
     return "gemini";
   }
   const trimmed = rawModel.trim();
-  return trimmed.startsWith("models/") ? trimmed.slice(7) : trimmed;
+  const stripped = trimmed.startsWith("models/") ? trimmed.slice(7).trim() : trimmed;
+  return stripped.length > 0 ? stripped : "gemini";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function safeReadProp(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return obj[key];
+  } catch {
+    return undefined;
+  }
+}
+
 function extractGeminiUsage(
   resp: Record<string, unknown>
 ): CassetteInteractionUsageV1 | undefined {
   const usage = isRecord(resp.usageMetadata) ? resp.usageMetadata : undefined;
-  if (!usage) {
-    return undefined;
-  }
+  if (!usage) return undefined;
   const inputTokens =
-    typeof usage.promptTokenCount === "number"
-      ? usage.promptTokenCount
-      : undefined;
+    typeof usage.promptTokenCount === "number" ? usage.promptTokenCount : undefined;
   const outputTokens =
     typeof usage.candidatesTokenCount === "number"
       ? usage.candidatesTokenCount
@@ -72,18 +82,14 @@ function extractGeminiUsage(
   };
 }
 
-function extractPartsFromCandidates(
-  resp: Record<string, unknown>
-): {
+function extractPartsFromCandidates(resp: Record<string, unknown>): {
   texts: string[];
   toolCalls: CassetteToolCall[];
   finishReason?: string;
 } {
   const candidates = Array.isArray(resp.candidates) ? resp.candidates : [];
   const first = isRecord(candidates[0]) ? candidates[0] : undefined;
-  if (!first) {
-    return { texts: [], toolCalls: [] };
-  }
+  if (!first) return { texts: [], toolCalls: [] };
   const finishReason =
     typeof first.finishReason === "string" ? first.finishReason : undefined;
   const content = isRecord(first.content) ? first.content : undefined;
@@ -92,17 +98,15 @@ function extractPartsFromCandidates(
   const texts: string[] = [];
   const toolCalls: CassetteToolCall[] = [];
   for (const part of parts) {
-    if (!isRecord(part)) {
-      continue;
-    }
-    if (typeof part.text === "string") {
+    if (!isRecord(part)) continue;
+    if (typeof part.text === "string" && part.thought !== true) {
       texts.push(part.text);
     }
     if (isRecord(part.functionCall)) {
       const fc = part.functionCall;
       toolCalls.push({
         ...(typeof fc.id === "string" ? { id: fc.id } : {}),
-        name: String(fc.name ?? "unknown"),
+        name: typeof fc.name === "string" ? fc.name : "unknown",
         args: fc.args ?? {},
       });
     }
@@ -115,15 +119,14 @@ function extractPartsFromCandidates(
 }
 
 function extractFunctionCallsProp(resp: Record<string, unknown>): CassetteToolCall[] {
-  const rawCalls = Array.isArray(resp.functionCalls) ? resp.functionCalls : [];
+  const prop = safeReadProp(resp, "functionCalls");
+  const rawCalls = Array.isArray(prop) ? prop : [];
   const calls: CassetteToolCall[] = [];
   for (const item of rawCalls) {
-    if (!isRecord(item)) {
-      continue;
-    }
+    if (!isRecord(item)) continue;
     calls.push({
       ...(typeof item.id === "string" ? { id: item.id } : {}),
-      name: String(item.name ?? "unknown"),
+      name: typeof item.name === "string" ? item.name : "unknown",
       args: item.args ?? {},
     });
   }
@@ -136,7 +139,8 @@ function extractGeminiSdkInfo(resp: Record<string, unknown>): {
   finishReason?: string;
 } {
   const fromCandidates = extractPartsFromCandidates(resp);
-  const directText = typeof resp.text === "string" ? resp.text : undefined;
+  const rawDirect = safeReadProp(resp, "text");
+  const directText = typeof rawDirect === "string" ? rawDirect : undefined;
   const text =
     directText !== undefined
       ? directText
@@ -145,8 +149,7 @@ function extractGeminiSdkInfo(resp: Record<string, unknown>): {
         : undefined;
 
   const propCalls = extractFunctionCallsProp(resp);
-  const toolCalls =
-    propCalls.length > 0 ? propCalls : fromCandidates.toolCalls;
+  const toolCalls = propCalls.length > 0 ? propCalls : fromCandidates.toolCalls;
 
   return {
     ...(text !== undefined ? { text } : {}),
@@ -157,21 +160,33 @@ function extractGeminiSdkInfo(resp: Record<string, unknown>): {
   };
 }
 
+function deepPlainify(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (seen.has(value)) return "[CIRCULAR]";
+  seen.add(value);
+  if (Array.isArray(value)) return value.map((item) => deepPlainify(item, seen));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v !== "function" && v !== undefined) {
+      out[k] = deepPlainify(v, seen);
+    }
+  }
+  return out;
+}
+
 function serializeGeminiResponse(
   resp: Record<string, unknown>
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(resp)) {
-    if (typeof val !== "function" && val !== undefined) {
-      out[key] = val;
-    }
-  }
-  // Preserve prototype getters (`text`, `functionCalls`) from `@google/genai` GenerateContentResponse
+  const out = deepPlainify(resp) as Record<string, unknown>;
   const sdkInfo = extractGeminiSdkInfo(resp);
   if (sdkInfo.text !== undefined && out.text === undefined) {
     out.text = sdkInfo.text;
   }
-  if (sdkInfo.toolCalls && sdkInfo.toolCalls.length > 0 && out.functionCalls === undefined) {
+  if (
+    sdkInfo.toolCalls &&
+    sdkInfo.toolCalls.length > 0 &&
+    out.functionCalls === undefined
+  ) {
     out.functionCalls = sdkInfo.toolCalls;
   }
   return out;
@@ -179,11 +194,13 @@ function serializeGeminiResponse(
 
 function buildReplayFallback(
   model: string,
-  sdkResp: {
-    text?: string;
-    toolCalls?: CassetteToolCall[];
-    finishReason?: string;
-  } | undefined
+  sdkResp:
+    | {
+        text?: string;
+        toolCalls?: CassetteToolCall[];
+        finishReason?: string;
+      }
+    | undefined
 ): Record<string, unknown> {
   const parts: Array<Record<string, unknown>> = [];
   if (sdkResp?.text !== undefined) {
@@ -246,17 +263,14 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
               const sdkInfo = extractGeminiSdkInfo(serialized);
               const usage = extractGeminiUsage(serialized);
               return {
-                response: {
-                  body: serialized,
-                  sdk: sdkInfo,
-                },
+                response: { body: serialized, sdk: sdkInfo },
                 ...(usage ? { usage } : {}),
               };
             },
           });
 
           if (isRecord(interaction.response.body)) {
-            return interaction.response.body;
+            return cloneReplayValue(interaction.response.body);
           }
           return buildReplayFallback(model, interaction.response.sdk);
         };
@@ -296,19 +310,11 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
                 const chunk = serializeGeminiResponse(rawChunk);
                 chunks.push(chunk);
                 const info = extractGeminiSdkInfo(chunk);
-                if (info.text) {
-                  texts.push(info.text);
-                }
-                if (info.toolCalls) {
-                  toolCalls.push(...info.toolCalls);
-                }
-                if (info.finishReason) {
-                  finishReason = info.finishReason;
-                }
+                if (typeof info.text === "string") texts.push(info.text);
+                if (info.toolCalls) toolCalls.push(...info.toolCalls);
+                if (info.finishReason) finishReason = info.finishReason;
                 const chunkUsage = extractGeminiUsage(chunk);
-                if (chunkUsage) {
-                  usage = chunkUsage;
-                }
+                if (chunkUsage) usage = chunkUsage;
               }
 
               return {
@@ -326,18 +332,9 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
             },
           });
 
-          const recordedChunks = Array.isArray(interaction.response.sdk?.chunks)
-            ? (interaction.response.sdk.chunks as Array<Record<string, unknown>>)
-            : Array.isArray(interaction.response.body)
-              ? (interaction.response.body as Array<Record<string, unknown>>)
-              : [];
-
-          async function* replayChunks(): AsyncIterable<Record<string, unknown>> {
-            for (const chunk of recordedChunks) {
-              yield chunk;
-            }
-          }
-          return replayChunks();
+          return replayAsyncChunks<Record<string, unknown>>(
+            getRecordedStreamChunks(interaction)
+          );
         };
       }
 
@@ -348,9 +345,7 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
 
   return new Proxy(client, {
     get(targetObj, prop, receiver) {
-      if (prop === "models") {
-        return wrappedModels;
-      }
+      if (prop === "models") return wrappedModels;
       const value = Reflect.get(targetObj, prop, receiver);
       return typeof value === "function" ? value.bind(targetObj) : value;
     },

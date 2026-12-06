@@ -521,7 +521,7 @@ export async function runEvals(
           } else {
             hasUnhandledException = true;
           }
-          trialError = err instanceof Error ? err.message : String(err);
+          trialError = scrubText(err instanceof Error ? err.message : String(err));
         }
 
         const trialDurationMs = round4(
@@ -585,7 +585,7 @@ export async function runEvals(
               trialScore = round4(sum / scorerResults.length);
             } catch (err) {
               hasUnhandledException = true;
-              trialError = err instanceof Error ? err.message : String(err);
+              trialError = scrubText(err instanceof Error ? err.message : String(err));
               trialScore = 0;
             }
           }

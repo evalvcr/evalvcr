@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import inspect
 import json
@@ -528,7 +529,7 @@ class CassetteVCR:
         result: dict[str, Any],
         duration_ms: float,
     ) -> dict[str, Any]:
-        req_value = scrubbed_req.value if scrubbed_req is not None else request
+        req_value = scrubbed_req.value if scrubbed_req is not None else copy.deepcopy(request)
         req_count = scrubbed_req.redacted_count if scrubbed_req is not None else 0
         req_rules = scrubbed_req.rules_applied if scrubbed_req is not None else []
         req_fields = scrubbed_req.scrubbed_fields if scrubbed_req is not None else []

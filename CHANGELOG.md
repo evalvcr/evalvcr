@@ -5,6 +5,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Security
+- **Adversarial Hardening Audit (Scrubber, 6 Security Guards, Gemini & Streaming Interceptors)**:
+  - Replaced quadratic `DB_CONNECTION_RE` and `EMAIL_RE` regexes with linear $O(N)$ scanners in TypeScript and Python, adding coverage for URL/HTTP/Redis credentials, query/fragment secrets (`?key=`, `?access_token=`), `x-goog-api-key` and sensitive JSON keys, JWT/Stripe/Slack/GitHub/AWS STS/Google OAuth tokens, ED25519/PGP/unclosed PEM keys, greedy-prefix card bypasses, IIN validation (preventing Unix timestamp false positives), cycle-safe traversal of non-plain objects/tuples, safe `"__proto__"` handling, and upstream error scrubbing in `ReportV1`.
+  - Hardened all 6 security/integrity guards (`promptInjectionGuard`, `sqlDestructiveGuard`, `piiLeakGuard`, `secretLeakGuard`, `shellInjectionGuard`, `testIntegrityGuard`) across TypeScript and Python for full trace/tool-call inspection, SQL comment/subquery/string-literal `WHERE` bypasses, NFKC/zero-width prompt-injection obfuscation, inline-credential suffix redaction, `$IFS`/quote/process-substitution/redirect shell bypasses, and full TS↔Python finding schema parity.
+  - Hardened `wrapGoogleGenAI`, `wrapOpenAI`, `wrapAnthropic`, and Python `wrap_client` for streamed tool-call extraction, OpenAI Responses API event/usage extraction, eager `messages.stream` request snapshotting, `None`/empty usage handling, attribute passthrough, and Gemini `thought: true` / empty `models/` handling.
+
 ### Added
 - **OpenAI & Anthropic Streaming Replay + Benchmark Harness**: Added deterministic streaming chunk capture & replay for `wrapOpenAI` (`chat.completions.create({ stream: true })`, `responses.create({ stream: true })`), `wrapAnthropic` (`messages.create({ stream: true })`, `messages.stream()`), and Python `wrap_client`, plus reproducible zero-API-key strict replay benchmark (`pnpm bench` / `scripts/benchmark.mjs`).
 - **Deterministic Scorers & Python Parity**: Added `regexMatch`, `jsonPathEquals`, `noDuplicateToolCalls`, and `toolCallCountBudget` across `@evalvcr/scorers` and `python/evalvcr`, plus `shellInjectionGuard` ([#43](https://github.com/evalvcr/evalvcr/pull/43), thanks `@chenxiaokeng666-prog`) with matching Python `shell_injection_guard` parity and multiline/adjacent backtick detection hardening.
