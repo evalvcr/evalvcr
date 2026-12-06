@@ -205,7 +205,10 @@ def _safe_deepcopy(value: Any) -> Any:
     try:
         return copy.deepcopy(value)
     except Exception:
-        return value
+        try:
+            return json.loads(json.dumps(value))
+        except Exception:
+            return value
 
 
 def _extract_usage(resp: Any) -> dict[str, Any] | None:
@@ -263,7 +266,7 @@ class _ReplayStream:
     """Iterator and context manager wrapper matching OpenAI/Anthropic Python streams."""
 
     def __init__(self, chunks: list[Any], final_text: str = "") -> None:
-        self._chunks = _safe_deepcopy(chunks)
+        self._chunks = [_safe_deepcopy(c) for c in chunks]
         self._iter = iter(self._chunks)
         self._final_text = final_text
 
@@ -966,7 +969,7 @@ def wrap_google_genai(vcr: CassetteVCR, client: Any) -> Any:
             interaction = vcr.interact("llm.chat", "google", req_record, _execute)
             body = interaction["response"].get("body")
             if isinstance(body, dict):
-                return GeminiReplayResponse(copy.deepcopy(body))
+                return GeminiReplayResponse(_safe_deepcopy(body))
             return _build_gemini_fallback(model, interaction["response"].get("sdk"))
 
         model_attrs["generate_content"] = _generate_content
@@ -1026,7 +1029,7 @@ def wrap_google_genai(vcr: CassetteVCR, client: Any) -> Any:
 
             def _replay_iter() -> Any:
                 for item in recorded:
-                    yield GeminiReplayResponse(copy.deepcopy(item)) if isinstance(item, dict) else item
+                    yield GeminiReplayResponse(_safe_deepcopy(item)) if isinstance(item, dict) else item
 
             return _replay_iter()
 

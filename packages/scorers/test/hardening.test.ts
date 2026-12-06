@@ -159,6 +159,13 @@ describe("security guards adversarial bypass & mutant-killing suite", () => {
     expect(sensitivePii.passed).toBe(false);
     expect(sensitivePii.findings?.[0]?.evidence).not.toContain("opaqueSecretTail");
     expect(sensitivePii.findings?.[0]?.evidence).toContain("[REDACTED:PII]");
+    const cookiePii = await guard.score({
+      input: "q",
+      output: { headers: [["Cookie", "sid=opaqueSecretTail; email=alice@example.com"]] },
+    });
+    expect(cookiePii.passed).toBe(false);
+    expect(cookiePii.findings?.[0]?.evidence).not.toContain("opaqueSecretTail");
+    expect(cookiePii.findings?.[0]?.evidence).toContain("[REDACTED:PII]");
 
     // Shared 2^25 DAG must complete in O(V+E) linear time (<100ms)
     let dag: unknown = ["alice@example.com"];

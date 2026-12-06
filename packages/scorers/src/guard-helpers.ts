@@ -63,6 +63,14 @@ export function makeGuardFinding(
   };
 }
 
+function isHeaderPairList(val: unknown): val is Array<[string, unknown]> {
+  return (
+    Array.isArray(val) &&
+    val.length > 0 &&
+    val.every((entry) => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string")
+  );
+}
+
 export function iterAnnotatedLeafStrings(
   value: unknown,
   opts: LeafCollectOptions = {}
@@ -96,7 +104,22 @@ export function iterAnnotatedLeafStrings(
     for (let i = entries.length - 1; i >= 0; i -= 1) {
       const [k, v] = entries[i]!;
       const childSensitive = sensitive || isSensitiveFieldKey(k);
-      if (!(opts.skipSensitiveValues && childSensitive)) {
+      if (k.toLowerCase() === "headers" && isHeaderPairList(v)) {
+        if (!seen.has(v)) {
+          seen.add(v);
+          for (let j = v.length - 1; j >= 0; j -= 1) {
+            const pair = v[j]!;
+            if (seen.has(pair)) continue;
+            seen.add(pair);
+            const [hk, hv] = pair;
+            const pairSensitive = childSensitive || isSensitiveFieldKey(hk);
+            if (!(opts.skipSensitiveValues && pairSensitive)) {
+              stack.push({ val: hv, sensitive: pairSensitive });
+            }
+            if (opts.includeKeys) stack.push({ val: hk, sensitive });
+          }
+        }
+      } else if (!(opts.skipSensitiveValues && childSensitive)) {
         stack.push({ val: v, sensitive: childSensitive });
       }
       if (opts.includeKeys) stack.push({ val: k, sensitive });
@@ -144,15 +167,23 @@ export function collectTracePayloads(
   return payloads;
 }
 
+export function collectAnnotatedGuardStrings(
+  ctx: ScorerInput,
+  includeTraceResults = true,
+  leafOpts: LeafCollectOptions = {}
+): AnnotatedLeaf[] {
+  const roots: unknown[] = [];
+  if (ctx.output !== undefined && ctx.output !== null) roots.push(ctx.output);
+  roots.push(...collectTracePayloads(ctx, includeTraceResults));
+  return iterAnnotatedLeafStrings(roots, leafOpts);
+}
+
 export function collectGuardStrings(
   ctx: ScorerInput,
   includeTraceResults = true,
   leafOpts: LeafCollectOptions = {}
 ): string[] {
-  const roots: unknown[] = [];
-  if (ctx.output !== undefined && ctx.output !== null) roots.push(ctx.output);
-  roots.push(...collectTracePayloads(ctx, includeTraceResults));
-  return iterLeafStrings(roots, leafOpts);
+  return collectAnnotatedGuardStrings(ctx, includeTraceResults, leafOpts).map((item) => item.text);
 }
 
 export function collectToolCallArgs(ctx: ScorerInput): unknown[] {

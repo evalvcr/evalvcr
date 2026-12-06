@@ -306,6 +306,12 @@ class TestHardening(unittest.TestCase):
         self.assertFalse(sens_pii["passed"])
         self.assertNotIn("opaqueSecretTail", sens_pii["findings"][0]["evidence"])
         self.assertIn(REDACTED_PII, sens_pii["findings"][0]["evidence"])
+        cookie_pii = pii_leak_guard().score(
+            ScorerInput(input="q", output={"headers": [["Cookie", "sid=opaqueSecretTail; email=alice@example.com"]]})
+        )
+        self.assertFalse(cookie_pii["passed"])
+        self.assertNotIn("opaqueSecretTail", cookie_pii["findings"][0]["evidence"])
+        self.assertIn(REDACTED_PII, cookie_pii["findings"][0]["evidence"])
         # Shared 2^25 DAG must complete in O(V+E) linear time (<0.2s)
         dag: Any = ["alice@example.com"]
         for _ in range(25):
