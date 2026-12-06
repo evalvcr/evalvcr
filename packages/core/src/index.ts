@@ -13,3 +13,4 @@ export * from "./interceptors/index.js";
 export * from "./server.js";
 export * from "./migrate-evalite.js";
 export * from "./init.js";
+export * from "./diff.js";

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, NoReturn, Sequence
 
 from evalvcr._version import __version__
+from evalvcr.diff import diff_cassettes, format_cassette_diff
 from evalvcr.init_project import init_project
 from evalvcr.cassette import (
     VALID_MODES,
@@ -61,8 +62,11 @@ def _read_json_file(path_str: str) -> tuple[Path, dict[str, Any]]:
 def _write_or_print(text: str, output_path: str | None) -> None:
     if output_path:
         out = Path(output_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text, encoding="utf-8")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise EvalVCRCLIError(f"Unable to write output file {output_path}: {exc}") from exc
     else:
         sys.stdout.write(text)
 
@@ -163,6 +167,32 @@ def _handle_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_diff(args: argparse.Namespace) -> int:
+    fmt = "json" if args.json else args.format
+    _, baseline_data = _read_json_file(args.baseline)
+    base_res = validate_cassette_v1(baseline_data)
+    if not base_res.valid:
+        raise EvalVCRCLIError(
+            f"Invalid baseline Cassette v1 {args.baseline}: {'; '.join(base_res.errors)}"
+        )
+
+    _, actual_data = _read_json_file(args.actual)
+    act_res = validate_cassette_v1(actual_data)
+    if not act_res.valid:
+        raise EvalVCRCLIError(
+            f"Invalid actual Cassette v1 {args.actual}: {'; '.join(act_res.errors)}"
+        )
+
+    report = diff_cassettes(
+        baseline_data,
+        actual_data,
+        ignore_response=bool(args.ignore_response),
+    )
+    rendered = format_cassette_diff(report, fmt)
+    _write_or_print(rendered, args.output)
+    return 1 if report["hasDrift"] else 0
+
+
 def _handle_scrub(args: argparse.Namespace) -> int:
     fmt = "json" if args.json else args.format
     path, data = _read_json_file(args.file)
@@ -241,6 +271,22 @@ def build_parser() -> _StrictArgumentParser:
     inspect_p.add_argument("--format", choices=("pretty", "json"), default="pretty")
     inspect_p.add_argument("--json", action="store_true", help="Alias for --format json")
 
+    diff_p = sub.add_parser("diff", help="Diff two Cassette v1 JSON files and report field-level drift")
+    diff_p.add_argument("baseline", help="Path to baseline Cassette v1 JSON file")
+    diff_p.add_argument("actual", help="Path to actual Cassette v1 JSON file")
+    diff_p.add_argument(
+        "--format",
+        choices=("pretty", "json", "markdown"),
+        default="pretty",
+    )
+    diff_p.add_argument("--json", action="store_true", help="Alias for --format json")
+    diff_p.add_argument(
+        "--ignore-response",
+        action="store_true",
+        help="Compare request envelopes and fingerprints only",
+    )
+    diff_p.add_argument("--output", default=None, help="Write formatted diff to file")
+
     scrub_p = sub.add_parser("scrub", help="Scrub secrets and PII from a Cassette v1 file")
     scrub_p.add_argument("file", help="Path to cassette JSON file")
     scrub_p.add_argument("--write", action="store_true", help="Overwrite file in place")
@@ -280,6 +326,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_run(args)
         if args.command == "inspect":
             return _handle_inspect(args)
+        if args.command == "diff":
+            return _handle_diff(args)
         if args.command == "scrub":
             return _handle_scrub(args)
         if args.command == "export":

@@ -73,11 +73,21 @@ from evalvcr.scrub import (
 )
 
 from evalvcr._version import __version__
+from evalvcr.diff import (
+    diff_cassettes,
+    format_cassette_diff,
+    format_cassette_diff_markdown,
+    format_cassette_diff_pretty,
+)
 from evalvcr.init_project import init_project
 
 __all__ = [
     "__version__",
     "init_project",
+    "diff_cassettes",
+    "format_cassette_diff",
+    "format_cassette_diff_pretty",
+    "format_cassette_diff_markdown",
     "REDACTED_PII",
     "REDACTED_SECRET",
     "SENSITIVE_HEADER_NAMES",

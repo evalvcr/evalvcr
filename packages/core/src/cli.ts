@@ -2,9 +2,14 @@
 // packages/core/src/cli.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | evalvcr CLI entrypoint
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  diffCassettes,
+  formatCassetteDiff,
+  type CassetteDiffFormat,
+} from "./diff.js";
 import { initProject } from "./init.js";
 import { migrateEvalite } from "./migrate-evalite.js";
 import { formatReport, type ReportFormat } from "./reporters/index.js";
@@ -32,6 +37,7 @@ Usage:
   evalvcr migrate-evalite [dir] [--dry-run | --write] [--native]
   evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr]
   evalvcr inspect <file.json> [--format pretty|json] [--json]
+  evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
   evalvcr scrub <cassette.json> [--write]
   evalvcr export <report.json> --format sarif|markdown|json [--json] [--output <file>]
 
@@ -47,6 +53,7 @@ Options:
   --output <file>       Write formatted output to file
   --ci                  Also generate .github/workflows/evalvcr.yml (init)
   --force               Overwrite existing scaffolded files (init)
+  --ignore-response     Compare request envelopes & fingerprints only (diff)
   --write               Apply modifications in-place (migrate-evalite, scrub)
   --dry-run             Preview migration changes without writing (default)
   -h, --help            Show help
@@ -73,6 +80,7 @@ const ALL_BOOLEAN_FLAGS = new Set([
   "native",
   "ci",
   "force",
+  "ignore-response",
 ]);
 
 const ALL_VALUE_FLAGS = new Set([
@@ -119,6 +127,7 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
     "cassette-dir",
   ]),
   inspect: new Set(["help", "version", "format"]),
+  diff: new Set(["help", "version", "format", "ignore-response", "output"]),
   scrub: new Set(["help", "version", "write"]),
   export: new Set(["help", "version", "format", "output"]),
 };
@@ -216,6 +225,9 @@ function readJsonFileStrict(rawPath: string): unknown {
   const abs = resolve(rawPath);
   if (!existsSync(abs)) {
     throw new EvalVCRInputError(`File not found: ${rawPath}`);
+  }
+  if (statSync(abs).isDirectory()) {
+    throw new EvalVCRInputError(`Expected a file but got directory: ${rawPath}`);
   }
   const content = readFileSync(abs, "utf8");
   try {
@@ -463,6 +475,45 @@ function handleInspect(
   );
 }
 
+function handleDiff(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): number {
+  if (positionals.length !== 2) {
+    throw new EvalVCRInputError(
+      "Expected 2 cassette paths. Usage: evalvcr diff <baseline.json> <actual.json>"
+    );
+  }
+  const [baselinePath, actualPath] = positionals;
+  const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
+  if (fmtRaw !== "pretty" && fmtRaw !== "json" && fmtRaw !== "markdown") {
+    throw new EvalVCRInputError(
+      `Invalid --format "${fmtRaw}" for diff. Expected pretty|json|markdown.`
+    );
+  }
+  const baselineParsed = readJsonFileStrict(baselinePath);
+  const baselineChecked = validateCassetteV1(baselineParsed);
+  if (!baselineChecked.valid) {
+    throw new EvalVCRInputError(
+      `Invalid baseline Cassette v1 "${baselinePath}": ${baselineChecked.errors.join("; ")}`
+    );
+  }
+  const actualParsed = readJsonFileStrict(actualPath);
+  const actualChecked = validateCassetteV1(actualParsed);
+  if (!actualChecked.valid) {
+    throw new EvalVCRInputError(
+      `Invalid actual Cassette v1 "${actualPath}": ${actualChecked.errors.join("; ")}`
+    );
+  }
+
+  const diffReport = diffCassettes(baselineChecked.data, actualChecked.data, {
+    ignoreResponse: flags.get("ignore-response") === true,
+  });
+  const rendered = formatCassetteDiff(diffReport, fmtRaw as CassetteDiffFormat);
+  writeOutput(rendered, getStringFlag(flags, "output"));
+  return diffReport.hasDrift ? 1 : 0;
+}
+
 function handleScrub(
   positionals: string[],
   flags: Map<string, string | boolean>
@@ -543,6 +594,8 @@ export async function runCli(argv: string[]): Promise<number> {
         return await handleServe(flags);
       case "inspect":
         return handleInspect(positionals, flags);
+      case "diff":
+        return handleDiff(positionals, flags);
       case "scrub":
         return handleScrub(positionals, flags);
       case "export":
