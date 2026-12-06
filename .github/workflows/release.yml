@@ -71,7 +71,7 @@ jobs:
           '
 
       - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
-        run: npm install -g npm@latest && npm --version
+        run: npm install -g --ignore-scripts npm@11.21.3 && npm --version
 
       - name: Install, build, typecheck, and test
         run: |
@@ -118,13 +118,13 @@ jobs:
 
       - name: Verify Python tests before packaging
         run: |
-          python -m pip install --upgrade pip build
-          python -m pip install -e "./python/evalvcr[pytest]"
+          python -m pip install --only-binary :all: build==1.6.1 pytest==9.2.0 setuptools==84.2.1
+          python -m pip install --no-deps --no-build-isolation -e ./python/evalvcr
           python -m unittest discover -s python/evalvcr/tests -t python/evalvcr/tests -v
           pytest python/evalvcr/tests examples/python-pytest/test_support_agent.py -v
 
       - name: Build sdist and wheel
-        run: python -m build python/evalvcr
+        run: python -m build --no-isolation python/evalvcr
 
       - name: Smoke-test built wheel in isolated venv
         shell: bash

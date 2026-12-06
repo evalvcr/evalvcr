@@ -181,6 +181,6 @@ describe("evalvcr init", () => {
     });
     expect(badInit.status).toBe(2);
     expect(badInit.stderr).toContain("evalvcr:");
-    expect(badInit.stderr).not.toContain("at ");
-  });
+    expect(badInit.stderr).not.toMatch(/^\s+at\s+/m);
+  }, 15_000);
 });

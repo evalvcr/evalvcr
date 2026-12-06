@@ -24,8 +24,17 @@ function parseNextLinkHeader(linkHeader) {
   if (typeof linkHeader !== "string" || !linkHeader) {
     return null;
   }
-  const match = /<([^>]+)>;\s*rel="next"/i.exec(linkHeader);
-  return match ? match[1] : null;
+  for (const part of linkHeader.split(",")) {
+    if (!/;\s{0,16}rel="next"(?:\s{0,16};|\s{0,16}$)/i.test(part)) {
+      continue;
+    }
+    const start = part.indexOf("<");
+    const end = start === -1 ? -1 : part.indexOf(">", start + 1);
+    if (start !== -1 && end > start + 1) {
+      return part.slice(start + 1, end);
+    }
+  }
+  return null;
 }
 
 export const PR_COMMENT_MARKER = "<!-- evalvcr-pr-comment -->";

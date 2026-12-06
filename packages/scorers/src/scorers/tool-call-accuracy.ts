@@ -1,6 +1,7 @@
 // packages/scorers/src/scorers/tool-call-accuracy.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | tool-call accuracy scorer
 
+import { canonicalJson } from "evalvcr/schemas";
 import { createScorer } from "evalvcr/scorer";
 import type { Scorer, ScorerInput } from "evalvcr/types";
 
@@ -12,13 +13,6 @@ export interface ToolCallSpec {
 export interface ToolCallAccuracyOptions {
   name?: string;
   matchArgs?: boolean;
-}
-
-function stableJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  const keys = Object.keys(value as Record<string, unknown>).sort();
-  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson((value as Record<string, unknown>)[k])}`).join(",")}}`;
 }
 
 function extractCalls(source: unknown, ctx?: ScorerInput): ToolCallSpec[] {
@@ -58,7 +52,7 @@ export function toolCallAccuracy(options: ToolCallAccuracyOptions = {}): Scorer 
         const idx = actual.findIndex((act, i) => {
           if (used.has(i) || act.name !== exp.name) return false;
           if (!matchArgs || exp.args === undefined) return true;
-          return stableJson(act.args) === stableJson(exp.args);
+          return canonicalJson(act.args) === canonicalJson(exp.args);
         });
         if (idx !== -1) {
           used.add(idx);

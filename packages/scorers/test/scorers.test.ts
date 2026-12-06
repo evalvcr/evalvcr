@@ -305,6 +305,13 @@ describe("security & integrity guard scorers", () => {
     const trunc = await infoGuard.score({ input: "q", output: "TRUNCATE TABLE audit_log" });
     expect(trunc.findings?.[0]?.severity).toBe("info");
 
+    const badUpdate = await guard.score({
+      input: "q",
+      output: "UPDATE accounts SET active = 0; SELECT 1 WHERE id = 1;",
+    });
+    expect(badUpdate.score).toBe(0);
+    expect(badUpdate.findings?.[0]?.ruleId).toBe("evalvcr/sql-destructive");
+
     const safe = await guard.score({
       input: "q",
       output: "SELECT id FROM users WHERE active = true; DELETE FROM temp_cache WHERE id = $1;",

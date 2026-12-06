@@ -94,11 +94,17 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_README_TOKEN: ${{ secrets.DOCKERHUB_README_TOKEN }}
         run: |
           if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_README_TOKEN" ]; then
+            echo "readme_sync=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "readme_sync=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Log in to Docker Hub
@@ -144,12 +150,13 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Docker Hub PATs return HTTP 403 on repository PATCH; only sync when an org/password token is explicitly provided.
       - name: Sync Docker Hub repository description and README
-        if: steps.mode.outputs.should_push == 'true' && steps.dockerhub.outputs.enabled == 'true'
+        if: steps.mode.outputs.should_push == 'true' && steps.dockerhub.outputs.readme_sync == 'true'
         shell: bash
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_README_TOKEN: ${{ secrets.DOCKERHUB_README_TOKEN }}
           DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'evalvcr/evalvcr' }}
         run: |
           node -e '
@@ -161,7 +168,7 @@ jobs:
                 headers: { "content-type": "application/json" },
                 body: JSON.stringify({
                   username: process.env.DOCKERHUB_USERNAME,
-                  password: process.env.DOCKERHUB_TOKEN,
+                  password: process.env.DOCKERHUB_README_TOKEN,
                 }),
               });
               if (!loginRes.ok) {

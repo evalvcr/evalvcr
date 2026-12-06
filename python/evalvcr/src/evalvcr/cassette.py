@@ -115,7 +115,7 @@ def _normalize_canonical(value: Any) -> Any:
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
-        if value == 0.0:
+        if math.isclose(value, 0.0, abs_tol=0.0):
             return 0
         if value.is_integer():
             return int(value)
@@ -443,11 +443,19 @@ class CassetteVCR:
         self.metadata = metadata
 
         if cassette_path is not None:
-            self.cassette_path = Path(cassette_path)
+            raw_path = str(cassette_path)
+            if "\x00" in raw_path:
+                raise ValueError("Cassette path must not contain null bytes")
+            self.cassette_path = Path(raw_path).resolve()
         else:
-            self.cassette_path = (
-                Path(cassette_dir) / f"{sanitize_cassette_name(name)}.evalvcr.json"
-            )
+            base_dir = Path(cassette_dir).resolve()
+            safe_stem = sanitize_cassette_name(name)
+            candidate = (base_dir / f"{safe_stem}.evalvcr.json").resolve()
+            if not candidate.is_relative_to(base_dir):
+                raise ValueError(
+                    f"Resolved cassette path escapes cassette directory: {name!r}"
+                )
+            self.cassette_path = candidate
 
         self._file_existed_on_load = False
         self._loaded_cassette: dict[str, Any] | None = None

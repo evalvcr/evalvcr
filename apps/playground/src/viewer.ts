@@ -156,12 +156,19 @@ export function serializeTimelineCsv(entries: readonly TimelineEntry[]): string 
   return [header, ...rows].join("\r\n");
 }
 
+function trimDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "-") start += 1;
+  while (end > start && value[end - 1] === "-") end -= 1;
+  return value.slice(start, end);
+}
+
 function slugifyFilename(value: string): string {
-  const slug = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
+  const slug = trimDashes(value.toLowerCase().replace(/[^a-z0-9]+/g, "-")).slice(
+    0,
+    48
+  );
   return slug || "artifact";
 }
 

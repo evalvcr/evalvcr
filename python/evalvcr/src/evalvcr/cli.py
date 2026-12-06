@@ -40,8 +40,14 @@ class _StrictArgumentParser(argparse.ArgumentParser):
         raise EvalVCRCLIError(message)
 
 
+def _resolve_cli_path(path_str: str) -> Path:
+    if not path_str or "\x00" in path_str:
+        raise EvalVCRCLIError(f"Invalid file path: {path_str!r}")
+    return Path(path_str).resolve()
+
+
 def _read_json_file(path_str: str) -> tuple[Path, dict[str, Any]]:
-    path = Path(path_str)
+    path = _resolve_cli_path(path_str)
     if not path.exists():
         raise EvalVCRCLIError(f"File not found: {path_str}")
     if path.is_dir():
@@ -61,7 +67,7 @@ def _read_json_file(path_str: str) -> tuple[Path, dict[str, Any]]:
 
 def _write_or_print(text: str, output_path: str | None) -> None:
     if output_path:
-        out = Path(output_path)
+        out = _resolve_cli_path(output_path)
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(text, encoding="utf-8")
