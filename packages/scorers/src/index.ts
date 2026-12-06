@@ -67,6 +67,10 @@ export {
   type TestIntegrityGuardOptions,
 } from "./scorers/test-integrity-guard.js";
 export {
+  ssrfUrlGuard,
+  type SsrfUrlGuardOptions,
+} from "./scorers/ssrf-url-guard.js";
+export {
   llmJudge,
   type LlmJudgeDecision,
   type LlmJudgeCache,

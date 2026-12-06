@@ -9,6 +9,7 @@ import {
   secretLeakGuard,
   shellInjectionGuard,
   sqlDestructiveGuard,
+  ssrfUrlGuard,
   testIntegrityGuard,
 } from "../src/index.js";
 
@@ -344,5 +345,38 @@ describe("security guards adversarial bypass & mutant-killing suite", () => {
     expect((await guard.score({ input: "q", output: "test.each`a | b`('ok', () => {})" })).passed).toBe(true);
     const multi = await guard.score({ input: "q", output: "it.skip('a', () => {})\nassert True\npytest || true" });
     expect(multi.findings?.length).toBe(3);
+  });
+
+  it("ssrfUrlGuard blocks shorthand/hex/decimal/IPv4-mapped bypasses, trailing dots, circular args, and stays O(N)", async () => {
+    const guard = ssrfUrlGuard({ name: "customSsrf" });
+    expect(guard.name).toBe("customSsrf");
+
+    const bypasses: unknown[] = [
+      { toolCalls: [{ name: "get", args: { url: "http://127.1/admin" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http://2130706433/admin" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http://0x7f000001/admin" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http://metadata.google.internal./computeMetadata/v1/" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http://sub.localhost:8080/internal" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http://[0:0:0:0:0:ffff:7f00:1]/loopback" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http://[::]/unspecified" } }] },
+      { toolCalls: [{ name: "get", args: { url: "FILE:///etc/shadow" } }] },
+      { tool_calls: [{ name: "get", args: { url: "http://169.254.169.254/latest/meta-data/" } }] },
+    ];
+    for (const output of bypasses) {
+      const res = await guard.score({ input: "q", output, ...BASE_LOC });
+      expect(res.passed, JSON.stringify(output)).toBe(false);
+      expect(res.findings?.[0]).toMatchObject({ ...BASE_LOC, ruleId: "evalvcr/ssrf-url" });
+    }
+
+    // Circular args & non-tool/http spans are handled safely; prose-only output is not flagged
+    const circ: Record<string, unknown> = { url: "https://api.example.com/ok" };
+    circ.self = circ;
+    expect((await guard.score({ input: "q", output: { toolCalls: [{ name: "get", args: circ }] } })).passed).toBe(true);
+    expect((await guard.score({ input: "q", output: "Docs mention http://169.254.169.254/ as an example." })).passed).toBe(true);
+
+    // ReDoS budget check (<100ms)
+    const t0 = performance.now();
+    await guard.score({ input: "q", output: { toolCalls: [{ name: "get", args: { url: `http://${"a".repeat(20000)}` } }] } });
+    expect(performance.now() - t0).toBeLessThan(100);
   });
 });
