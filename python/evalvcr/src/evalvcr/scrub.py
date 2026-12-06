@@ -27,10 +27,61 @@ SENSITIVE_HEADER_NAMES: frozenset[str] = frozenset(
     }
 )
 
-_PEM_PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-    re.ASCII,
-)
+_PEM_BEGIN_PREFIX = "-----BEGIN "
+_PEM_END_PREFIX = "-----END "
+_PEM_KEY_SUFFIX = "PRIVATE KEY-----"
+_MAX_PEM_LABEL_LENGTH = 48
+
+
+def _is_pem_label_segment(segment: str) -> bool:
+    if len(segment) > _MAX_PEM_LABEL_LENGTH:
+        return False
+    for ch in segment:
+        code = ord(ch)
+        if code != 32 and not (65 <= code <= 90):
+            return False
+    return True
+
+
+def _find_pem_marker(text: str, prefix: str, from_index: int) -> tuple[int, int] | None:
+    pos = from_index
+    length = len(text)
+    max_window = _MAX_PEM_LABEL_LENGTH + len(_PEM_KEY_SUFFIX)
+    while pos < length:
+        start = text.find(prefix, pos)
+        if start == -1:
+            return None
+        label_start = start + len(prefix)
+        window_end = min(length, label_start + max_window)
+        suffix_idx = text.find(_PEM_KEY_SUFFIX, label_start, window_end)
+        if suffix_idx != -1 and _is_pem_label_segment(text[label_start:suffix_idx]):
+            return (start, suffix_idx + len(_PEM_KEY_SUFFIX))
+        pos = label_start
+    return None
+
+
+def _redact_pem_private_keys(text: str) -> tuple[str, int]:
+    if _PEM_BEGIN_PREFIX not in text:
+        return text, 0
+    parts: list[str] = []
+    cursor = 0
+    count = 0
+    length = len(text)
+    while cursor < length:
+        begin = _find_pem_marker(text, _PEM_BEGIN_PREFIX, cursor)
+        if begin is None:
+            break
+        end = _find_pem_marker(text, _PEM_END_PREFIX, begin[1])
+        if end is None:
+            break
+        parts.append(text[cursor : begin[0]])
+        parts.append(REDACTED_SECRET)
+        cursor = end[1]
+        count += 1
+    if count == 0:
+        return text, 0
+    parts.append(text[cursor:])
+    return "".join(parts), count
 
 _DB_CONNECTION_RE = re.compile(
     r"\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss)://[^:\s/]+:)[^@\s]+(@)",
@@ -100,14 +151,11 @@ def scrub_text_detailed(text: str) -> ScrubTextDetailedResult:
     redacted_count = 0
     rules_applied: list[str] = []
 
-    # Step 2: PEM Private Keys
-    def _replace_pem(_match: re.Match[str]) -> str:
-        nonlocal redacted_count
-        redacted_count += 1
+    # Step 2: PEM Private Keys (linear O(n) scan to prevent ReDoS on uncontrolled input)
+    current, pem_count = _redact_pem_private_keys(current)
+    if pem_count > 0:
+        redacted_count += pem_count
         _record_rule(rules_applied, "pem-private-key")
-        return REDACTED_SECRET
-
-    current = _PEM_PRIVATE_KEY_RE.sub(_replace_pem, current)
 
     # Step 3: Database Connection Strings (password only)
     def _replace_db(match: re.Match[str]) -> str:

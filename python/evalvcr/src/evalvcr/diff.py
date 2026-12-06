@@ -186,9 +186,14 @@ def _summarize_value(value: Any, max_len: int = 140) -> str:
 
 
 def _escape_markdown_cell(text: str) -> str:
-    collapsed = text.replace("\r\n", " ").replace("\n", " ").replace("|", "\\|")
-    safe = collapsed.replace("`", "'")
-    return f"`{safe}`"
+    escaped = (
+        text.replace("\r\n", " ")
+        .replace("\n", " ")
+        .replace("\\", "\\\\")
+        .replace("|", "\\|")
+        .replace("`", "'")
+    )
+    return f"`{escaped}`"
 
 
 def format_cassette_diff_pretty(report: dict[str, Any]) -> str:

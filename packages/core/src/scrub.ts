@@ -31,8 +31,82 @@ export interface ScrubTextDetailedResult {
   rulesApplied: string[];
 }
 
-const PEM_PRIVATE_KEY_RE =
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
+const PEM_BEGIN_PREFIX = "-----BEGIN ";
+const PEM_END_PREFIX = "-----END ";
+const PEM_KEY_SUFFIX = "PRIVATE KEY-----";
+const MAX_PEM_LABEL_LENGTH = 48;
+
+function isPemLabelSegment(segment: string): boolean {
+  if (segment.length > MAX_PEM_LABEL_LENGTH) {
+    return false;
+  }
+  for (let i = 0; i < segment.length; i += 1) {
+    const code = segment.charCodeAt(i);
+    if (code !== 32 && (code < 65 || code > 90)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findPemMarker(
+  input: string,
+  prefix: string,
+  fromIndex: number
+): { start: number; end: number } | null {
+  let pos = fromIndex;
+  while (pos < input.length) {
+    const start = input.indexOf(prefix, pos);
+    if (start === -1) {
+      return null;
+    }
+    const labelStart = start + prefix.length;
+    const windowEnd = Math.min(
+      input.length,
+      labelStart + MAX_PEM_LABEL_LENGTH + PEM_KEY_SUFFIX.length
+    );
+    const suffixOffset = input
+      .slice(labelStart, windowEnd)
+      .indexOf(PEM_KEY_SUFFIX);
+    if (
+      suffixOffset !== -1 &&
+      isPemLabelSegment(input.slice(labelStart, labelStart + suffixOffset))
+    ) {
+      return {
+        start,
+        end: labelStart + suffixOffset + PEM_KEY_SUFFIX.length,
+      };
+    }
+    pos = labelStart;
+  }
+  return null;
+}
+
+function redactPemPrivateKeys(input: string): { text: string; count: number } {
+  if (!input.includes(PEM_BEGIN_PREFIX)) {
+    return { text: input, count: 0 };
+  }
+  let out = "";
+  let cursor = 0;
+  let count = 0;
+  while (cursor < input.length) {
+    const begin = findPemMarker(input, PEM_BEGIN_PREFIX, cursor);
+    if (!begin) {
+      break;
+    }
+    const end = findPemMarker(input, PEM_END_PREFIX, begin.end);
+    if (!end) {
+      break;
+    }
+    out += input.slice(cursor, begin.start) + REDACTED_SECRET;
+    cursor = end.end;
+    count += 1;
+  }
+  if (count === 0) {
+    return { text: input, count: 0 };
+  }
+  return { text: out + input.slice(cursor), count };
+}
 
 const DB_CONNECTION_RE =
   /\b((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss):\/\/[^:\s/]+:)[^@\s]+(@)/g;
@@ -84,12 +158,13 @@ export function scrubTextDetailed(input: string): ScrubTextDetailedResult {
   let redactedCount = 0;
   const rulesApplied: string[] = [];
 
-  // Step 2: PEM Private Keys
-  current = current.replace(PEM_PRIVATE_KEY_RE, () => {
-    redactedCount += 1;
+  // Step 2: PEM Private Keys (linear O(n) scan to prevent ReDoS on uncontrolled input)
+  const pemResult = redactPemPrivateKeys(current);
+  if (pemResult.count > 0) {
+    current = pemResult.text;
+    redactedCount += pemResult.count;
     recordRule(rulesApplied, "pem-private-key");
-    return REDACTED_SECRET;
-  });
+  }
 
   // Step 3: Database Connection Strings (password only)
   current = current.replace(

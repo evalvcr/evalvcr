@@ -261,9 +261,12 @@ function summarizeValue(value: unknown, maxLen = 140): string {
 }
 
 function escapeMarkdownCell(text: string): string {
-  const collapsed = text.replace(/\r?\n/g, " ").replace(/\|/g, "\\|");
-  const safe = collapsed.replace(/`/g, "'");
-  return `\`${safe}\``;
+  const escaped = text
+    .replace(/\r?\n/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/`/g, "'");
+  return `\`${escaped}\``;
 }
 
 function formatEntryHeader(entry: CassetteDiffEntry): string {

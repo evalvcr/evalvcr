@@ -249,9 +249,9 @@ describe("evalvcr diff engine", () => {
     expect(missingReport.entries[1]?.status).toBe("missing");
   });
 
-  it("escapes Markdown table delimiters and newlines cleanly", () => {
+  it("escapes backslashes, Markdown table delimiters, and newlines cleanly", () => {
     const base0 = makeInteraction(0, {
-      response: { status: 200, sdk: { text: "a|b\n`code`" } },
+      response: { status: 200, sdk: { text: "a\\|b\n`code`" } },
     });
     const act0 = makeInteraction(0, {
       response: { status: 200, sdk: { text: "x|y\n`next`" } },
@@ -261,11 +261,24 @@ describe("evalvcr diff engine", () => {
       "markdown"
     );
     expect(md).toContain("## evalvcr Cassette Diff: DRIFT DETECTED");
+    expect(md).toContain("\\\\");
     expect(md).toContain("\\|");
     const tableRows = md
       .split("\n")
       .filter((line) => line.startsWith("| 0 |"));
     expect(tableRows).toHaveLength(1);
+  });
+
+  it("handles repeated PEM markers in linear time without backtracking", () => {
+    const marker = ["-----BEGIN ", "PRIVATE KEY-----"].join("");
+    const hostile = `${marker.repeat(2000)}PRIVATE KEY-----`;
+    const base0 = makeInteraction(0, {
+      response: { status: 200, sdk: { text: hostile } },
+    });
+    const start = Date.now();
+    const report = diffCassettes(makeCassette("b", [base0]), makeCassette("a", [base0]));
+    expect(report.hasDrift).toBe(false);
+    expect(Date.now() - start).toBeLessThan(1000);
   });
 });
 
