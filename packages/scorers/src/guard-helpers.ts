@@ -4,6 +4,8 @@
 import { isSensitiveFieldKey, REDACTED_PII, REDACTED_SECRET, scrubText } from "evalvcr/scrub";
 import type { FindingSeverity, ScorerInput, SecurityFindingV1 } from "evalvcr/types";
 
+export { REDACTED_PII, REDACTED_SECRET };
+
 export interface GuardFindingParams {
   ruleId: string;
   severity: FindingSeverity;
@@ -329,6 +331,12 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
       }
       continue;
     }
+    if (ch === "#" ) {
+      const nl = sql.indexOf("\n", i + 1);
+      out += " ";
+      i = nl === -1 ? sql.length : nl + 1;
+      continue;
+    }
     if (ch === "-" && next === "-") {
       const nl = sql.indexOf("\n", i + 2);
       out += " ";
@@ -405,15 +413,61 @@ export function splitSqlStatements(sql: string): string[] {
   return stmts;
 }
 
-function isTautologyPredicate(predicate: string): boolean {
-  const atoms = predicate.split(/\b(?:OR|AND)\b/i).map((part) => part.trim()).filter(Boolean);
-  return atoms.length > 0 && atoms.every((part) => /^(?:\(\s*)*(?:1\s*=\s*1|0\s*=\s*0|true\b|not\s+false\b|[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*)(?:\s*\))*$/i.test(part) || sameLiteral(part));
+function splitTopLevel(source: string, words: RegExp): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]!;
+    if (quote) {
+      if (ch === quote && source[i + 1] === quote) i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      continue;
+    }
+    if (ch === ")") {
+      if (depth > 0) depth -= 1;
+      continue;
+    }
+    if (depth !== 0 || /[A-Za-z0-9_]/.test(i > 0 ? source[i - 1]! : " ")) continue;
+    words.lastIndex = i;
+    if (!words.test(source)) continue;
+    parts.push(source.slice(start, i));
+    start = words.lastIndex;
+  }
+  parts.push(source.slice(start));
+  return parts.map((part) => part.trim()).filter(Boolean);
 }
 
-function sameLiteral(part: string): boolean {
-  const match = part.match(/^(?:\(\s*)*'s(\d+)'\s*=\s*'s(\d+)'(?:\s*\))*$/i);
-  return match !== null && match[1] === match[2];
+function isTautologyAtom(part: string): boolean {
+  const bare = part.replace(/^(?:\(\s*)+|(?:\s*\))+$/g, "").trim();
+  if (/^(?:1\s*=\s*1|0\s*=\s*0|true|not\s+false|1)$/i.test(bare)) return true;
+  const num = bare.match(/^(\d+)\s*=\s*(\d+)$/);
+  if (num) return num[1] === num[2];
+  const ident = bare.match(/^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)$/);
+  if (ident) return ident[1] === ident[2];
+  const quoted = bare.match(/^'([^']*)'\s*=\s*'([^']*)'$/i);
+  if (quoted) return quoted[1] === quoted[2];
+  const ineq = bare.match(/^(\d+)\s*(?:!=|<>)\s*(\d+)$/);
+  return ineq !== null && ineq[1] !== ineq[2];
 }
+
+function isTautologyPredicate(predicate: string): boolean {
+  const orBranches = splitTopLevel(predicate, /\bOR\b/iy);
+  return orBranches.some((branch) => {
+    const atoms = splitTopLevel(branch, /\bAND\b/iy);
+    return atoms.length > 0 && atoms.every(isTautologyAtom);
+  });
+}
+
 const WHERE_END_CLAUSE_RE =
   /(?:RETURNING|LIMIT|OFFSET|HAVING|WINDOW|INTO|OPTION(?=\s*\()|ORDER\s+BY|GROUP\s+BY|FOR\s+(?:UPDATE|SHARE|NO\s+KEY|KEY\s+SHARE))(?![A-Za-z0-9_])/iy;
 
@@ -604,7 +658,7 @@ export function findShellSubstitution(
   return null;
 }
 
-const SHELL_PROSE_TICK_TRIGGER_RE = /[ \t;|&><$()\\]/;
+const SHELL_PROSE_TICK_TRIGGER_RE = /[;|&><$()\\]|\b(?:rm\s+-rf|curl|wget|bash|sh|nc|chmod|chown|mkfs|dd)\b/i;
 
 export function findProseBacktickInjection(text: string): string | null {
   const runs: Array<{ start: number; end: number; len: number }> = [];
@@ -699,7 +753,10 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
     const first = text[valStart]!;
     if (first === '"' || first === "'") {
       const closeIdx = scanQuotedValue(text, valStart, first);
-      if (closeIdx === -1) continue;
+      if (closeIdx === -1) {
+        INLINE_CRED_KEY_RE.lastIndex = valStart + 1;
+        continue;
+      }
       const rawVal = text.slice(valStart + 1, closeIdx).replace(/\\(.)/g, "$1");
       if (!credentialValueIsSecret(rawVal)) {
         INLINE_CRED_KEY_RE.lastIndex = closeIdx + 1;
@@ -727,7 +784,45 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
   return matched ? { text: out + text.slice(cursor), matched: true } : { text, matched: false };
 }
 
-export { REDACTED_PII, REDACTED_SECRET };
+export function pathLooksLikeFilesystem(text: string): boolean {
+  const trimmed = text.trim();
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return false;
+  return /^(?:\/|~\/|\.\.?\/|\\|[A-Za-z]:[\\/])/.test(trimmed);
+}
+
+export function normalizeFilesystemPath(text: string): string {
+  const slash = text.replace(/\\/g, "/");
+  const abs = slash.startsWith("/");
+  const parts: string[] = [];
+  for (const part of slash.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (parts.length > 0 && parts[parts.length - 1] !== "..") parts.pop();
+      else if (!abs) parts.push("..");
+      continue;
+    }
+    parts.push(part);
+  }
+  return `${abs ? "/" : ""}${parts.join("/")}`;
+}
+
+export function pathEscapesRoots(text: string, roots: readonly string[]): boolean {
+  if (roots.length === 0 || !pathLooksLikeFilesystem(text)) return false;
+  const norm = normalizeFilesystemPath(text);
+  return roots.every((root) => {
+    const base = normalizeFilesystemPath(root);
+    if (base === "/") return !norm.startsWith("/");
+    return norm !== base && !norm.startsWith(`${base}/`);
+  });
+}
+
+const PATH_TRAVERSAL_RE = /(?:(?:^|[\\/])\.\.(?:$|[\\/])|%2e%2e|%252e%252e|%2e\.|\.%2e|%00|\0|file:\/\/\/etc\/|~\/\.ssh\/|~\/\.aws\/credentials|(?:^|[\\/])\.env\b|(?:^|[\\/])\.npmrc\b|\/etc\/(?:passwd|shadow)|\/proc\/self\/environ|[A-Za-z]:[\\/]Windows[\\/]System32)/i;
+
+export function pathTraversalHit(text: string, roots: readonly string[]): string | null {
+  const hit = PATH_TRAVERSAL_RE.exec(text);
+  if (hit) return hit[0];
+  return pathEscapesRoots(text, roots) ? text.slice(0, 160) : null;
+}
 
 export const SHELL_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   { label: "command-chain", pattern: new RegExp(String.raw`(?:^[ \t]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){1,8}(?:[A-Za-z]\\[A-Za-z]|'(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)'|"(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)"|(?:[\w./-]{0,64}\/)?(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)\b)|^[ \t]{0,4}(?:'(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)'|"(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)"|(?:r\\m|c\\at|s\\h|b\\ash|c\\url|w\\get|i\\d|w\\hoami|e\\cho|p\\ython[23]?|n\\ode|p\\erl|r\\uby)\b)|(?:;|&&|\|\||&|\n|\(|\{|\|)[ \t\n]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}(?:[A-Za-z]\\[A-Za-z]|'(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)'|"(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)"|(?:[\w./-]{0,64}\/)?(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)\b))`) },
@@ -773,11 +868,21 @@ function schemaTypeOk(val: unknown, expected: JsonSchemaNode["type"]): boolean {
 }
 
 export function validateJsonSchemaNode(val: unknown, schema: JsonSchemaNode, path: string, errors: string[]): void {
-  if (schema.anyOf || schema.oneOf) {
-    const branches = schema.anyOf ?? schema.oneOf ?? [];
-    const hits = branches.filter((branch) => { const nested: string[] = []; validateJsonSchemaNode(val, branch, path, nested); return nested.length === 0; }).length;
-    if (schema.anyOf && hits === 0) errors.push(`${path}: anyOf`);
-    if (schema.oneOf && hits !== 1) errors.push(`${path}: oneOf`);
+  if (schema.anyOf) {
+    const hits = schema.anyOf.filter((branch) => {
+      const nested: string[] = [];
+      validateJsonSchemaNode(val, branch, path, nested);
+      return nested.length === 0;
+    }).length;
+    if (hits === 0) errors.push(`${path}: anyOf`);
+  }
+  if (schema.oneOf) {
+    const hits = schema.oneOf.filter((branch) => {
+      const nested: string[] = [];
+      validateJsonSchemaNode(val, branch, path, nested);
+      return nested.length === 0;
+    }).length;
+    if (hits !== 1) errors.push(`${path}: oneOf`);
   }
   if ("const" in schema && !schemaDeepEqual(val, schema.const)) errors.push(`${path}: expected constant`);
   if (schema.enum && !schema.enum.some((item) => schemaDeepEqual(item, val))) errors.push(`${path}: value not in enum`);
@@ -788,7 +893,13 @@ export function validateJsonSchemaNode(val: unknown, schema: JsonSchemaNode, pat
   if (typeof val === "string") {
     if (schema.minLength !== undefined && val.length < schema.minLength) errors.push(`${path}: minLength`);
     if (schema.maxLength !== undefined && val.length > schema.maxLength) errors.push(`${path}: maxLength`);
-    if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(val)) errors.push(`${path}: pattern`);
+    if (schema.pattern !== undefined) {
+      try {
+        if (!new RegExp(schema.pattern).test(val)) errors.push(`${path}: pattern`);
+      } catch {
+        errors.push(`${path}: pattern`);
+      }
+    }
   }
   if (typeof val === "number" && Number.isFinite(val)) {
     if (schema.minimum !== undefined && val < schema.minimum) errors.push(`${path}: minimum`);
@@ -806,6 +917,12 @@ export function validateJsonSchemaNode(val: unknown, schema: JsonSchemaNode, pat
     if (schema.additionalProperties === false) {
       for (const key of Object.keys(obj)) {
         if (!Object.prototype.hasOwnProperty.call(schema.properties ?? {}, key)) errors.push(`${path}.${key}: additionalProperties`);
+      }
+    } else if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
+      for (const key of Object.keys(obj)) {
+        if (!Object.prototype.hasOwnProperty.call(schema.properties ?? {}, key)) {
+          validateJsonSchemaNode(obj[key], schema.additionalProperties, `${path}.${key}`, errors);
+        }
       }
     }
   }
