@@ -129,6 +129,9 @@ describe("wave5 hardening", () => {
     expect(scrubText(escaped)).toBe(`\\"https://example.com/?token=${REDACTED_SECRET}\\"`);
     const already = `[docs](https://example.com/?token=${REDACTED_SECRET})`;
     expect(scrubTextDetailed(already).redactedCount).toBe(0);
+    expect(scrubText("https://example.com/?password=)")).toBe(
+      `https://example.com/?password=${REDACTED_SECRET}`
+    );
   });
 
   it("merges streamed Responses tool-call ids into one call", async () => {
@@ -190,7 +193,7 @@ describe("wave5 hardening", () => {
         response: { status: 200, body: { ok: true } },
       }],
     };
-    const valid = join(dir, "valid.evalvcr.json");
+    const valid = join(dir, "a-valid.evalvcr.json");
     const original = `${JSON.stringify(cassette, null, 2)}\n`;
     try {
       writeFileSync(valid, original, "utf8");

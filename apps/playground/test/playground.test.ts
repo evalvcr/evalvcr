@@ -644,16 +644,11 @@ describe("Markdown PR summary & SVG badge generation", () => {
     const full = highlightJson(huge, { full: true });
     expect(full).not.toContain("Show full JSON");
 
-    const envelope = fingerprintEnvelope(SAMPLE_CASSETTE_MCP_LLM.interactions[0]!);
-    expect(envelope).toBe(
-      canonicalJson({
-        request: SAMPLE_CASSETTE_MCP_LLM.interactions[0]!.request,
-        response: SAMPLE_CASSETTE_MCP_LLM.interactions[0]!.response,
-      })
-    );
-    expect(envelope.startsWith("{\"request\":")).toBe(true);
+    const interaction = SAMPLE_CASSETTE_MCP_LLM.interactions[0]!;
+    const envelope = fingerprintEnvelope(interaction);
+    expect(envelope.startsWith("{\"body\":")).toBe(true);
     expect(envelope).not.toContain("\n");
-    expect(createHash("sha256").update(envelope).digest("hex")).toHaveLength(64);
+    expect(createHash("sha256").update(envelope).digest("hex")).toBe(interaction.fingerprint);
   });
 
   it("includes trial findings in SARIF when top-level findings are empty", () => {

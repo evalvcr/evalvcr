@@ -65,6 +65,10 @@ class TestWave5Core(unittest.TestCase):
         self.assertEqual(scrub_text(escaped), f'\\"https://example.com/?token={REDACTED_SECRET}\\"')
         already = f"[docs](https://example.com/?token={REDACTED_SECRET})"
         self.assertEqual(scrub_text_detailed(already).redacted_count, 0)
+        self.assertEqual(
+            scrub_text("https://example.com/?password=)"),
+            f"https://example.com/?password={REDACTED_SECRET}",
+        )
 
     def _cassette(self, fingerprint: str, target: str) -> dict:
         return {
@@ -142,6 +146,38 @@ class TestWave5Core(unittest.TestCase):
             unfiltered = run_evals([again], mode="replay", cassette_dir=raw)
             self.assertEqual(calls["n"], 1)
             self.assertEqual(unfiltered["summary"]["casesTotal"], 1)
+
+    def test_filter_skips_callable_data_and_limits_matched_cases(self) -> None:
+        def boom() -> list[dict]:
+            raise AssertionError("skipped suite data must not be called")
+
+        with tempfile.TemporaryDirectory() as raw:
+            from evalvcr.runner import define_eval
+
+            skipped = define_eval(
+                "skipped-suite",
+                data=boom,
+                task=lambda value, _ctx: value,
+                file="skipped.py",
+                skip=True,
+            )
+            report = run_evals([skipped], filter_pattern="alpha", mode="replay", cassette_dir=raw)
+            self.assertEqual(report["summary"]["casesTotal"], 0)
+
+            def siblings() -> list[dict]:
+                return [
+                    {"name": "alpha", "input": "a", "expected": "a"},
+                    {"name": "beta", "input": "b", "expected": "b"},
+                ]
+
+            mixed = define_eval(
+                "mixed-suite",
+                data=siblings,
+                task=lambda value, _ctx: value,
+                file="mixed.py",
+            )
+            filtered = run_evals([mixed], filter_pattern="alpha", mode="replay", cassette_dir=raw)
+            self.assertEqual(filtered["summary"]["casesTotal"], 1)
 
     def test_wrap_client_correlates_stream_ids_and_keeps_sdk_fields(self) -> None:
         chunks = [

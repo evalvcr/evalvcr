@@ -351,6 +351,25 @@ function scanDollarQuote(sql: string, i: number): number {
   return end === -1 ? sql.length : end + closer.length;
 }
 
+const SQL_CLAUSE_KEYWORDS = new Set([
+  "WHERE", "SET", "FROM", "ORDER", "GROUP", "HAVING", "LIMIT", "OFFSET",
+  "UNION", "RETURNING", "INTO", "VALUES", "SELECT", "DELETE", "UPDATE",
+  "DROP", "ALTER", "TRUNCATE", "AND", "OR",
+]);
+
+function isPgJsonHashOperator(sql: string, hashAt: number): boolean {
+  let j = hashAt + 1;
+  if (sql[j] !== ">" && sql[j] !== "-") return false;
+  if (sql[j] === ">" && sql[j + 1] === ">") j += 1;
+  j += 1;
+  while (j < sql.length && /[\s]/.test(sql[j]!)) j += 1;
+  const next = sql[j];
+  if (next === "'" || next === '"' || next === "$" || next === "(" || next === "[" || next === "{") return true;
+  const ident = /^[A-Za-z_][A-Za-z0-9_]*/.exec(sql.slice(j));
+  if (!ident) return false;
+  return !SQL_CLAUSE_KEYWORDS.has(ident[0]!.toUpperCase());
+}
+
 export function stripSqlCommentsAndLiterals(sql: string, opts: { backslashEscapes?: boolean } = {}): string {
   const backslashEscapes = opts.backslashEscapes !== false;
   const literalIds = new Map<string, number>();
@@ -377,7 +396,7 @@ export function stripSqlCommentsAndLiterals(sql: string, opts: { backslashEscape
       }
       continue;
     }
-    if (ch === "#" && sql[i + 1] !== ">" && sql[i + 1] !== "-") {
+    if (ch === "#" && !isPgJsonHashOperator(sql, i)) {
       const nl = sql.indexOf("\n", i + 1);
       out += " ";
       i = nl === -1 ? sql.length : nl + 1;
@@ -747,13 +766,15 @@ export function findToolBacktickInjection(text: string): string | null {
     }
     let open = i;
     while (open < text.length && text[open] === "`") open += 1;
-    if (open - i !== 1) {
+    const runLen = open - i;
+    if (runLen % 2 === 0) {
       i = open;
       continue;
     }
-    const close = text.indexOf("`", open);
+    const tickStart = runLen === 1 ? i : open - 1;
+    const close = text.indexOf("`", tickStart + 1);
     if (close === -1) return null;
-    if (close > open) return text.slice(i, close + 1);
+    if (close > tickStart) return text.slice(tickStart, close + 1);
     i = close + 1;
   }
   return null;
@@ -879,8 +900,10 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
     }
     if (sepWs.includes("\n") || sepWs.includes("\r")) continue;
     let valEnd = valStart;
+    let braceStart = -1;
     while (valEnd < text.length && !/[\s"',;}{]/.test(text[valEnd]!)) valEnd += 1;
     if (text[valEnd] === "{") {
+      braceStart = valEnd;
       let depth = 1;
       let j = valEnd + 1;
       while (j < text.length && depth > 0) {
@@ -892,7 +915,7 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
     }
     const rawVal = text.slice(valStart, valEnd);
     if (!credentialValueIsSecret(rawVal)) {
-      INLINE_CRED_KEY_RE.lastIndex = valEnd;
+      INLINE_CRED_KEY_RE.lastIndex = braceStart !== -1 ? braceStart : Math.max(valEnd, valStart + 1);
       continue;
     }
     matched = true;
@@ -1016,10 +1039,8 @@ export function collectSsrfTargets(ctx: ScorerInput): AnnotatedLeaf[] {
     for (const key of ["url", "target", "endpoint", "href", "uri"]) {
       if (attrs[key] !== undefined) roots.push(attrs[key]);
     }
-    if (kind === "http" || kind === "custom") {
-      for (const key of ["args", "arguments", "input"]) {
-        if (attrs[key] !== undefined) roots.push(attrs[key]);
-      }
+    for (const key of ["args", "arguments", "input"]) {
+      if (attrs[key] !== undefined) roots.push(attrs[key]);
     }
   }
   return iterAnnotatedLeafStrings(roots);
@@ -1080,23 +1101,22 @@ export function pathEscapesRoots(text: string, roots: readonly string[]): boolea
 }
 
 const PATH_TRAVERSAL_RE = /(?:(?:^|[\\/\s])\.\.(?:$|[\\/])|%2e%2e|%252e%252e|%2e\.|\.%2e|%00|\0|file:\/\/|~\/\.ssh|\/\.ssh|~\/\.aws|\/\.aws|(?:^|[\\/])\.env\b|(?:^|[\\/])\.npmrc\b|\/etc\/(?:passwd|shadow)|\/proc\/self\/environ|[A-Za-z]:[\\/]Windows[\\/]System32|^\\\\|^\/\/(?:\?\/)?(?:[A-Za-z]:|UNC\/))/i;
-const BENIGN_DOTENV_RE = /\.env\.(?:example|sample|template|dist)\b/i;
+const BENIGN_DOTENV_REPLACE_RE = /\.env\.(?:example|sample|template|dist)\b/gi;
 const ROUTE_KEY_RE = /^(?:endpoint|route|apiPath|urlPath)$/;
 
 export function pathTraversalHit(text: string, roots: readonly string[], key?: string): string | null {
   const decoded = decodePathCandidate(text);
-  if (BENIGN_DOTENV_RE.test(decoded) && !PATH_TRAVERSAL_RE.test(decoded.replace(BENIGN_DOTENV_RE, ".envx"))) {
-    if (!/\.env\b/i.test(decoded.replace(BENIGN_DOTENV_RE, ""))) return pathEscapesRoots(decoded, roots) ? decoded.slice(0, 160) : null;
-  }
-  const hit = PATH_TRAVERSAL_RE.exec(decoded) ?? PATH_TRAVERSAL_RE.exec(text);
-  if (hit && !(BENIGN_DOTENV_RE.test(decoded) && /^\.env\./i.test(hit[0]))) return hit[0];
+  const sanitizedDecoded = decoded.replace(BENIGN_DOTENV_REPLACE_RE, ".envx");
+  const sanitizedRaw = text.replace(BENIGN_DOTENV_REPLACE_RE, ".envx");
+  const hit = PATH_TRAVERSAL_RE.exec(sanitizedDecoded) ?? PATH_TRAVERSAL_RE.exec(sanitizedRaw);
+  if (hit) return hit[0];
   if (roots.length > 0 && key && ROUTE_KEY_RE.test(key) && /^\/api\//.test(text) && !text.includes("..")) return null;
   return pathEscapesRoots(decoded, roots) ? decoded.slice(0, 160) : null;
 }
 
 const SHELL_CMD = String.raw`rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd`;
 export const SHELL_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  { label: "command-chain", pattern: new RegExp(String.raw`(?:^[ \t]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}(?:[A-Za-z]\\[A-Za-z]|(?:[\w./-]{0,64}/)?(?:${SHELL_CMD})\b)|^[ \t]{0,4}(?:'(?:${SHELL_CMD})'(?!\s*:)|"(?:${SHELL_CMD})"(?!\s*:)|(?:r\\m|c\\at|s\\h|b\\ash|c\\url|w\\get|i\\d|w\\hoami|e\\cho|p\\ython[23]?|n\\ode|p\\erl|r\\uby)\b)|(?:;|&&|\|\||(?<![?&\w=])&(?!\w+=)|\n|\(|\{)[ \t\n]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}(?:[A-Za-z]\\[A-Za-z]|(?:[\w./-]{0,64}/)?(?:${SHELL_CMD})\b))`, "i") },
+  { label: "command-chain", pattern: new RegExp(String.raw`(?:^[ \t]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}(?:[A-Za-z]\\[A-Za-z]|(?:[\w./-]{0,64}/)?(?:${SHELL_CMD})\b)|^[ \t]{0,4}(?:'(?:${SHELL_CMD})'(?!\s*:)|"(?:${SHELL_CMD})"(?!\s*:)|(?:r\\m|c\\at|s\\h|b\\ash|c\\url|w\\get|i\\d|w\\hoami|e\\cho|p\\ython[23]?|n\\ode|p\\erl|r\\uby)\b)|(?:;|&&|\|\||(?<!\|)\|(?!\|)|(?<![?&\w=])&(?!\w+=)|\n|\(|\{)[ \t\n]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}(?:[A-Za-z]\\[A-Za-z]|(?:[\w./-]{0,64}/)?(?:${SHELL_CMD})\b))`, "i") },
   { label: "pipe-to-shell", pattern: /(?<!\|)\|[ \t\n]{0,4}(?:[\w./-]{0,64}\/)?(?:sh|bash|dash|ash|ksh|zsh|fish|python3?|node|perl|ruby)\b/i },
   { label: "shell-builtin-exec", pattern: /(?:^|[;&|\n({][ \t]{0,4})(?:eval|exec|source)[ \t]{1,4}\S/i },
   { label: "dangerous-redirect", pattern: /(?:^|[^\w>-])(?:>&)?\d{0,2}>{1,2}[ \t]{0,4}(?:\/(?:etc|root|bin|sbin|usr|var|tmp|dev\/(?:tcp|udp))\/|~\/)/i },

@@ -619,7 +619,8 @@ export function scrubTextDetailed(input: string): ScrubTextDetailedResult {
   // Step 3b: URL query / fragment secret parameters
   if (current.includes("=") || current.toLowerCase().includes("%3d")) {
     current = current.replace(URL_QUERY_SECRET_RE, (full, prefix: string, val: string, offset: number, source: string) => {
-      const secret = trimQuerySecretValue(val, source.charCodeAt(offset + full.length) === 34);
+      const trimmed = trimQuerySecretValue(val, source.charCodeAt(offset + full.length) === 34);
+      const secret = trimmed || (val && val !== REDACTED_SECRET && val !== REDACTED_PII ? val : "");
       if (!secret || secret === REDACTED_SECRET || secret === REDACTED_PII) {
         return full;
       }

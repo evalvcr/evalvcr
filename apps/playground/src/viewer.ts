@@ -153,7 +153,29 @@ export async function sha256Hex(text: string): Promise<string | null> {
 }
 
 export function fingerprintEnvelope(interaction: CassetteInteractionV1): string {
-  return canonicalJson({ request: interaction.request, response: interaction.response });
+  const req = interaction.request;
+  return canonicalJson({
+    kind: interaction.kind,
+    provider: interaction.provider,
+    method: req.method ?? "",
+    target: req.target,
+    body: req.body ?? null,
+    mcp: req.mcp
+      ? {
+          jsonrpc: "2.0",
+          method: req.mcp.method,
+          params: req.mcp.params ?? null,
+          transport: req.mcp.transport,
+        }
+      : null,
+    sdk: req.sdk
+      ? {
+          adapter: req.sdk.adapter,
+          model: req.sdk.model ?? null,
+          operation: req.sdk.operation ?? null,
+        }
+      : null,
+  });
 }
 
 type ActiveTab = "timeline" | "diff" | "findings" | "export";

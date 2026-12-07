@@ -507,7 +507,9 @@ def scrub_text_detailed(text: str) -> ScrubTextDetailedResult:
         def _replace_query(match: re.Match[str]) -> str:
             nonlocal redacted_count
             followed = match.end() < len(current) and current[match.end()] == '"'
-            secret = _trim_query_secret_value(match.group(2), followed)
+            raw_val = match.group(2)
+            trimmed = _trim_query_secret_value(raw_val, followed)
+            secret = trimmed or (raw_val if raw_val and raw_val not in (REDACTED_SECRET, REDACTED_PII) else "")
             if not secret or secret in (REDACTED_SECRET, REDACTED_PII):
                 return match.group(0)
             redacted_count += 1

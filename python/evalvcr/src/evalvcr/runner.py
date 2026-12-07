@@ -478,23 +478,24 @@ def run_evals(
         filtered: list[dict[str, Any]] = []
         for suite in target_suites:
             opts = suite.get("options") if isinstance(suite.get("options"), dict) else {}
+            if opts.get("skip"):
+                continue
             name_hit = _matches(str(suite.get("name", ""))) or _matches(str(suite.get("file", "")))
             raw_data = opts.get("data")
-            if name_hit and not callable(raw_data):
+            if name_hit:
                 filtered.append(suite)
                 continue
             if callable(raw_data):
                 resolved_cases = list(raw_data())
             else:
                 resolved_cases = list(raw_data or [])
-            copied = {**suite, "options": {**opts, "data": resolved_cases}}
-            case_hit = any(
-                _matches(str(case.get("name", "")))
+            matched_cases = [
+                case
                 for case in resolved_cases
-                if isinstance(case, dict)
-            )
-            if name_hit or case_hit:
-                filtered.append(copied)
+                if isinstance(case, dict) and _matches(str(case.get("name", "")))
+            ]
+            if matched_cases:
+                filtered.append({**suite, "options": {**opts, "data": matched_cases}})
         target_suites = filtered
 
     eligible_suites = [s for s in target_suites if not s["options"].get("skip")]
