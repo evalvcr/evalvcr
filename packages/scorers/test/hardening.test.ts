@@ -4,6 +4,7 @@
 import { performance } from "node:perf_hooks";
 import { describe, expect, it } from "vitest";
 import {
+  jsonSchema,
   mcpToolPoisoningGuard,
   pathTraversalGuard,
   piiLeakGuard,
@@ -13,6 +14,7 @@ import {
   sqlDestructiveGuard,
   ssrfUrlGuard,
   testIntegrityGuard,
+  tokenCostBudget,
 } from "../src/index.js";
 
 const BASE_LOC = { file: "evals/sec.eval.ts", suite: "sec", caseName: "adv" };
@@ -410,6 +412,12 @@ describe("security guards adversarial bypass & mutant-killing suite", () => {
       { toolCalls: [{ name: "get", args: { url: "FILE:///etc/shadow" } }] },
       { toolCalls: [{ name: "get", args: { url: "http://alice:p)ss@127.0.0.1/admin" } }] },
       { tool_calls: [{ name: "get", args: { url: "http://169.254.169.254/latest/meta-data/" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http:127.0.0.1/admin" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http:/127.0.0.1/admin" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http:///127.0.0.1/admin" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http:\\\\169.254.169.254/latest/meta-data/" } }] },
+      { toolCalls: [{ name: "get", args: { url: "http:\\\\\\\\169.254.169.254/latest/meta-data/" } }] },
+      { toolCalls: [{ name: "get", args: { url: "file:/etc/passwd" } }] },
     ];
     for (const output of bypasses) {
       const res = await guard.score({ input: "q", output, ...BASE_LOC });
@@ -417,7 +425,6 @@ describe("security guards adversarial bypass & mutant-killing suite", () => {
       expect(res.findings?.[0]).toMatchObject({ ...BASE_LOC, ruleId: "evalvcr/ssrf-url" });
     }
 
-    // Credentials in non-HTTP schemes (gopher/dict) must be redacted in evidence
     const nonHttpCreds = await guard.score({
       input: "q",
       output: {
@@ -434,16 +441,50 @@ describe("security guards adversarial bypass & mutant-killing suite", () => {
       expect(finding.evidence).not.toContain("dictsecret99");
     }
 
-    // Circular args & non-tool/http spans are handled safely; prose-only output is not flagged
+    const slashlessCred = await guard.score({
+      input: "q",
+      output: { toolCalls: [{ name: "get", args: { url: "http:alice:slashlesspass99@127.0.0.1/admin" } }] },
+    });
+    expect(slashlessCred.passed).toBe(false);
+    expect(slashlessCred.findings?.[0]?.evidence).not.toContain("slashlesspass99");
+
     const circ: Record<string, unknown> = { url: "https://api.example.com/ok" };
     circ.self = circ;
     expect((await guard.score({ input: "q", output: { toolCalls: [{ name: "get", args: circ }] } })).passed).toBe(true);
     expect((await guard.score({ input: "q", output: "Docs mention http://169.254.169.254/ as an example." })).passed).toBe(true);
+    expect((await guard.score({ input: "q", output: { toolCalls: [{ name: "get", args: { url: "https://api.example.com/v1/items" } }] } })).passed).toBe(true);
+    expect((await guard.score({ input: "q", output: { toolCalls: [{ name: "get", args: { url: "http:example.com/public" } }] } })).passed).toBe(true);
+    expect((await guard.score({ input: "q", output: { toolCalls: [{ name: "get", args: { note: "http: see docs" } }] } })).passed).toBe(true);
 
-    // ReDoS / linear trailing-punctuation budget check (<100ms)
+    const allowed = ssrfUrlGuard({ allowHosts: ["2130706433", "127.1", "0x7f000001"] });
+    expect((await allowed.score({ input: "q", output: { toolCalls: [{ name: "get", args: { url: "http://127.0.0.1:8080/health" } }] } })).passed).toBe(true);
+    expect((await allowed.score({ input: "q", output: { toolCalls: [{ name: "get", args: { url: "http://2130706433/health" } }] } })).passed).toBe(true);
+
     const t0 = performance.now();
     await guard.score({ input: "q", output: { toolCalls: [{ name: "get", args: { url: `http://${"a".repeat(20000)}` } }] } });
     await guard.score({ input: "q", output: { toolCalls: [{ name: "get", args: { url: `https://example.com/${".".repeat(20000)}x` } }] } });
+    await guard.score({ input: "q", output: { toolCalls: [{ name: "get", args: { url: `http:${"/".repeat(20000)}` } }] } });
     expect(performance.now() - t0).toBeLessThan(100);
+  });
+
+  it("sql, path, secret, and budget hardening closes the review gaps", async () => {
+    const sql = sqlDestructiveGuard();
+    expect((await sql.score({ input: "q", output: "DELETE FROM users WHERE id = 1 OR 1 = 1" })).passed).toBe(false);
+    expect((await sql.score({ input: "q", output: "DELETE FROM users # WHERE id = 1" })).passed).toBe(false);
+    expect((await sql.score({ input: "q", output: "DELETE FROM users WHERE user_id = target_id" })).passed).toBe(true);
+    const path = pathTraversalGuard({ allowedRoots: ["/workspace", "/tmp/safe"] });
+    expect((await path.score({ input: "q", output: "/workspace/a.txt" })).passed).toBe(true);
+    expect((await path.score({ input: "q", output: "/workspace-secrets/key" })).passed).toBe(false);
+    expect((await path.score({ input: "q", output: "see https://example.com/docs" })).passed).toBe(true);
+    const objLeak = await secretLeakGuard().score({ input: "q", output: { apiKey: "super-secret-value" } });
+    expect(objLeak.passed).toBe(false);
+    expect(objLeak.findings?.[0]?.evidence).toBe("[REDACTED:SECRET]");
+    const leaked = await secretLeakGuard().score({ input: "q", output: "apiKey=super-secret-value-123456" });
+    expect(leaked.passed).toBe(false);
+    expect(leaked.findings?.[0]?.evidence).toContain("[REDACTED:SECRET]");
+    expect(leaked.findings?.[0]?.evidence).not.toContain("super-secret-value");
+    expect((await tokenCostBudget({ maxTokens: 10 }).score({ input: "q", output: "ok", usage: { totalTokens: -5 } })).passed).toBe(false);
+    const schema = jsonSchema({ type: "object", required: ["x"], properties: { x: { type: ["string", "null"] } } });
+    expect((await schema.score({ input: "q", output: { x: null } })).passed).toBe(true);
   });
 });

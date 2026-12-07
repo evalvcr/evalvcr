@@ -32,6 +32,22 @@ function normalizeTab(raw: string | null): ActiveTab {
   return "timeline";
 }
 
+export function resolveInitialTab(
+  sampleId: string | null,
+  tabParam: string | null
+): ActiveTab {
+  if (
+    tabParam === "timeline" ||
+    tabParam === "diff" ||
+    tabParam === "findings" ||
+    tabParam === "export"
+  ) {
+    return normalizeTab(tabParam);
+  }
+  if (sampleId === "drift-pair") return "diff";
+  return "timeline";
+}
+
 interface PlaygroundState {
   theme: "dark" | "light";
   activeSampleId: SampleId | "custom";
@@ -308,7 +324,7 @@ function renderStreamChunksPanel(interaction: CassetteInteractionV1): string {
             ${chunks
               .map(
                 (chunk, index) =>
-                  `<li><code>${highlightJson(chunk)}</code><span class="section-hint">#${index}</span></li>`
+                  `<li class="stream-chunk-row"><span class="stream-chunk-index">#${index}</span><code>${highlightJson(chunk)}</code></li>`
               )
               .join("")}
           </ol>
@@ -627,10 +643,18 @@ function renderDiffArtifact(diff: import("./types").EvalVcrDiffV1): string {
   `;
 }
 
+function canSwapDrift(state: PlaygroundState): boolean {
+  if (state.artifact.kind === "drift-pair") return true;
+  return state.artifact.kind === "cassette" && state.customActualCassette !== null;
+}
+
 function renderDiffControls(state: PlaygroundState): string {
+  const swap = canSwapDrift(state)
+    ? `<button type="button" class="btn btn-xs" data-action="swap-drift" aria-label="Swap baseline and actual cassettes">Swap</button>`
+    : "";
   return `
     <div class="diff-controls">
-      <button type="button" class="btn btn-xs" data-action="swap-drift">Swap</button>
+      ${swap}
       <label class="diff-ignore">
         <input type="checkbox" data-action="toggle-ignore-response" ${state.ignoreResponseDiffs ? "checked" : ""} />
         Ignore response diffs
@@ -824,8 +848,72 @@ function renderDiffSection(state: PlaygroundState): string {
   `;
 }
 
+function renderSecurityFindingsBlock(
+  allFindings: ReturnType<typeof collectReportFindings>,
+  findingFilter: PlaygroundState["findingFilter"]
+): string {
+  const filtered =
+    findingFilter === "all"
+      ? allFindings
+      : allFindings.filter((f) => f.severity === findingFilter);
+
+  const filterBtns = (["all", "error", "warning", "info"] as const)
+    .map((sev) => {
+      const count =
+        sev === "all"
+          ? allFindings.length
+          : allFindings.filter((f) => f.severity === sev).length;
+      return `<button type="button" class="filter-pill ${findingFilter === sev ? "active" : ""}" data-finding-filter="${sev}" aria-pressed="${findingFilter === sev ? "true" : "false"}">${escapeHtml(sev.toUpperCase())} <span class="mono">${count}</span></button>`;
+    })
+    .join("");
+
+  const cards =
+    filtered.length === 0
+      ? `<div class="empty-state">No ${findingFilter === "all" ? "" : escapeHtml(findingFilter) + " "}security or integrity findings in this report.</div>`
+      : filtered
+          .map((f) => {
+            const loc = [f.file, f.suite, f.caseName].filter(Boolean).join(" · ");
+            return `
+              <div class="finding-card sev-border-${escapeHtml(f.severity)}">
+                <div class="finding-top">
+                  <span class="status-badge sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</span>
+                  <span class="finding-rule">${escapeHtml(f.ruleId)}</span>
+                  ${loc ? `<span class="finding-loc">${escapeHtml(loc)}</span>` : ""}
+                </div>
+                <p class="finding-msg">${escapeHtml(f.message)}</p>
+                ${
+                  f.evidence
+                    ? `<pre class="code-block"><code>${highlightRedactedText(`Evidence (scrubbed): ${f.evidence}`)}</code></pre>`
+                    : ""
+                }
+                <div class="remediation-box"><strong>Remediation:</strong> ${escapeHtml(f.remediation)}</div>
+              </div>
+            `;
+          })
+          .join("");
+
+  return `
+    <div class="section-head">
+      <div>
+        <h3 class="section-title">Security &amp; Integrity Findings (SARIF 2.1.0 Compatible)</h3>
+        <div class="section-hint">All evidence snippets are scrubbed before persistence and rendering.</div>
+      </div>
+      <div class="filter-pills" role="group" aria-label="Finding severity filters">${filterBtns}</div>
+    </div>
+    ${cards}
+  `;
+}
+
 function renderFindingsSection(state: PlaygroundState): string {
   const { artifact, findingFilter } = state;
+
+  if (artifact.kind === "diff") {
+    return `
+      <div class="tab-content">
+        <div class="empty-state">Imported diffs have no security findings. Open a report or a cassette with a companion findings file.</div>
+      </div>
+    `;
+  }
 
   if (artifact.kind === "report") {
     const report =
@@ -833,58 +921,9 @@ function renderFindingsSection(state: PlaygroundState): string {
         ? state.companionFindings.report
         : artifact.report;
     const allFindings = collectReportFindings(report);
-    const filtered =
-      findingFilter === "all"
-        ? allFindings
-        : allFindings.filter((f) => f.severity === findingFilter);
-
-    const filterBtns = (["all", "error", "warning", "info"] as const)
-      .map((sev) => {
-        const count =
-          sev === "all"
-            ? allFindings.length
-            : allFindings.filter((f) => f.severity === sev).length;
-        return `<button type="button" class="filter-pill ${findingFilter === sev ? "active" : ""}" data-finding-filter="${sev}" aria-pressed="${findingFilter === sev ? "true" : "false"}">${escapeHtml(sev.toUpperCase())} <span class="mono">${count}</span></button>`;
-      })
-      .join("");
-
-    const cards =
-      filtered.length === 0
-        ? `<div class="empty-state">No ${findingFilter === "all" ? "" : escapeHtml(findingFilter) + " "}security or integrity findings in this report.</div>`
-        : filtered
-            .map((f) => {
-              const loc = [f.file, f.suite, f.caseName]
-                .filter(Boolean)
-                .join(" · ");
-              return `
-                <div class="finding-card sev-border-${escapeHtml(f.severity)}">
-                  <div class="finding-top">
-                    <span class="status-badge sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</span>
-                    <span class="finding-rule">${escapeHtml(f.ruleId)}</span>
-                    ${loc ? `<span class="finding-loc">${escapeHtml(loc)}</span>` : ""}
-                  </div>
-                  <p class="finding-msg">${escapeHtml(f.message)}</p>
-                  ${
-                    f.evidence
-                      ? `<pre class="code-block"><code>${highlightRedactedText(`Evidence (scrubbed): ${f.evidence}`)}</code></pre>`
-                      : ""
-                  }
-                  <div class="remediation-box"><strong>Remediation:</strong> ${escapeHtml(f.remediation)}</div>
-                </div>
-              `;
-            })
-            .join("");
-
     return `
       <div class="tab-content">
-        <div class="section-head">
-          <div>
-            <h3 class="section-title">Security &amp; Integrity Findings (SARIF 2.1.0 Compatible)</h3>
-            <div class="section-hint">All evidence snippets are scrubbed before persistence and rendering.</div>
-          </div>
-          <div class="filter-pills" role="group" aria-label="Finding severity filters">${filterBtns}</div>
-        </div>
-        ${cards}
+        ${renderSecurityFindingsBlock(allFindings, findingFilter)}
       </div>
     `;
   }
@@ -926,23 +965,34 @@ function renderFindingsSection(state: PlaygroundState): string {
     })
     .join("");
 
+  const companionFindingsHtml =
+    state.companionFindings?.kind === "report"
+      ? renderSecurityFindingsBlock(
+          collectReportFindings(state.companionFindings.report),
+          findingFilter
+        )
+      : "";
+
   return `
     <div class="tab-content">
+      ${companionFindingsHtml}
       <div class="section-head">
         <div>
           <h3 class="section-title">Pre-Disk Secret &amp; PII Scrubbing Audit</h3>
           <div class="section-hint">Switch to Security Fail Demo to inspect scorer security guards (<code>evalvcr/secret-leak</code>, <code>evalvcr/prompt-injection</code>, etc.).</div>
         </div>
       </div>
-      ${scrubbedCards}
+      ${scrubbedCards || '<div class="empty-state">No cassette scrubbing audit is available for this artifact.</div>'}
     </div>
   `;
 }
 
 function renderExportSection(state: PlaygroundState): string {
+  const badgeOptions = { ignoreResponse: state.ignoreResponseDiffs };
   const badgeSpec = buildBadgeSpecFromArtifact(
     state.artifact,
-    state.badgeLabel
+    state.badgeLabel,
+    badgeOptions
   );
   const svg = generateSvgBadge(badgeSpec);
   const svgDataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -987,7 +1037,7 @@ function renderExportSection(state: PlaygroundState): string {
   `;
 }
 
-function renderKpis(artifact: LoadedArtifact): string {
+function renderKpis(artifact: LoadedArtifact, state: PlaygroundState): string {
   if (artifact.kind === "report") {
     const r = artifact.report;
     const ok = r.status === "passed";
@@ -1090,7 +1140,9 @@ function renderKpis(artifact: LoadedArtifact): string {
     `;
   }
 
-  const drift = computeCassetteDrift(artifact.expected, artifact.actual);
+  const drift = computeCassetteDrift(artifact.expected, artifact.actual, {
+    ignoreResponse: state.ignoreResponseDiffs,
+  });
   return `
     <section class="kpi-strip" aria-label="Drift Telemetry">
       <div class="kpi-cell">
@@ -1133,7 +1185,7 @@ export function mountPlayground(root: HTMLElement): void {
   const tabParam = params.get("tab");
   const matchedPreset = SAMPLE_PRESETS.find((preset) => preset.id === sampleParam);
   const initialSample: SampleId = matchedPreset ? matchedPreset.id : "report-passing";
-  const initialTab: ActiveTab = normalizeTab(tabParam);
+  const initialTab: ActiveTab = resolveInitialTab(sampleParam, tabParam);
   const initial = artifactFromPreset(initialSample);
   const prefersLight =
     typeof window !== "undefined" &&
@@ -1214,7 +1266,11 @@ export function mountPlayground(root: HTMLElement): void {
     }
     params.set("tab", state.activeTab);
     const next = `${location.pathname}?${params.toString()}${location.hash}`;
-    history.replaceState(null, "", next);
+    try {
+      history.replaceState(null, "", next);
+    } catch {
+      // ignore restricted history APIs
+    }
   };
 
   const loadJsonText = (rawText: string, sourceLabel: string) => {
@@ -1264,7 +1320,14 @@ export function mountPlayground(root: HTMLElement): void {
           reader.onload = () =>
             resolve(typeof reader.result === "string" ? reader.result : "");
           reader.onerror = () => reject(reader.error ?? new Error("read failed"));
-          reader.readAsText(file);
+          reader.onerror = () => {
+      state.validationErrors = [
+        `Could not read ${file.name}: ${reader.error?.message ?? "read failed"}`,
+      ];
+      state.loaderOpen = true;
+      render();
+    };
+    reader.readAsText(file);
         });
       void Promise.all([readOne(left), readOne(right)])
         .then(([leftText, rightText]) => {
@@ -1292,13 +1355,21 @@ export function mountPlayground(root: HTMLElement): void {
           state.actualCassetteInput = "";
           state.customActualCassette = null;
           state.companionFindings = null;
+          state.findingFilter = "all";
+          state.spanFilter = "all";
+          state.spanQuery = "";
+          state.loaderOpen = false;
           state.activeTab = "diff";
           state.selectedEntryId = pickDefaultEntry(state.artifact);
           render();
           setToast("Opened drift pair");
         })
-        .catch(() => {
-          if (list[0]) readFileAndLoad(list[0]);
+        .catch((err: unknown) => {
+          state.validationErrors = [
+            `Could not read dropped files: ${err instanceof Error ? err.message : "read failed"}`,
+          ];
+          state.loaderOpen = true;
+          render();
         });
       return;
     }
@@ -1312,6 +1383,13 @@ export function mountPlayground(root: HTMLElement): void {
     reader.onload = () => {
       const text = typeof reader.result === "string" ? reader.result : "";
       loadJsonText(text, file.name);
+    };
+    reader.onerror = () => {
+      state.validationErrors = [
+        `Could not read ${file.name}: ${reader.error?.message ?? "read failed"}`,
+      ];
+      state.loaderOpen = true;
+      render();
     };
     reader.readAsText(file);
   };
@@ -1368,17 +1446,26 @@ export function mountPlayground(root: HTMLElement): void {
       target?.isContentEditable;
 
     if (e.key === "Escape") {
+      if (target?.id === "span-search-input") {
+        state.spanQuery = "";
+        render();
+        return;
+      }
       if (state.loaderOpen) {
         state.loaderOpen = false;
         render();
-      } else if (!isTyping && state.spanQuery) {
+        return;
+      }
+      if (!isTyping && state.spanQuery) {
         state.spanQuery = "";
         render();
       }
       return;
     }
 
-    if (isTyping) return;
+    if (state.loaderOpen || isTyping) {
+      return;
+    }
 
     if (e.key === "/") {
       e.preventDefault();
@@ -1440,21 +1527,24 @@ export function mountPlayground(root: HTMLElement): void {
   });
 
   const render = () => {
+    isComposingSearch = false;
     syncUrl();
     applyTheme();
 
     const timelineSummary = getTimelineSummary(state.artifact);
     const timelineCount = timelineSummary.entries.length;
 
+    const companionReport =
+      state.companionFindings?.kind === "report" ? state.companionFindings.report : null;
     const findingsCount =
-      state.companionFindings?.kind === "report"
-        ? collectReportFindings(state.companionFindings.report).length
+      companionReport
+        ? collectReportFindings(companionReport).length
         : state.artifact.kind === "report"
           ? collectReportFindings(state.artifact.report).length
           : state.artifact.kind === "cassette"
             ? state.artifact.cassette.scrubbing.redactedCount
             : state.artifact.kind === "diff"
-              ? state.artifact.diff.summary.totalDiffs
+              ? 0
               : state.artifact.expected.scrubbing.redactedCount +
                 state.artifact.actual.scrubbing.redactedCount;
 
@@ -1507,19 +1597,19 @@ export function mountPlayground(root: HTMLElement): void {
           <div class="section-head" style="margin-bottom:10px">
             <div>
               <h2 class="section-title">Load Local Artifact or Paste JSON</h2>
-              <div class="section-hint">Supports <code>evalvcr.report.v1</code>, <code>evalvcr.cassette.v1</code>, and <code>evalvcr.drift-pair.v1</code> — parsed entirely in-browser.</div>
+              <div class="section-hint">Supports <code>evalvcr.report.v1</code>, <code>evalvcr.cassette.v1</code>, <code>evalvcr.diff.v1</code>, and <code>evalvcr.drift-pair.v1</code>. Drop two cassette files to open a drift pair — parsed entirely in-browser.</div>
             </div>
             <button type="button" class="btn btn-ghost btn-icon" data-action="toggle-loader" aria-label="Close loader">
               ${ICONS.close}
             </button>
           </div>
           <div class="loader-grid">
-            <div class="dropzone" id="file-dropzone" tabindex="0" role="button" aria-label="Drop or select evalvcr JSON file">
+            <label class="dropzone" id="file-dropzone" tabindex="0">
               <div class="dropzone-icon">${ICONS.upload}</div>
               <p class="dropzone-title">Drop <code>.evalvcr.json</code> or <code>report.json</code></p>
-              <p class="dropzone-sub">Click to browse local files — data never leaves your browser</p>
+              <p class="dropzone-sub">Click to browse local files, or drop two cassettes for a drift pair — data never leaves your browser</p>
               <input id="file-picker" class="file-input-hidden" type="file" accept=".json,application/json" multiple />
-            </div>
+            </label>
             <div>
               <label class="sr-only" for="json-paste-input">Paste evalvcr JSON payload</label>
               <textarea id="json-paste-input" class="mono-input" spellcheck="false" aria-label="Paste evalvcr JSON payload"></textarea>
@@ -1627,7 +1717,7 @@ export function mountPlayground(root: HTMLElement): void {
 
         ${loaderDrawer}
         ${errorBanner}
-        ${renderKpis(state.artifact)}
+        ${renderKpis(state.artifact, state)}
 
         <main class="workbench">
           <div class="tabs-header">
@@ -1722,7 +1812,10 @@ export function mountPlayground(root: HTMLElement): void {
 
     const mdOutput = root.querySelector<HTMLTextAreaElement>("#pr-markdown-output");
     if (mdOutput) {
-      mdOutput.value = generateMarkdownSummary(state.artifact);
+      mdOutput.value = generateMarkdownSummary(state.artifact, {
+        ignoreResponse: state.ignoreResponseDiffs,
+        customActualCassette: state.customActualCassette,
+      });
     }
 
     // IME-safe span search input (preserves caret when re-rendering)
@@ -1759,7 +1852,8 @@ export function mountPlayground(root: HTMLElement): void {
         state.badgeLabel = badgeInput.value;
         const spec = buildBadgeSpecFromArtifact(
           state.artifact,
-          state.badgeLabel
+          state.badgeLabel,
+          { ignoreResponse: state.ignoreResponseDiffs }
         );
         const svg = generateSvgBadge(spec);
         const img = root.querySelector<HTMLImageElement>(".badge-canvas img");
@@ -1791,6 +1885,10 @@ export function mountPlayground(root: HTMLElement): void {
         state.spanQuery = "";
         state.selectedEntryId = pickDefaultEntry(loaded.artifact);
         if (id === "drift-pair") {
+          state.findingFilter = "all";
+          state.spanFilter = "all";
+          state.spanQuery = "";
+          state.loaderOpen = false;
           state.activeTab = "diff";
         } else {
           state.activeTab = "timeline";
@@ -1919,11 +2017,12 @@ export function mountPlayground(root: HTMLElement): void {
             render();
           } else if (state.artifact.kind === "cassette" && state.customActualCassette) {
             const baseline = state.customActualCassette;
+            const previousLabel = state.artifact.label;
             state.customActualCassette = state.artifact.cassette;
             state.artifact = {
               kind: "cassette",
               cassette: baseline,
-              label: baseline.name,
+              label: previousLabel,
             };
             state.activeSampleId = "custom";
             render();
@@ -1965,11 +2064,19 @@ export function mountPlayground(root: HTMLElement): void {
             void copyText(formatJson(sel.detail), "Span JSON");
           }
         } else if (action === "copy-markdown") {
-          void copyText(generateMarkdownSummary(state.artifact), "Markdown");
-        } else if (action === "copy-svg") {
-          const svg = generateSvgBadge(
-            buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel)
+          void copyText(
+            generateMarkdownSummary(state.artifact, {
+              ignoreResponse: state.ignoreResponseDiffs,
+              customActualCassette: state.customActualCassette,
+            }),
+            "Markdown"
           );
+        } else if (action === "copy-svg") {
+            const svg = generateSvgBadge(
+              buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel, {
+                ignoreResponse: state.ignoreResponseDiffs,
+              })
+            );
           void copyText(svg, "SVG");
         } else if (action === "export-csv") {
           const visible = filterEntries(
@@ -1996,9 +2103,11 @@ export function mountPlayground(root: HTMLElement): void {
             `Exported ${visible.length} ${visible.length === 1 ? "span" : "spans"} to ${filename}`
           );
         } else if (action === "download-svg") {
-          const svg = generateSvgBadge(
-            buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel)
-          );
+            const svg = generateSvgBadge(
+              buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel, {
+                ignoreResponse: state.ignoreResponseDiffs,
+              })
+            );
           const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");

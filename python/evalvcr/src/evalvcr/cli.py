@@ -71,7 +71,7 @@ def _write_or_print(text: str, output_path: str | None) -> None:
         out = _resolve_cli_path(output_path)
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(text, encoding="utf-8")
+            out.write_text(text, encoding="utf-8", newline="\n")
         except OSError as exc:
             raise EvalVCRCLIError(f"Unable to write output file {output_path}: {exc}") from exc
     else:
@@ -137,8 +137,10 @@ def _handle_run(args: argparse.Namespace, argv: Sequence[str]) -> int:
         threshold=threshold,
         fail_on=args.fail_on,
         cassette_dir=args.cassette_dir,
-        mode_explicit="--mode" in argv,
-        cassette_dir_explicit="--cassette-dir" in argv,
+        mode_explicit=any(arg == "--mode" or arg.startswith("--mode=") for arg in argv),
+        cassette_dir_explicit=any(
+            arg == "--cassette-dir" or arg.startswith("--cassette-dir=") for arg in argv
+        ),
         filter_pattern=args.filter,
     )
 
@@ -262,17 +264,30 @@ def _handle_scrub(args: argparse.Namespace) -> int:
 
     rendered_parts: list[str] = []
     for raw in raw_paths:
-        path, data = _read_json_file(raw)
-        res = validate_cassette_v1(data)
-        if not res.valid:
-            raise EvalVCRCLIError(f"Invalid Cassette v1: {'; '.join(res.errors)}")
-        scrubbed = scrub_cassette(data)
-        if args.write:
-            path.write_text(to_json_pretty(scrubbed), encoding="utf-8")
-        rendered_parts.append(
-            to_json_pretty(scrubbed) if fmt == "json" else format_pretty(scrubbed)
-        )
-    sys.stdout.write("".join(rendered_parts))
+        root = _resolve_cli_path(raw)
+        if not root.exists():
+            raise EvalVCRCLIError(f"File not found: {raw}")
+        for path in _iter_scrub_targets(root):
+            try:
+                parsed = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise EvalVCRCLIError(f"Invalid JSON in {path}: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise EvalVCRCLIError(f"Expected JSON object in {path}")
+            res = validate_cassette_v1(parsed)
+            if not res.valid:
+                raise EvalVCRCLIError(f"Invalid Cassette v1: {'; '.join(res.errors)}")
+            scrubbed = scrub_cassette(parsed)
+            if args.write:
+                path.write_text(to_json_pretty(scrubbed), encoding="utf-8", newline="\n")
+            rendered_parts.append(
+                to_json_pretty(scrubbed) if fmt == "json" else format_pretty(scrubbed)
+            )
+    if fmt == "json" and len(rendered_parts) > 1:
+        payloads = [json.loads(part) for part in rendered_parts]
+        sys.stdout.write(json.dumps(payloads, indent=2, ensure_ascii=False) + "\n")
+    else:
+        sys.stdout.write("".join(rendered_parts))
     return 0
 
 

@@ -87,7 +87,8 @@ describe("server", () => {
       expect(htmlRes.headers.get("x-content-type-options")).toBe("nosniff");
       const htmlText = await htmlRes.text();
       expect(htmlText).toContain("evalvcr");
-      expect(htmlText).toContain("Security &amp; Integrity Findings");
+      const appJs = await fetch(`${handle.url}/app.js`);
+      expect(await appJs.text()).toContain("Security &amp; Integrity Findings");
 
       // DNS-rebinding Host protection via raw HTTP request
       const { request: httpRequest } = await import("node:http");
@@ -145,6 +146,29 @@ describe("server", () => {
       );
       expect(casDetail.status).toBe(200);
       expect(await casDetail.json()).toMatchObject({ name: "ui-cassette" });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("serves /app.js without unsafe-inline script-src and hides exception text on 500", async () => {
+    const root = makeTempDir();
+    const handle = await startServer({
+      host: "127.0.0.1",
+      port: 0,
+      storageDir: join(root, "store"),
+      cassetteDir: join(root, "cassettes"),
+    });
+    try {
+      const home = await fetch(handle.url);
+      const html = await home.text();
+      const csp = home.headers.get("content-security-policy") ?? "";
+      expect(html).toContain('src="/app.js"');
+      expect(csp).toContain("script-src 'self'");
+      expect(csp).not.toMatch(/script-src [^;]*unsafe-inline/);
+      const script = await fetch(`${handle.url}/app.js`);
+      expect(script.status).toBe(200);
+      expect(await script.text()).toContain("function boot");
     } finally {
       await handle.close();
     }

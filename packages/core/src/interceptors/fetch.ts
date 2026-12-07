@@ -30,6 +30,54 @@ function headersToRecord(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+const HOP_BY_HOP = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-encoding",
+  "content-length",
+]);
+
+function isHopByHop(name: string): boolean {
+  return HOP_BY_HOP.has(name.toLowerCase());
+}
+
+function stripHopByHop(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (!isHopByHop(key)) out[key] = value;
+  }
+  return out;
+}
+
+async function serializeRequestBody(body: unknown): Promise<unknown> {
+  if (body === undefined || body === null) return undefined;
+  if (typeof body === "string") return parseBodyMaybeJson(body);
+  if (body instanceof URLSearchParams) return parseBodyMaybeJson(body.toString());
+  if (typeof FormData !== "undefined" && body instanceof FormData) {
+    const fields: Record<string, string> = {};
+    body.forEach((value, key) => {
+      fields[key] = typeof value === "string" ? value : `[file:${value.name}]`;
+    });
+    return fields;
+  }
+  if (body instanceof ArrayBuffer) {
+    return parseBodyMaybeJson(Buffer.from(body).toString("utf8"));
+  }
+  if (ArrayBuffer.isView(body)) {
+    return parseBodyMaybeJson(Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString("utf8"));
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    return parseBodyMaybeJson(await body.text());
+  }
+  return String(body);
+}
+
 function parseBodyMaybeJson(raw: string): unknown {
   if (raw.length === 0) {
     return undefined;
@@ -67,19 +115,7 @@ export function createVCRFetch(
 
     let reqBody: unknown;
     if (init?.body !== undefined && init.body !== null) {
-      if (typeof init.body === "string") {
-        reqBody = parseBodyMaybeJson(init.body);
-      } else if (init.body instanceof URLSearchParams) {
-        reqBody = parseBodyMaybeJson(init.body.toString());
-      } else if (init.body instanceof ArrayBuffer) {
-        reqBody = parseBodyMaybeJson(Buffer.from(init.body).toString("utf8"));
-      } else if (init.body instanceof Uint8Array) {
-        reqBody = parseBodyMaybeJson(Buffer.from(init.body).toString("utf8"));
-      } else if (typeof Blob !== "undefined" && init.body instanceof Blob) {
-        reqBody = parseBodyMaybeJson(await init.body.text());
-      } else {
-        reqBody = String(init.body);
-      }
+      reqBody = await serializeRequestBody(init.body);
     } else if (input instanceof Request && method !== "GET" && method !== "HEAD") {
       try {
         const cloned = input.clone();
@@ -113,10 +149,7 @@ export function createVCRFetch(
         const resp = await baseFetch(input, init);
         const respHeaders: Record<string, string> = {};
         resp.headers.forEach((v, k) => {
-          const lower = k.toLowerCase();
-          if (lower === "content-encoding" || lower === "content-length") {
-            return;
-          }
+          if (isHopByHop(k)) return;
           respHeaders[k] = v;
         });
         const text = await resp.text();
@@ -132,11 +165,7 @@ export function createVCRFetch(
     });
 
     const status = interaction.response.status ?? 200;
-    const respHeaders = { ...(interaction.response.headers ?? {}) };
-    delete respHeaders["content-encoding"];
-    delete respHeaders["content-length"];
-    delete respHeaders["Content-Encoding"];
-    delete respHeaders["Content-Length"];
+    const respHeaders = stripHopByHop({ ...(interaction.response.headers ?? {}) });
     if (status === 101 || status === 204 || status === 205 || status === 304) {
       return new Response(null, { status, headers: respHeaders });
     }
@@ -145,7 +174,7 @@ export function createVCRFetch(
       ([k]) => k.toLowerCase() === "content-type"
     )?.[1];
     const payload =
-      bodyVal === undefined
+      bodyVal === undefined || bodyVal === ""
         ? ""
         : typeof bodyVal === "string" &&
             contentType !== undefined &&

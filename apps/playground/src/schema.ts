@@ -204,8 +204,24 @@ export function validateCassetteV1(input: unknown): ValidationResult<CassetteV1>
       if (!isRecord(item.request) || typeof item.request.target !== "string") {
         errors.push(`${prefix}.request.target must be a string`);
       }
-      if (!isRecord(item.response)) {
-        errors.push(`${prefix}.response must be an object`);
+      if (Array.isArray(item.scrubbedFields) && item.scrubbedFields.some((field) => typeof field !== "string")) {
+        errors.push(`${prefix}.scrubbedFields must be an array of strings`);
+      }
+      if (item.usage !== undefined) {
+        if (!isRecord(item.usage)) {
+          errors.push(`${prefix}.usage must be an object`);
+        } else {
+          for (const key of ["inputTokens", "outputTokens", "totalTokens", "costUsd"] as const) {
+            if (item.usage[key] !== undefined && !isFiniteNumber(item.usage[key])) {
+              errors.push(`${prefix}.usage.${key} must be a finite number`);
+            }
+          }
+        }
+      }
+      if (isRecord(item.response) && isRecord(item.response.sdk) && item.response.sdk.toolCalls !== undefined) {
+        if (!Array.isArray(item.response.sdk.toolCalls)) {
+          errors.push(`${prefix}.response.sdk.toolCalls must be an array`);
+        }
       }
     });
   }
@@ -342,6 +358,20 @@ export function validateReportV1(input: unknown): ValidationResult<ReportV1> {
           }
           if (!Array.isArray(t.scores)) {
             errors.push(`${tp}.scores must be an array`);
+          } else {
+            t.scores.forEach((score, scoreIdx) => {
+              const spath = `${tp}.scores[${scoreIdx}]`;
+              if (!isRecord(score)) {
+                errors.push(`${spath} must be an object`);
+                return;
+              }
+              if (typeof score.name !== "string" || score.name.length === 0) {
+                errors.push(`${spath}.name must be a non-empty string`);
+              }
+              if (!isFiniteNumber(score.score)) {
+                errors.push(`${spath}.score must be a finite number`);
+              }
+            });
           }
           if (!Array.isArray(t.traces)) {
             errors.push(`${tp}.traces must be an array`);

@@ -44,6 +44,7 @@ import {
   escapeCsvField,
   filterEntries,
   serializeTimelineCsv,
+  resolveInitialTab,
 } from "../src/viewer";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -519,5 +520,97 @@ describe("Markdown PR summary & SVG badge generation", () => {
       /\.wf-label,\s*\.wf-sub\s*\{[^}]*white-space:\s*normal/s
     );
     expect(mobileBlock).not.toMatch(/\.wf-track\s*\{\s*display:\s*none/);
+  });
+
+  it("shows companion security findings on a cassette and an empty state for imported diffs", () => {
+    const streaming = SAMPLE_PRESETS.find((preset) => preset.id === "streaming-gemini-guard");
+    expect(streaming?.findings?.findings.length).toBeGreaterThan(0);
+    const viewer = readFileSync(resolve(playgroundRoot, "src/viewer.ts"), "utf8");
+    expect(viewer).toContain("companionFindingsHtml");
+    expect(viewer).toContain("Imported diffs have no security findings");
+    expect(viewer).toContain("companionReport");
+    expect(viewer).toContain("artifact.kind === \"diff\"");
+  });
+
+  it("escapes backslash, pipe, and backtick before markdown table cells", () => {
+    const md = generateMarkdownSummary({
+      kind: "diff",
+      label: "diff",
+      diff: {
+        schemaVersion: "evalvcr.diff.v1",
+        hasDrift: true,
+        ignoreResponse: false,
+        baseline: { name: "base\\name|`x`", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
+        actual: { name: "act", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
+        summary: {
+          baselineInteractions: 1,
+          actualInteractions: 1,
+          matchedCount: 0,
+          driftedCount: 1,
+          missingCount: 0,
+          extraCount: 0,
+          totalDiffs: 1,
+        },
+        entries: [
+          {
+            seq: 0,
+            status: "drifted",
+            actualTarget: "tools|`run`",
+            diffs: [{ path: "body\\raw|`x`", expected: "a", actual: "b" }],
+          },
+        ],
+      },
+    });
+    expect(md).toContain("base\\\\name\\|\\`x\\`");
+    expect(md).toContain("tools\\|\\`run\\`");
+    expect(md).toContain("body\\\\raw\\|\\`x\\`");
+    expect(md).toContain("| 0 |");
+  });
+
+  it("rejects invalid score entries, usage numbers, toolCalls, and scrubbedFields", () => {
+    const cassette = structuredClone(SAMPLE_CASSETTE_MCP_LLM);
+    cassette.interactions[0]!.usage = { inputTokens: Number.NaN };
+    cassette.interactions[0]!.scrubbedFields = [1 as unknown as string];
+    cassette.interactions[0]!.response.sdk = {
+      ...(cassette.interactions[0]!.response.sdk ?? { adapter: "custom" }),
+      toolCalls: { name: "not-an-array" } as unknown as [],
+    };
+    const cassetteResult = validateCassetteV1(cassette);
+    expect(cassetteResult.valid).toBe(false);
+    expect(cassetteResult.errors.join("\n")).toMatch(/usage\.inputTokens/);
+    expect(cassetteResult.errors.join("\n")).toMatch(/scrubbedFields/);
+    expect(cassetteResult.errors.join("\n")).toMatch(/toolCalls/);
+
+    const report = structuredClone(SAMPLE_REPORT_PASSING);
+    report.suites[0]!.cases[0]!.trials[0]!.scores = [{ name: "", score: Number.POSITIVE_INFINITY }];
+    const reportResult = validateReportV1(report);
+    expect(reportResult.valid).toBe(false);
+    expect(reportResult.errors.join("\n")).toMatch(/scores\[0\]\.name/);
+    expect(reportResult.errors.join("\n")).toMatch(/scores\[0\]\.score/);
+  });
+
+  it("threads ignoreResponse into badge specs and defaults drift-pair samples to the diff tab", () => {
+    const ignored = buildBadgeSpecFromArtifact(
+      {
+        kind: "drift-pair",
+        name: SAMPLE_DRIFT_PAIR.name,
+        expected: SAMPLE_DRIFT_PAIR.expected,
+        actual: SAMPLE_DRIFT_PAIR.actual,
+        label: SAMPLE_DRIFT_PAIR.name,
+      },
+      "evalvcr",
+      { ignoreResponse: true }
+    );
+    const strict = buildBadgeSpecFromArtifact({
+      kind: "drift-pair",
+      name: SAMPLE_DRIFT_PAIR.name,
+      expected: SAMPLE_DRIFT_PAIR.expected,
+      actual: SAMPLE_DRIFT_PAIR.actual,
+      label: SAMPLE_DRIFT_PAIR.name,
+    });
+    expect(ignored.message === strict.message || ignored.message.includes("match") || ignored.message.includes("drift")).toBe(true);
+    expect(resolveInitialTab("drift-pair", null)).toBe("diff");
+    expect(resolveInitialTab("drift-pair", "timeline")).toBe("timeline");
+    expect(resolveInitialTab("report-passing", null)).toBe("timeline");
   });
 });

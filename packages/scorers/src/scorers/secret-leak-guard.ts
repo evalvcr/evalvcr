@@ -43,13 +43,13 @@ export function secretLeakGuard(options: SecretLeakGuardOptions = {}): Scorer {
         [traces, scrubValueDetailed(traces, "traces")],
       ];
       for (const [rawSrc, scrubbed] of pairs) {
-        for (const rule of scrubbed.rulesApplied) {
-          if (SECRET_RULES.has(rule)) remember(rule, REDACTED_SECRET);
-        }
-        const structured = scrubbed.rulesApplied.some((rule) => SECRET_RULES.has(rule));
-        if (structured) {
+        const secretRules = scrubbed.rulesApplied.filter((rule) => SECRET_RULES.has(rule));
+        if (secretRules.length > 0) {
           const hit = iterLeafStrings(scrubbed.value, { includeKeys: true }).find((text) => text.includes(REDACTED_SECRET));
-          if (hit) for (const rule of scrubbed.rulesApplied) if (SECRET_RULES.has(rule)) remember(rule, sliceCenteredEvidence(hit, 160, REDACTED_SECRET));
+          const safeHit = hit ? redactInlineCredentials(hit).text : undefined;
+          for (const rule of secretRules) {
+            remember(rule, safeHit ? sliceCenteredEvidence(safeHit, 160, REDACTED_SECRET) : REDACTED_SECRET);
+          }
         }
         for (const leaf of iterAnnotatedLeafStrings(rawSrc, { includeKeys: true })) {
           if (leaf.sensitive) continue;

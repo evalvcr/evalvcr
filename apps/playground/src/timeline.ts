@@ -86,10 +86,11 @@ export function buildTimelineFromReport(report: ReportV1): {
   const entries: TimelineEntry[] = [];
   let offsetCursor = 0;
 
-  for (const suite of report.suites) {
-    for (const c of suite.cases) {
-      for (const trial of c.trials) {
-        const orderedSpans = orderSpansHierarchy(trial.traces);
+  for (const suite of report.suites ?? []) {
+    for (const c of suite.cases ?? []) {
+      for (const trial of c.trials ?? []) {
+        const traces = Array.isArray(trial.traces) ? trial.traces : [];
+        const orderedSpans = orderSpansHierarchy(traces);
         if (orderedSpans.length === 0) {
           entries.push({
             id: `${c.id}-t${trial.trialIndex}`,
@@ -180,12 +181,16 @@ export function buildTimelineFromCassette(cassette: CassetteV1): {
   let totalCostUsd = 0;
   let sawLlmTurn = false;
 
-  for (const interaction of cassette.interactions) {
+  for (const interaction of cassette.interactions ?? []) {
+    const usage = interaction.usage;
+    const inputTokens = typeof usage?.inputTokens === "number" ? usage.inputTokens : 0;
+    const outputTokens = typeof usage?.outputTokens === "number" ? usage.outputTokens : 0;
     const tokens =
-      interaction.usage?.totalTokens ??
-      ((interaction.usage?.inputTokens ?? 0) +
-        (interaction.usage?.outputTokens ?? 0) ||
-        undefined);
+      typeof usage?.totalTokens === "number"
+        ? usage.totalTokens
+        : usage
+          ? inputTokens + outputTokens || undefined
+          : undefined;
     if (typeof tokens === "number") {
       totalTokens += tokens;
     }
@@ -202,9 +207,10 @@ export function buildTimelineFromCassette(cassette: CassetteV1): {
         interaction.request.sdk?.operation ??
         interaction.request.target,
     ];
-    const toolCallNames = interaction.response.sdk?.toolCalls
-      ?.map((tc) => tc.name)
-      .filter(Boolean);
+    const toolCalls = interaction.response?.sdk?.toolCalls;
+    const toolCallNames = Array.isArray(toolCalls)
+      ? toolCalls.map((tc) => tc?.name).filter((name): name is string => typeof name === "string" && name.length > 0)
+      : undefined;
     const model = interaction.request.sdk?.model;
     const chunkCount = interaction.response.sdk?.chunks?.length;
     const sublabelParts = [`${interaction.provider} · ${interaction.kind}`];
@@ -231,7 +237,7 @@ export function buildTimelineFromCassette(cassette: CassetteV1): {
     }
 
     entries.push({
-      id: `seq-${interaction.seq}-${interaction.fingerprint.slice(0, 8)}`,
+      id: `seq-${interaction.seq}-${String(interaction.fingerprint ?? "").slice(0, 8)}`,
       label: labelParts.join(" "),
       sublabel,
       kind: mapInteractionKind(interaction.kind),

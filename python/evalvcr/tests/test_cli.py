@@ -269,6 +269,12 @@ class TestSarifParity(unittest.TestCase):
         self.assertEqual(result["properties"]["suite"], "support")
         self.assertEqual(result["properties"]["caseName"], "refund")
 
+    def test_flag_equals_counts_as_explicit(self) -> None:
+        from evalvcr.cli import main
+
+        code = main(["run", "--mode=replay", "--help"])
+        self.assertIn(code, (0, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -151,7 +151,11 @@ export function wrapMCPClient<T extends MCPClientLike>(
       error.data = mcp.error.data;
       throw error;
     }
-    return cloneRecordedResult(mcp?.result ?? interaction.response.body);
+    return cloneRecordedResult(
+      mcp && Object.prototype.hasOwnProperty.call(mcp, "result")
+        ? mcp.result
+        : interaction.response.body
+    );
   };
 
   return new Proxy(client, {
@@ -172,8 +176,8 @@ export function wrapMCPClient<T extends MCPClientLike>(
       }
       if (prop === "listTools" && typeof targetObj.listTools === "function") {
         const orig = targetObj.listTools.bind(targetObj);
-        return (params: unknown = {}, ...rest: unknown[]) =>
-          invokeRpc("tools/list", params ?? {}, () => orig(params, ...rest));
+        return (...rest: unknown[]) =>
+          invokeRpc("tools/list", rest[0] ?? {}, () => orig(...rest));
       }
       if (
         prop === "readResource" &&
@@ -188,8 +192,8 @@ export function wrapMCPClient<T extends MCPClientLike>(
         typeof targetObj.listResources === "function"
       ) {
         const orig = targetObj.listResources.bind(targetObj);
-        return (params: unknown = {}, ...rest: unknown[]) =>
-          invokeRpc("resources/list", params ?? {}, () => orig(params, ...rest));
+        return (...rest: unknown[]) =>
+          invokeRpc("resources/list", rest[0] ?? {}, () => orig(...rest));
       }
       if (prop === "getPrompt" && typeof targetObj.getPrompt === "function") {
         const orig = targetObj.getPrompt.bind(targetObj);
@@ -203,8 +207,8 @@ export function wrapMCPClient<T extends MCPClientLike>(
         typeof targetObj.listPrompts === "function"
       ) {
         const orig = targetObj.listPrompts.bind(targetObj);
-        return (params: unknown = {}, ...rest: unknown[]) =>
-          invokeRpc("prompts/list", params ?? {}, () => orig(params, ...rest));
+        return (...rest: unknown[]) =>
+          invokeRpc("prompts/list", rest[0] ?? {}, () => orig(...rest));
       }
       const value = Reflect.get(targetObj, prop, receiver);
       return typeof value === "function" ? value.bind(targetObj) : value;

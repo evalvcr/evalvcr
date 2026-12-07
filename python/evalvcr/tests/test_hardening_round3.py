@@ -19,8 +19,16 @@ from evalvcr.cassette import (  # noqa: E402
     compute_fingerprint,
     fingerprint_from_scrubbed,
 )
-from evalvcr.interceptors import _ReplayObject, wrap_http_call  # noqa: E402
 from evalvcr.runner import _discover_eval_files  # noqa: E402
+from evalvcr.interceptors import _ReplayObject, wrap_http_call  # noqa: E402
+from evalvcr.scorers import (  # noqa: E402
+    json_schema,
+    path_traversal_guard,
+    secret_leak_guard,
+    sql_destructive_guard,
+    token_cost_budget,
+)
+from evalvcr.scorers import ScorerInput  # noqa: E402
 from evalvcr.scrub import scrub_value  # noqa: E402
 
 
@@ -124,6 +132,24 @@ class TestHardeningRound3(unittest.TestCase):
             )
             wrapped("https://api.example.com/v1/models")
             self.assertEqual(seen, ["api.example.com"])
+
+    def test_sql_path_secret_and_budget_hardening(self) -> None:
+        sql = sql_destructive_guard()
+        injected = sql.score(ScorerInput(input="q", output="DELETE FROM users WHERE id = 1 OR 1 = 1"))
+        self.assertFalse(injected["passed"])
+        hashed = sql.score(ScorerInput(input="q", output="DELETE FROM users # WHERE id = 1"))
+        self.assertFalse(hashed["passed"])
+        scoped = sql.score(ScorerInput(input="q", output="DELETE FROM users WHERE user_id = target_id"))
+        self.assertTrue(scoped["passed"])
+        paths = path_traversal_guard(allowed_roots=["/workspace", "/tmp/safe"])
+        self.assertTrue(paths.score(ScorerInput(input="q", output="/workspace/a.txt"))["passed"])
+        self.assertFalse(paths.score(ScorerInput(input="q", output="/workspace-secrets/key"))["passed"])
+        leaked = secret_leak_guard().score(ScorerInput(input="q", output={"apiKey": "super-secret-value"}))
+        self.assertEqual(leaked["findings"][0]["evidence"], "[REDACTED:SECRET]")
+        budget = token_cost_budget(max_tokens=10)
+        self.assertFalse(budget.score(ScorerInput(input="q", output="ok", usage={"totalTokens": -5}))["passed"])
+        self.assertTrue(json_schema({"type": "object", "required": ["x"], "properties": {"x": {"type": ["string", "null"]}}}).score(ScorerInput(input="q", output={"x": None}))["passed"])
+        secret_leak_guard().score(ScorerInput(input="q", output='password="C:\\Users\\alice\\pass"'))
 
 
 if __name__ == "__main__":

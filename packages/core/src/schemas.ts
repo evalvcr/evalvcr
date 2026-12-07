@@ -32,7 +32,7 @@ const VALID_REPORT_STATUSES: ReadonlySet<string> = new Set([
   "error",
 ]);
 
-function normalizeCanonical(value: unknown): unknown {
+function normalizeCanonical(value: unknown, seen?: WeakSet<object>): unknown {
   if (value === null || value === undefined) {
     return null;
   }
@@ -57,29 +57,38 @@ function normalizeCanonical(value: unknown): unknown {
   if (value instanceof Date) {
     return value.toISOString();
   }
-  if (Array.isArray(value)) {
-    return value.map((item) =>
-      item === undefined || typeof item === "function" || typeof item === "symbol"
-        ? null
-        : normalizeCanonical(item)
-    );
-  }
   if (typeof value === "object") {
-    const obj = value as Record<string, unknown>;
-    const keys = Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    const sorted: Record<string, unknown> = {};
-    for (const key of keys) {
-      const prop = obj[key];
-      if (
-        prop === undefined ||
-        typeof prop === "function" ||
-        typeof prop === "symbol"
-      ) {
-        continue;
-      }
-      sorted[key] = normalizeCanonical(prop);
+    const ancestors = seen ?? new WeakSet<object>();
+    if (ancestors.has(value)) {
+      return "[CIRCULAR]";
     }
-    return sorted;
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) =>
+          item === undefined || typeof item === "function" || typeof item === "symbol"
+            ? null
+            : normalizeCanonical(item, ancestors)
+        );
+      }
+      const obj = value as Record<string, unknown>;
+      const keys = Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const sorted: Record<string, unknown> = {};
+      for (const key of keys) {
+        const prop = obj[key];
+        if (
+          prop === undefined ||
+          typeof prop === "function" ||
+          typeof prop === "symbol"
+        ) {
+          continue;
+        }
+        sorted[key] = normalizeCanonical(prop, ancestors);
+      }
+      return sorted;
+    } finally {
+      ancestors.delete(value);
+    }
   }
   return null;
 }

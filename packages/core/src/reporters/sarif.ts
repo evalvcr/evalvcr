@@ -6,18 +6,30 @@ import { isAbsolute, relative } from "node:path";
 import type { FindingSeverity, ReportV1 } from "../types.js";
 import { EVALVCR_VERSION } from "../version.js";
 
+function severityRank(level: "error" | "warning" | "note"): number {
+  if (level === "error") return 3;
+  if (level === "warning") return 2;
+  return 1;
+}
+
 function normalizeSarifUri(rawFile?: string): string {
   if (!rawFile || rawFile.trim().length === 0) {
     return "evalvcr.report.json";
   }
-  let target = rawFile.trim();
-  if (isAbsolute(target)) {
-    const rel = relative(process.cwd(), target);
-    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
-      target = rel;
+  const trimmed = rawFile.trim();
+  let target = trimmed;
+  if (isAbsolute(trimmed)) {
+    const rel = relative(process.cwd(), trimmed);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+      return "evalvcr.report.json";
     }
+    target = rel;
   }
-  return target.replace(/\\/g, "/").replace(/^\.\//, "") || "evalvcr.report.json";
+  target = target.replace(/\\/g, "/");
+  if (/^[a-zA-Z]:\//.test(target) || target.startsWith("/") || target.startsWith("../") || target.includes("/../")) {
+    return "evalvcr.report.json";
+  }
+  return target.replace(/^\.\//, "") || "evalvcr.report.json";
 }
 
 export interface SarifLog {
@@ -106,15 +118,15 @@ export function toSarif(report: ReportV1, version = EVALVCR_VERSION): SarifLog {
   >();
 
   for (const finding of report.findings) {
-    if (!rulesMap.has(finding.ruleId)) {
+    const level = mapSeverityToSarifLevel(finding.severity);
+    const existing = rulesMap.get(finding.ruleId);
+    if (!existing || severityRank(level) > severityRank(existing.defaultConfiguration.level)) {
       rulesMap.set(finding.ruleId, {
         id: finding.ruleId,
         name: finding.ruleId,
         shortDescription: { text: stableRuleText(finding.ruleId) },
         help: { text: finding.remediation },
-        defaultConfiguration: {
-          level: mapSeverityToSarifLevel(finding.severity),
-        },
+        defaultConfiguration: { level },
         properties: {
           tags: ["security"],
           "security-severity": sarifSecuritySeverity(finding.severity),

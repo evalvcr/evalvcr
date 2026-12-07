@@ -310,7 +310,7 @@ class _ReplayStream:
         return self
 
     def __next__(self) -> Any:
-        return next(self._iter)
+        return _as_replay_object(next(self._iter))
 
     def __enter__(self) -> _ReplayStream:
         return self
@@ -333,7 +333,10 @@ class _ReplayStream:
                 yield t
 
     def get_final_text(self) -> str:
-        return self._final_text
+        if self._final_text:
+            return self._final_text
+        extracted, _calls, _finish, _usage = _extract_stream_meta(self._chunks)
+        return extracted or ""
 
     def get_final_message(self) -> dict[str, Any]:
         text = self._final_text
@@ -596,12 +599,38 @@ def _extract_non_stream_sdk(raw: Any) -> dict[str, Any]:
             sdk_resp["text"] = msg["content"]
         if isinstance(choices[0].get("finish_reason"), str) and "finishReason" not in sdk_resp:
             sdk_resp["finishReason"] = choices[0]["finish_reason"]
+        if isinstance(msg, dict) and isinstance(msg.get("tool_calls"), list) and "toolCalls" not in sdk_resp:
+            calls = []
+            for tc in msg["tool_calls"]:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                calls.append({
+                    **({"id": tc["id"]} if isinstance(tc.get("id"), str) else {}),
+                    "name": str(fn.get("name") or tc.get("name") or "unknown"),
+                    "args": _parse_tool_args_json(fn.get("arguments")),
+                })
+            if calls:
+                sdk_resp["toolCalls"] = calls
 
     content = raw.get("content")
-    if isinstance(content, list) and "text" not in sdk_resp:
-        parts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
-        if parts:
-            sdk_resp["text"] = "".join(parts)
+    if isinstance(content, list):
+        if "text" not in sdk_resp:
+            parts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+            if parts:
+                sdk_resp["text"] = "".join(parts)
+        if "toolCalls" not in sdk_resp:
+            calls = []
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") not in ("tool_use", "tool-call"):
+                    continue
+                calls.append({
+                    **({"id": block["id"]} if isinstance(block.get("id"), str) else {}),
+                    "name": str(block.get("name") or block.get("toolName") or "unknown"),
+                    "args": block.get("input") if block.get("input") is not None else block.get("args") or {},
+                })
+            if calls:
+                sdk_resp["toolCalls"] = calls
     return sdk_resp
 
 
@@ -987,7 +1016,7 @@ def _build_gemini_fallback(model: str, sdk_resp: dict[str, Any] | None) -> Gemin
     return GeminiReplayResponse(payload)
 
 
-def wrap_google_genai(vcr: CassetteVCR, client: Any) -> Any:
+def wrap_google_genai(vcr: CassetteVCR, client: Any, *, passthrough: bool | None = None) -> Any:
     """Wrap a `google-genai` Client (`client.models.generate_content` & `generate_content_stream`)."""
     models_obj = getattr(client, "models", None)
     if models_obj is None:
@@ -1093,8 +1122,11 @@ def wrap_google_genai(vcr: CassetteVCR, client: Any) -> Any:
 
         model_attrs["generate_content_stream"] = _generate_content_stream
 
+    allow_passthrough = (
+        vcr.is_recording_effective_mode() if passthrough is None else bool(passthrough)
+    )
     return _WrappedNamespace(
-        {"models": _WrappedNamespace(model_attrs, target=models_obj, passthrough=True)},
+        {"models": _WrappedNamespace(model_attrs, target=models_obj, passthrough=allow_passthrough)},
         target=client,
-        passthrough=True,
+        passthrough=allow_passthrough,
     )

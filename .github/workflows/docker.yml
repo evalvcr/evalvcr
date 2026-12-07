@@ -39,6 +39,8 @@ jobs:
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="${REF_NAME#v}"
             [[ "$TAG" =~ $SEMVER_RE ]] || { echo "Invalid semver tag: $REF_NAME" >&2; exit 1; }
+            PKG="$(node -p 'require("./package.json").version')"
+            if [ "$TAG" != "$PKG" ]; then echo "Tag $REF_NAME does not match package version $PKG" >&2; exit 1; fi
             echo "should_push=true" >> "$GITHUB_OUTPUT"
             echo "semver_tag=${TAG}" >> "$GITHUB_OUTPUT"
             echo "minor_tag=$(echo "$TAG" | awk -F. '{if (NF>=2) print $1"."$2}')" >> "$GITHUB_OUTPUT"
@@ -46,6 +48,8 @@ jobs:
           elif [ -n "$INPUT_TAG" ]; then
             TAG="${INPUT_TAG#v}"
             [[ "$TAG" =~ $SEMVER_RE ]] || { echo "Invalid semver release_tag: $INPUT_TAG" >&2; exit 1; }
+            PKG="$(node -p 'require("./package.json").version')"
+            if [ "$TAG" != "$PKG" ]; then echo "release_tag $INPUT_TAG does not match package version $PKG" >&2; exit 1; fi
             echo "should_push=true" >> "$GITHUB_OUTPUT"
             echo "semver_tag=${TAG}" >> "$GITHUB_OUTPUT"
             echo "minor_tag=$(echo "$TAG" | awk -F. '{if (NF>=2) print $1"."$2}')" >> "$GITHUB_OUTPUT"
@@ -76,9 +80,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm evalvcr-smoke:test --version | grep -E "^evalvcr [0-9]+\.[0-9]+\.[0-9]+"
+          VERSION="$(node -p 'require("./package.json").version')"
+          docker run --rm evalvcr-smoke:test --version | grep -E "^evalvcr ${VERSION}$"
           docker run --rm evalvcr-smoke:test --help | grep -q "evalvcr run"
-          docker run --rm --entrypoint /usr/local/bin/evalvcr evalvcr-smoke:test --version | grep -E "^evalvcr [0-9]+\.[0-9]+\.[0-9]+"
+          docker run --rm --entrypoint /usr/local/bin/evalvcr evalvcr-smoke:test --version | grep -E "^evalvcr ${VERSION}$"
+          test "$(docker run --rm --entrypoint id evalvcr-smoke:test -u)" != "0"
+          docker run --rm -v "$PWD/examples/ts-agent-eval:/workspace/demo:ro" evalvcr-smoke:test run /workspace/demo/agent.eval.mjs --cassette-dir /workspace/demo/cassettes --mode strict --storage-dir /tmp/evalvcr-smoke
+          MANIFEST="$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' evalvcr-smoke:test || true)"
+          if [ -n "$MANIFEST" ] && [ "$MANIFEST" != "$VERSION" ]; then
+            echo "evalvcr action: image label version $MANIFEST does not match package.json $VERSION" >&2
+            exit 1
+          fi
 
       - name: Log in to GitHub Container Registry
         if: steps.mode.outputs.should_push == 'true'

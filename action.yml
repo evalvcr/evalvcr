@@ -93,11 +93,15 @@ runs:
         INPUT_REPORT_FILE: ${{ inputs.report-file }}
         INPUT_EVALVCR_VERSION: ${{ inputs.evalvcr-version }}
         STORAGE_DIR: ${{ runner.temp }}/evalvcr-storage
-        REPORT_JSON: ${{ runner.temp }}/evalvcr-report.json
+        REPORT_JSON: ${{ runner.temp }}/evalvcr-report-${{ github.run_id }}-${{ github.run_attempt }}.json
         TOOL_DIR: ${{ runner.temp }}/evalvcr-tool
       run: |
         set -euo pipefail
         if [ -n "$INPUT_REPORT_FILE" ]; then
+          if [ ! -f "$INPUT_REPORT_FILE" ]; then
+            echo "evalvcr action: report file not found at $INPUT_REPORT_FILE" >&2
+            exit 2
+          fi
           cp "$INPUT_REPORT_FILE" "$REPORT_JSON"
         else
           CLI_CMD=()
@@ -129,7 +133,7 @@ runs:
             --fail-on off \
             --format json \
             --output "$REPORT_JSON" \
-            -- "${PATH_ARGS[@]}" >/dev/null
+            -- "${PATH_ARGS[@]+"${PATH_ARGS[@]}"}" >/dev/null
           rc=$?
           set -e
           if [ "$rc" -eq 2 ]; then
@@ -137,7 +141,7 @@ runs:
           fi
           if [ ! -s "$REPORT_JSON" ]; then
             echo "evalvcr action: report was not generated at $REPORT_JSON (exit=$rc)" >&2
-            exit "${rc:-2}"
+            exit $(( rc != 0 ? rc : 2 ))
           fi
         fi
         echo "report-json=$REPORT_JSON" >> "$GITHUB_OUTPUT"
@@ -149,14 +153,14 @@ runs:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         FAIL_ON: ${{ inputs.fail-on }}
-      run: node "${{ github.action_path }}/action/set-outputs.mjs"
+      run: node "$GITHUB_ACTION_PATH/action/set-outputs.mjs"
 
     - name: Write GitHub Step Summary
       shell: bash
       env:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         FAIL_ON: ${{ inputs.fail-on }}
-      run: node "${{ github.action_path }}/action/write-summary.mjs"
+      run: node "$GITHUB_ACTION_PATH/action/write-summary.mjs"
 
     - name: Post or update sticky PR comment
       if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' }}
@@ -165,11 +169,11 @@ runs:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         FAIL_ON: ${{ inputs.fail-on }}
-      run: node "${{ github.action_path }}/action/pr-comment.mjs"
+      run: node "$GITHUB_ACTION_PATH/action/pr-comment.mjs"
 
     - name: Enforce fail-on threshold
       shell: bash
       env:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         FAIL_ON: ${{ inputs.fail-on }}
-      run: node "${{ github.action_path }}/action/enforce-threshold.mjs"
+      run: node "$GITHUB_ACTION_PATH/action/enforce-threshold.mjs"

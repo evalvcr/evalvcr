@@ -10,13 +10,14 @@ import {
 } from "./lib.mjs";
 
 function main() {
-  const reportPath = process.env.REPORT_JSON || process.env.RESULTS_JSON;
-  if (!reportPath) {
-    console.error("evalvcr action: REPORT_JSON is required");
-    process.exit(2);
-  }
+  try {
+    const reportPath = process.env.REPORT_JSON || process.env.RESULTS_JSON;
+    if (!reportPath) {
+      console.error("evalvcr action: REPORT_JSON is required");
+      process.exit(2);
+    }
 
-  const report = readReportFile(reportPath);
+    const report = readReportFile(reportPath);
   const sarifTarget = process.env.SARIF_FILE
     ? resolve(process.env.SARIF_FILE)
     : "";
@@ -35,6 +36,11 @@ function main() {
   console.log(
     `evalvcr action outputs: passed=${outputs.passed}, score=${outputs.score}, findings-count=${outputs["findings-count"]}`
   );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`evalvcr action: ${message}`);
+    process.exit(2);
+  }
 }
 
 main();

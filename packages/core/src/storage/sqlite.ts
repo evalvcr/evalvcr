@@ -34,12 +34,21 @@ export class SqliteStorage implements EvalStorage {
     mkdirSync(dirname(this.dbPath), { recursive: true });
     // Dynamic import so Node 20 without node:sqlite does not fail at module load time
     const modName = "node:sqlite";
-    const sqliteMod = (await import(modName)) as {
-      DatabaseSync: new (path: string) => SqliteDatabase;
-    };
-    this.db = new sqliteMod.DatabaseSync(this.dbPath);
-    this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;`);
-    this.db.exec(`
+    const previousEmit = process.emitWarning;
+    process.emitWarning = ((warning: unknown, ...args: unknown[]) => {
+      const text = typeof warning === "string" ? warning : warning instanceof Error ? warning.message : "";
+      const type = typeof args[0] === "string" ? args[0] : "";
+      if (text.includes("SQLite") && text.toLowerCase().includes("experimental")) return;
+      if (type === "ExperimentalWarning" && text.includes("SQLite")) return;
+      return Reflect.apply(previousEmit, process, [warning, ...args]);
+    }) as typeof process.emitWarning;
+    try {
+      const sqliteMod = (await import(modName)) as {
+        DatabaseSync: new (path: string) => SqliteDatabase;
+      };
+      this.db = new sqliteMod.DatabaseSync(this.dbPath);
+      this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;`);
+      this.db.exec(`
       CREATE TABLE IF NOT EXISTS eval_runs (
         run_id TEXT PRIMARY KEY,
         created_at TEXT NOT NULL,
@@ -58,6 +67,19 @@ export class SqliteStorage implements EvalStorage {
       CREATE INDEX IF NOT EXISTS idx_eval_runs_created_at ON eval_runs (created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_eval_runs_branch ON eval_runs (branch);
     `);
+    } catch (err) {
+      if (this.db) {
+        try {
+          this.db.close();
+        } catch {
+          // Ignore close failures while surfacing the original init error.
+        }
+        this.db = null;
+      }
+      throw err;
+    } finally {
+      process.emitWarning = previousEmit;
+    }
   }
 
   private ensureDb(): SqliteDatabase {

@@ -18,6 +18,8 @@ import {
   renderMarkdownSummary,
   reportToSarif,
   shouldFail,
+  effectiveStatus,
+  normalizeFailOn,
   upsertStickyPrComment,
 } from "../lib.mjs";
 
@@ -525,4 +527,86 @@ test("reportToSarif emits stable rule text, region, fingerprint, and security se
   assert.equal(rules[1].properties["security-severity"], "5.0");
   assert.equal(sarif.runs[0].results[0].locations[0].physicalLocation.region.startLine, 1);
   assert.match(sarif.runs[0].results[0].partialFingerprints.primaryLocationLineHash, /^[0-9a-f]{32}$/);
+});
+
+test("reportToSarif keeps the max severity per ruleId and blocks foreign absolute URIs", () => {
+  const report = makeSampleReport({
+    findings: [
+      {
+        ruleId: "evalvcr/pii-leak",
+        severity: "warning",
+        message: "soft",
+        file: "C:\\\\secret\\\\report.json",
+        remediation: "later",
+      },
+      {
+        ruleId: "evalvcr/pii-leak",
+        severity: "error",
+        message: "hard",
+        file: "https://evil.example/report.json",
+        remediation: "scrub",
+      },
+    ],
+  });
+  const sarif = reportToSarif(report);
+  const rules = sarif.runs[0].tool.driver.rules;
+  assert.equal(rules.length, 1);
+  assert.equal(rules[0].defaultConfiguration.level, "error");
+  assert.equal(sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri, "evalvcr.report.json");
+  assert.equal(sarif.runs[0].results[1].locations[0].physicalLocation.artifactLocation.uri, "evalvcr.report.json");
+});
+
+test("effectiveStatus normalizes fail-on before the early return and markdown shows n/a", () => {
+  const report = makeSampleReport({ status: "error", mode: undefined, threshold: undefined });
+  assert.equal(normalizeFailOn("ERROR"), "error");
+  assert.throws(() => effectiveStatus(report, "BOGUS"), /Invalid fail-on value/);
+  assert.throws(() => effectiveStatus(makeSampleReport(), "BOGUS"), /Invalid fail-on value/);
+  const md = renderMarkdownSummary(report, { includeMarker: false });
+  assert.ok(md.includes("`n/a`"));
+});
+
+test("entry scripts exit 2 without a stack trace when the report is missing or invalid", () => {
+  for (const script of ["set-outputs.mjs", "write-summary.mjs", "enforce-threshold.mjs"]) {
+    const missing = spawnSync(process.execPath, [join(ACTION_DIR, script)], {
+      env: { ...process.env, REPORT_JSON: join(tmpdir(), "missing-evalvcr-report.json") },
+      encoding: "utf8",
+    });
+    assert.equal(missing.status, 2, script);
+    assert.match(missing.stderr, /^evalvcr action: /);
+    assert.equal(missing.stderr.includes("    at "), false);
+  }
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-bad-json-"));
+  try {
+    const reportPath = join(dir, "bad.json");
+    writeFileSync(reportPath, "{", "utf8");
+    const bad = spawnSync(process.execPath, [join(ACTION_DIR, "set-outputs.mjs")], {
+      env: { ...process.env, REPORT_JSON: reportPath },
+      encoding: "utf8",
+    });
+    assert.equal(bad.status, 2);
+    assert.match(bad.stderr, /^evalvcr action: /);
+    assert.equal(bad.stderr.includes("    at "), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("upsertStickyPrComment caps the body under 65000 characters", async () => {
+  let posted = "";
+  const fetchImpl = async (_url, init = {}) => {
+    if (!init.method || init.method === "GET") {
+      return { ok: true, json: async () => [] };
+    }
+    posted = JSON.parse(String(init.body)).body;
+    return { ok: true, json: async () => ({ id: 1 }) };
+  };
+  await upsertStickyPrComment({
+    repository: "evalvcr/evalvcr",
+    prNumber: 1,
+    token: "tok",
+    body: "x".repeat(70000),
+    fetchImpl,
+  });
+  assert.ok(posted.length < 65000);
+  assert.ok(posted.endsWith("_Comment truncated to fit GitHub's size limit._"));
 });

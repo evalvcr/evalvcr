@@ -48,7 +48,13 @@ def resolve_cassette_options(request: Any) -> tuple[str, str, str]:
     invocation = getattr(config, "invocation_params", None)
     invocation_args = list(getattr(invocation, "args", []) or [])
     mode_explicit = cli_mode is not None and (
-        cli_mode != "replay" or "--evalvcr-mode" in invocation_args
+        cli_mode != "replay"
+        or "--evalvcr-mode" in invocation_args
+        or any(arg.startswith("--evalvcr-mode=") for arg in invocation_args)
+    )
+    dir_explicit = any(
+        arg == "--evalvcr-cassette-dir" or arg.startswith("--evalvcr-cassette-dir=")
+        for arg in invocation_args
     )
 
     node = getattr(request, "node", None)
@@ -59,7 +65,10 @@ def resolve_cassette_options(request: Any) -> tuple[str, str, str]:
         mode = str(cli_mode)
     else:
         mode = str(marker_kwargs.get("mode") or "replay")
-    cassette_dir = str(marker_kwargs.get("cassette_dir") or cli_dir or ".evalvcr/cassettes")
+    if dir_explicit:
+        cassette_dir = str(cli_dir or ".evalvcr/cassettes")
+    else:
+        cassette_dir = str(marker_kwargs.get("cassette_dir") or cli_dir or ".evalvcr/cassettes")
     raw_name = marker_kwargs.get("cassette")
     if not raw_name:
         raw_name = getattr(node, "nodeid", None) or getattr(node, "name", None) or "default"
@@ -79,9 +88,12 @@ def _cassette_context(request: Any) -> Iterator[CassetteVCR]:
     rep_call = getattr(getattr(request, "node", None), "rep_call", None)
     test_failed = bool(getattr(rep_call, "failed", False))
 
-    if mode in ("record", "auto") and not test_failed:
+    outcome = getattr(rep_call, "outcome", None)
+    passed = outcome == "passed" or (outcome is None and not test_failed)
+
+    if mode in ("record", "auto") and passed:
         vcr.save_if_dirty()
-    if mode == "strict" and not test_failed:
+    if mode == "strict" and passed:
         vcr.verify_complete()
 
 

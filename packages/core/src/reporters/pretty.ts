@@ -1,19 +1,33 @@
 // packages/core/src/reporters/pretty.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | human-readable report formatter
 
+import { relative } from "node:path";
 import type { ReportV1 } from "../types.js";
 
 export interface PrettyFormatOptions {
   color?: boolean;
 }
 
+function formatDuration(ms: number): string {
+  const rounded = ms < 10 ? Math.round(ms * 100) / 100 : Math.round(ms * 10) / 10;
+  return `${rounded}ms`;
+}
+
+function relativeSuiteFile(file: string): string {
+  if (!file || file === "inline") return file;
+  const rel = relative(process.cwd(), file).replace(/\\/g, "/");
+  return rel.startsWith("..") ? file.replace(/\\/g, "/") : rel || file;
+}
 export function formatPretty(
   report: ReportV1,
   options: PrettyFormatOptions = {}
 ): string {
+  const noColorSet =
+    typeof process !== "undefined" &&
+    Object.prototype.hasOwnProperty.call(process.env, "NO_COLOR");
   const useColor =
     options.color ??
-    (typeof process !== "undefined" && Boolean(process.stdout?.isTTY));
+    (!noColorSet && typeof process !== "undefined" && Boolean(process.stdout?.isTTY));
   const c = {
     reset: useColor ? "\x1b[0m" : "",
     bold: useColor ? "\x1b[1m" : "",
@@ -33,7 +47,7 @@ export function formatPretty(
         : c.yellow;
 
   lines.push(
-    `${c.bold}evalvcr${c.reset} ${badgeColor}${report.status.toUpperCase()}${c.reset} ${c.dim}(mode=${report.mode}, threshold=${report.threshold}, duration=${report.durationMs}ms)${c.reset}`
+    `${c.bold}evalvcr${c.reset} ${badgeColor}${report.status.toUpperCase()}${c.reset} ${c.dim}(mode=${report.mode}, threshold=${report.threshold}, duration=${formatDuration(report.durationMs)})${c.reset}`
   );
   lines.push(
     `Suites: ${report.summary.suitesPassed}/${report.summary.suitesTotal} passed | Cases: ${report.summary.casesPassed}/${report.summary.casesTotal} passed | Avg Score: ${(report.summary.averageScore * 100).toFixed(1)}% | Pass Rate: ${(report.summary.passRate * 100).toFixed(1)}%`
@@ -41,13 +55,15 @@ export function formatPretty(
 
   for (const suite of report.suites) {
     const icon = suite.passed ? `${c.green}PASS${c.reset}` : `${c.red}FAIL${c.reset}`;
+    const thresholdNote =
+      suite.threshold !== report.threshold ? `, threshold=${suite.threshold}` : "";
     lines.push(
-      `\n  [${icon}] ${c.bold}${suite.name}${c.reset} ${c.dim}(${suite.file}, avg=${(suite.averageScore * 100).toFixed(1)}%, ${suite.durationMs}ms)${c.reset}`
+      `\n  [${icon}] ${c.bold}${suite.name}${c.reset} ${c.dim}(${relativeSuiteFile(suite.file)}${thresholdNote}, avg=${(suite.averageScore * 100).toFixed(1)}%, ${formatDuration(suite.durationMs)})${c.reset}`
     );
     for (const tc of suite.cases) {
       const tcIcon = tc.passed ? `${c.green}✓${c.reset}` : `${c.red}✗${c.reset}`;
       lines.push(
-        `    ${tcIcon} ${tc.name} — score ${(tc.averageScore * 100).toFixed(1)}% (${tc.durationMs}ms)`
+        `    ${tcIcon} ${tc.name} — score ${(tc.averageScore * 100).toFixed(1)}% (${formatDuration(tc.durationMs)})`
       );
       for (const trial of tc.trials) {
         if (!tc.passed) {

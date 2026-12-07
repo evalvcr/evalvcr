@@ -12,6 +12,10 @@ import type {
 function escapeCell(value: unknown): string {
   const str = String(value ?? "");
   return str
+    .replace(/\\/g, "\\\\")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
     .replace(/\|/g, "\\|")
     .replace(/`/g, "\\`")
     .replace(/\r?\n/g, " ")
@@ -27,15 +31,15 @@ function formatCost(cost: number): string {
 }
 
 export function collectReportFindings(report: ReportV1): SecurityFindingV1[] {
-  if (report.findings.length > 0) {
+  if (Array.isArray(report.findings) && report.findings.length > 0) {
     return report.findings;
   }
   const collected: SecurityFindingV1[] = [];
-  for (const suite of report.suites) {
-    for (const c of suite.cases) {
-      for (const trial of c.trials) {
-        for (const score of trial.scores) {
-          if (score.findings) {
+  for (const suite of report.suites ?? []) {
+    for (const c of suite.cases ?? []) {
+      for (const trial of c.trials ?? []) {
+        for (const score of trial.scores ?? []) {
+          if (score?.findings) {
             collected.push(...score.findings);
           }
         }
@@ -139,12 +143,18 @@ export function generateCassetteMarkdown(cassette: CassetteV1): string {
   return lines.join("\n");
 }
 
+export interface MarkdownSummaryOptions {
+  ignoreResponse?: boolean;
+  customActualCassette?: CassetteV1 | null;
+}
+
 export function generateDriftMarkdown(
   name: string,
   expected: CassetteV1,
-  actual: CassetteV1
+  actual: CassetteV1,
+  ignoreResponse = false
 ): string {
-  const drift = computeCassetteDrift(expected, actual);
+  const drift = computeCassetteDrift(expected, actual, { ignoreResponse });
   const icon = drift.hasDrift ? "❌" : "✅";
   const lines: string[] = [
     `## ${icon} evalvcr Strict Replay Drift Report: \`${escapeCell(name)}\``,
@@ -172,11 +182,22 @@ export function generateDriftMarkdown(
   return lines.join("\n");
 }
 
-export function generateMarkdownSummary(artifact: LoadedArtifact): string {
+export function generateMarkdownSummary(
+  artifact: LoadedArtifact,
+  options: MarkdownSummaryOptions = {}
+): string {
   if (artifact.kind === "report") {
     return generateReportMarkdown(artifact.report);
   }
   if (artifact.kind === "cassette") {
+    if (options.customActualCassette) {
+      return generateDriftMarkdown(
+        `${artifact.cassette.name} vs ${options.customActualCassette.name}`,
+        artifact.cassette,
+        options.customActualCassette,
+        options.ignoreResponse === true
+      );
+    }
     return generateCassetteMarkdown(artifact.cassette);
   }
   if (artifact.kind === "diff") {
@@ -184,11 +205,33 @@ export function generateMarkdownSummary(artifact: LoadedArtifact): string {
     const lines = [
       `## evalvcr Cassette Diff: ${diff.hasDrift ? "DRIFT DETECTED" : "CLEAN"}`,
       "",
-      `- **Baseline:** \`${diff.baseline.name}\` (${diff.summary.baselineInteractions} interactions)`,
-      `- **Actual:** \`${diff.actual.name}\` (${diff.summary.actualInteractions} interactions)`,
+      `- **Baseline:** \`${escapeCell(diff.baseline.name)}\` (${diff.summary.baselineInteractions} interactions)`,
+      `- **Actual:** \`${escapeCell(diff.actual.name)}\` (${diff.summary.actualInteractions} interactions)`,
       `- **Summary:** ${diff.summary.matchedCount} matched \u00b7 ${diff.summary.driftedCount} drifted \u00b7 ${diff.summary.missingCount} missing \u00b7 ${diff.summary.extraCount} extra (${diff.summary.totalDiffs} field diff(s))`,
+      "",
+      "| Seq | Status | Kind / Target | Diff Paths |",
+      "| :---: | :---: | :--- | :--- |",
     ];
+    for (const entry of diff.entries ?? []) {
+      const target = entry.actualTarget ?? entry.expectedTarget ?? "-";
+      const diffs = Array.isArray(entry.diffs) ? entry.diffs : [];
+      const diffSummary =
+        diffs.length > 0
+          ? diffs
+              .slice(0, 3)
+              .map((d) => `\`${escapeCell(d.path)}\``)
+              .join(", ")
+          : "exact fingerprint match";
+      lines.push(
+        `| ${entry.seq} | **${escapeCell(String(entry.status ?? "").toUpperCase())}** | \`${escapeCell(target)}\` | ${diffSummary} |`
+      );
+    }
     return lines.join("\n");
   }
-  return generateDriftMarkdown(artifact.name, artifact.expected, artifact.actual);
+  return generateDriftMarkdown(
+    artifact.name,
+    artifact.expected,
+    artifact.actual,
+    options.ignoreResponse === true
+  );
 }

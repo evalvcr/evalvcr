@@ -1,7 +1,8 @@
 // packages/core/src/storage/json-file.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | pure-JS JSON file history storage
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { EvalStorage, ReportV1, RunSummaryRecord } from "../types.js";
 
@@ -74,19 +75,29 @@ export class JsonFileStorage implements EvalStorage {
 
   private persist(): void {
     mkdirSync(dirname(this.filePath), { recursive: true });
-    const tmpPath = `${this.filePath}.tmp`;
+    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
     const payload: HistoryFileShape = {
       version: 1,
       runs: this.runs,
     };
-    writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-    renameSync(tmpPath, this.filePath);
+    try {
+      writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      renameSync(tmpPath, this.filePath);
+    } catch (err) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Temp file may not exist if the write itself failed.
+      }
+      throw err;
+    }
   }
 
   async saveRun(report: ReportV1): Promise<void> {
     if (!this.initialized) {
       await this.init();
     }
+    this.reloadIfChanged();
     const idx = this.runs.findIndex((r) => r.runId === report.runId);
     if (idx >= 0) {
       this.runs[idx] = report;

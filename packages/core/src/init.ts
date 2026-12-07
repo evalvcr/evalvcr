@@ -224,6 +224,7 @@ export function initProject(options: InitProjectOptions = {}): InitProjectResult
     updated: [],
     skipped: [],
     nextSteps: [
+      ...(targetDir !== resolve(".") ? [`cd ${options.dir ?? targetDir}`] : []),
       "npx evalvcr run ./evals --mode auto",
       "npx evalvcr run ./evals --mode strict --fail-on error",
       "npx evalvcr serve --host 127.0.0.1 --port 4310",

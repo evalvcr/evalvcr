@@ -1,8 +1,9 @@
 // packages/storage-neon/src/adapter.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | Neon Postgres EvalStorage adapter
 
+import { scrubText } from "evalvcr/scrub";
 import type { EvalStorage, ReportStatus, ReportV1, RunSummaryRecord, VCRMode } from "evalvcr/types";
-import { resolveBranchContext, type BranchContext } from "./branch.js";
+import { normalizeBranchName, resolveBranchContext, type BranchContext } from "./branch.js";
 import { NEON_SCHEMA_SQL } from "./schema.js";
 
 export interface SqlQueryResult<TRow = Record<string, unknown>> {
@@ -49,11 +50,19 @@ interface RunSummaryRow {
   git_sha: string | null;
 }
 
+function isLocalHttpHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host === "::1";
+}
+
 function resolveHttpEndpoint(connectionString: string, explicitEndpoint?: string): string {
   if (explicitEndpoint) {
     const parsed = new URL(explicitEndpoint);
-    const isLocal = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
-    if (parsed.protocol !== "https:" && !isLocal) {
+    if (parsed.protocol === "file:") {
+      throw new Error("Neon HTTP SQL endpoint must not use file://.");
+    }
+    const isLocal = isLocalHttpHost(parsed.hostname);
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) {
       throw new Error("Neon HTTP SQL endpoint must use HTTPS.");
     }
     return parsed.toString();
@@ -89,10 +98,15 @@ export function createHttpSqlExecutor(options: NeonHttpExecutorOptions): SqlExec
           "Neon-Connection-String": options.connectionString,
         },
         body: JSON.stringify({ query: sql, params }),
+        ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? { signal: AbortSignal.timeout(30_000) }
+          : {}),
       });
       if (!response.ok) {
         const text = await response.text().catch(() => "");
-        throw new Error(`Neon HTTP SQL error (${response.status}): ${text || response.statusText}`);
+        throw new Error(
+          `Neon HTTP SQL error (${response.status}): ${scrubText(text || response.statusText)}`
+        );
       }
       const payload = (await response.json()) as {
         rows?: TRow[];
@@ -111,6 +125,7 @@ export class NeonStorageAdapter implements EvalStorage {
   private readonly autoInit: boolean;
   private readonly scopeToBranch: boolean;
   private initialized = false;
+  private initPromise: Promise<void> | null = null;
   readonly branchContext: BranchContext;
 
   constructor(options: NeonStorageAdapterOptions) {
@@ -140,11 +155,20 @@ export class NeonStorageAdapter implements EvalStorage {
     this.initialized = true;
   }
 
-  async saveRun(report: ReportV1): Promise<void> {
-    if (this.autoInit && !this.initialized) {
-      await this.init();
+  private ensureInitialized(): Promise<void> {
+    if (this.initialized) return Promise.resolve();
+    if (!this.autoInit) return Promise.resolve();
+    if (!this.initPromise) {
+      this.initPromise = this.init().finally(() => {
+        if (!this.initialized) this.initPromise = null;
+      });
     }
-    const branch = report.runtime.branch ?? this.branchContext.branch;
+    return this.initPromise;
+  }
+
+  async saveRun(report: ReportV1): Promise<void> {
+    await this.ensureInitialized();
+    const branch = normalizeBranchName(report.runtime.branch ?? this.branchContext.branch);
     const gitSha = report.runtime.gitSha ?? this.branchContext.gitSha ?? null;
     const sql = `
 INSERT INTO evalvcr_runs (
@@ -190,6 +214,7 @@ ON CONFLICT (run_id) DO UPDATE SET
   }
 
   async getRun(runId: string): Promise<ReportV1 | null> {
+    await this.ensureInitialized();
     const res = await this.executor.query<{ report_json: ReportV1 | string }>(
       "SELECT report_json FROM evalvcr_runs WHERE run_id = $1 LIMIT 1",
       [runId]
@@ -202,8 +227,16 @@ ON CONFLICT (run_id) DO UPDATE SET
   }
 
   async listRuns(opts?: { limit?: number; branch?: string }): Promise<RunSummaryRecord[]> {
-    const limit = Math.max(1, Math.min(500, Math.floor(opts?.limit ?? 50)));
-    const branchFilter = opts?.branch ?? (this.scopeToBranch ? this.branchContext.branch : undefined);
+    await this.ensureInitialized();
+    const requested = opts?.limit ?? 50;
+    const limit = Number.isFinite(requested)
+      ? Math.max(1, Math.min(500, Math.floor(requested)))
+      : 50;
+    const branchFilter = opts?.branch !== undefined
+      ? normalizeBranchName(opts.branch)
+      : this.scopeToBranch
+        ? this.branchContext.branch
+        : undefined;
 
     const sql = branchFilter !== undefined
       ? `SELECT run_id, created_at, status, mode, average_score, pass_rate, duration_ms, cases_total, cases_passed, findings_count, branch, git_sha

@@ -46,6 +46,20 @@ class InvalidCassetteError(ValueError):
     """Raised when a cassette file fails JSON or schema validation."""
 
 
+def _walk_non_finite(value: Any, path: str, errors: list[str]) -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        errors.append(f"{path} must be a finite number")
+        return
+    if isinstance(value, list):
+        for idx, item in enumerate(value):
+            _walk_non_finite(item, f"{path}[{idx}]", errors)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            next_path = f"{path}.{key}" if path else str(key)
+            _walk_non_finite(item, next_path, errors)
+
+
 def _format_miss_diff(diff: dict[str, Any]) -> str:
     path = diff.get("path") or "<root>"
     expected = json.dumps(diff.get("expected"), ensure_ascii=False)
@@ -134,10 +148,8 @@ def _normalize_canonical(value: Any) -> Any:
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
-        if math.isclose(value, 0.0, abs_tol=0.0):
+        if not value and math.copysign(1.0, value) < 0:
             return 0
-        if value.is_integer():
-            return int(value)
         return value
     if isinstance(value, datetime):
         dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
@@ -159,12 +171,61 @@ def _normalize_canonical(value: Any) -> Any:
     return None
 
 
+def Object_is_neg_zero(value: float) -> bool:
+    return not value and math.copysign(1.0, value) < 0
+
+
+def _json_stringify_float(value: float) -> str:
+    """Match JSON.stringify / V8 number formatting."""
+    if not value:
+        return "0"
+    abs_value = abs(value)
+    if abs_value >= 1e21 or abs_value < 1e-6:
+        text = json.dumps(value).replace("E", "e")
+        if "e" not in text:
+            text = format(value, ".16e").replace("E", "e").rstrip("0")
+        mantissa, exponent = text.split("e")
+        if "." in mantissa:
+            mantissa = mantissa.rstrip("0").rstrip(".")
+        return f"{mantissa}e{int(exponent):+d}"
+    text = format(value, ".16f").rstrip("0").rstrip(".")
+    if not text or text in ("-", "-0"):
+        return "0"
+    return text
+
+
+class _CanonicalEncoder(json.JSONEncoder):
+    def iterencode(self, o: Any, _one_shot: bool = False) -> Any:
+        return super().iterencode(o, _one_shot)
+
+    def encode(self, o: Any) -> str:
+        return _encode_canonical(o)
+
+
+def _encode_canonical(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float):
+        return _json_stringify_float(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        return "[" + ",".join(_encode_canonical(item) for item in value) + "]"
+    if isinstance(value, dict):
+        parts = [
+            _encode_canonical(str(key)) + ":" + _encode_canonical(item)
+            for key, item in value.items()
+        ]
+        return "{" + ",".join(parts) + "}"
+    return "null"
+
+
 def canonical_json(value: Any) -> str:
-    return json.dumps(
-        _normalize_canonical(value),
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+    return _encode_canonical(_normalize_canonical(value))
 
 
 def build_fingerprint_envelope(
@@ -406,6 +467,9 @@ def validate_cassette_v1(data: Any) -> ValidationResult:
 
     if errors:
         return ValidationResult(valid=False, errors=errors)
+    _walk_non_finite(data, "", errors)
+    if errors:
+        return ValidationResult(valid=False, errors=errors)
     return ValidationResult(valid=True, errors=[], data=data)
 
 
@@ -473,6 +537,9 @@ def validate_report_v1(data: Any) -> ValidationResult:
     if not isinstance(data.get("findings"), list):
         errors.append("findings must be an array")
 
+    if errors:
+        return ValidationResult(valid=False, errors=errors)
+    _walk_non_finite(data, "", errors)
     if errors:
         return ValidationResult(valid=False, errors=errors)
     return ValidationResult(valid=True, errors=[], data=data)
@@ -742,6 +809,18 @@ class CassetteVCR:
         scrubbed_req: Any,
         fingerprint: str,
     ) -> dict[str, Any]:
+        if not self._file_existed_on_load:
+            raise CassetteMissError(
+                cassette_name=self.name,
+                kind=kind,
+                provider=provider,
+                target=self._scrubbed_target(request, scrubbed_req),
+                fingerprint=fingerprint,
+                message=(
+                    f"Cassette file not found on disk: {self.cassette_path}. "
+                    "Use --mode auto or --mode record to create it."
+                ),
+            )
         if self.mode == "strict":
             seq = self._cursor
             self._cursor += 1
@@ -831,13 +910,13 @@ class CassetteVCR:
             try:
                 result = execute()
                 if inspect.isawaitable(result):
-                    self._captured.pop()
+                    if hasattr(result, "close"):
+                        result.close()
                     raise TypeError(
                         "interact() received an awaitable; use ainteract() for async execute callbacks"
                     )
             except BaseException:
-                if slot < len(self._captured) and self._captured[slot] is None:
-                    self._captured.pop(slot)
+                # Leave the reserved None tombstone so concurrent captures keep their slots.
                 raise
             duration_ms = max(0.0, round((time.perf_counter() - start) * 1000.0, 2))
             interaction = self._record_interaction(
@@ -868,8 +947,7 @@ class CassetteVCR:
                 if inspect.isawaitable(result):
                     result = await result
             except BaseException:
-                if slot < len(self._captured) and self._captured[slot] is None:
-                    self._captured.pop(slot)
+                # Leave the reserved None tombstone so concurrent captures keep their slots.
                 raise
             duration_ms = max(0.0, round((time.perf_counter() - start) * 1000.0, 2))
             interaction = self._record_interaction(
@@ -950,7 +1028,7 @@ class CassetteVCR:
     def get_stats(self) -> dict[str, Any]:
         return {
             "recordedCount": len(self._recorded),
-            "capturedCount": len(self._captured),
+            "capturedCount": sum(1 for item in self._captured if item is not None),
             "consumedCount": len(self._consumed_indices),
             "cursor": self._cursor,
             "dirty": self._dirty,
