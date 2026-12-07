@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import platform
 import uuid
@@ -181,6 +182,25 @@ def _map_sarif_level(severity: str) -> str:
     return "note"
 
 
+def _sarif_security_severity(severity: str) -> str:
+    if severity == "error":
+        return "8.0"
+    if severity == "warning":
+        return "5.0"
+    return "2.0"
+
+
+def _stable_rule_text(rule_id: str) -> str:
+    return f"evalvcr: {rule_id.removeprefix('evalvcr/')}"
+
+
+def _primary_location_line_hash(
+    rule_id: str, uri: str, suite: str, case_name: str, message: str
+) -> str:
+    payload = f"{rule_id}\0{uri}\0{suite}\0{case_name}\0{message}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:32]
+
+
 def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
     rules_by_id: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
@@ -194,9 +214,13 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
             rules_by_id[rule_id] = {
                 "id": rule_id,
                 "name": rule_id,
-                "shortDescription": {"text": str(finding.get("message", rule_id))},
+                "shortDescription": {"text": _stable_rule_text(rule_id)},
                 "help": {"text": str(finding.get("remediation", ""))},
                 "defaultConfiguration": {"level": level},
+                "properties": {
+                    "tags": ["security"],
+                    "security-severity": _sarif_security_severity(severity),
+                },
             }
 
         raw_file = str(finding.get("file") or "evalvcr.report.json").strip()
@@ -206,8 +230,9 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
                 raw_file = str(p.relative_to(Path.cwd()))
         except ValueError:
             pass
-        uri = raw_file.replace("\\", "/").lstrip("./") or "evalvcr.report.json"
-        msg_text = str(finding.get("message", ""))
+        uri = raw_file.replace("\\", "/").removeprefix("./") or "evalvcr.report.json"
+        raw_message = str(finding.get("message") or "Finding detected")
+        msg_text = raw_message
         if finding.get("evidence"):
             msg_text = f"{msg_text} (evidence: {finding['evidence']})"
 
@@ -220,11 +245,28 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
                     {
                         "physicalLocation": {
                             "artifactLocation": {"uri": uri},
+                            "region": {"startLine": 1},
                         }
                     }
                 ],
+                "partialFingerprints": {
+                    "primaryLocationLineHash": _primary_location_line_hash(
+                        rule_id,
+                        uri,
+                        str(finding.get("suite") or ""),
+                        str(finding.get("caseName") or ""),
+                        raw_message,
+                    )
+                },
             }
         )
+        props: dict[str, str] = {}
+        if finding.get("suite"):
+            props["suite"] = str(finding["suite"])
+        if finding.get("caseName"):
+            props["caseName"] = str(finding["caseName"])
+        if props:
+            results[-1]["properties"] = props
 
     return {
         "$schema": SARIF_SCHEMA_URL,

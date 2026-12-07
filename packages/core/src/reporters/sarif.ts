@@ -1,6 +1,7 @@
 // packages/core/src/reporters/sarif.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | SARIF 2.1.0 report formatter
 
+import { createHash } from "node:crypto";
 import { isAbsolute, relative } from "node:path";
 import type { FindingSeverity, ReportV1 } from "../types.js";
 import { EVALVCR_VERSION } from "../version.js";
@@ -30,9 +31,11 @@ export interface SarifLog {
         informationUri: string;
         rules: Array<{
           id: string;
+          name?: string;
           shortDescription: { text: string };
           help: { text: string };
           defaultConfiguration: { level: "error" | "warning" | "note" };
+          properties?: { tags: string[]; "security-severity": string };
         }>;
       };
     };
@@ -45,8 +48,10 @@ export interface SarifLog {
           artifactLocation: {
             uri: string;
           };
+          region?: { startLine: number };
         };
       }>;
+      partialFingerprints?: { primaryLocationLineHash: string };
       properties?: Record<string, unknown>;
     }>;
   }>;
@@ -64,14 +69,39 @@ function mapSeverityToSarifLevel(
   return "note";
 }
 
+function sarifSecuritySeverity(severity: FindingSeverity): string {
+  if (severity === "error") return "8.0";
+  if (severity === "warning") return "5.0";
+  return "2.0";
+}
+
+function stableRuleText(ruleId: string): string {
+  return `evalvcr: ${ruleId.replace(/^evalvcr\//, "")}`;
+}
+
+function primaryLocationLineHash(
+  ruleId: string,
+  uri: string,
+  suite: string,
+  caseName: string,
+  message: string
+): string {
+  return createHash("sha256")
+    .update(`${ruleId}\0${uri}\0${suite}\0${caseName}\0${message}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+}
+
 export function toSarif(report: ReportV1, version = EVALVCR_VERSION): SarifLog {
   const rulesMap = new Map<
     string,
     {
       id: string;
+      name?: string;
       shortDescription: { text: string };
       help: { text: string };
       defaultConfiguration: { level: "error" | "warning" | "note" };
+      properties?: { tags: string[]; "security-severity": string };
     }
   >();
 
@@ -79,10 +109,15 @@ export function toSarif(report: ReportV1, version = EVALVCR_VERSION): SarifLog {
     if (!rulesMap.has(finding.ruleId)) {
       rulesMap.set(finding.ruleId, {
         id: finding.ruleId,
-        shortDescription: { text: finding.message },
+        name: finding.ruleId,
+        shortDescription: { text: stableRuleText(finding.ruleId) },
         help: { text: finding.remediation },
         defaultConfiguration: {
           level: mapSeverityToSarifLevel(finding.severity),
+        },
+        properties: {
+          tags: ["security"],
+          "security-severity": sarifSecuritySeverity(finding.severity),
         },
       });
     }
@@ -90,6 +125,7 @@ export function toSarif(report: ReportV1, version = EVALVCR_VERSION): SarifLog {
 
   const results = report.findings.map((finding) => {
     const level = mapSeverityToSarifLevel(finding.severity);
+    const uri = normalizeSarifUri(finding.file);
     const textParts = [finding.message];
     if (finding.evidence) {
       textParts.push(`Evidence: ${finding.evidence}`);
@@ -104,11 +140,21 @@ export function toSarif(report: ReportV1, version = EVALVCR_VERSION): SarifLog {
         {
           physicalLocation: {
             artifactLocation: {
-              uri: normalizeSarifUri(finding.file),
+              uri,
             },
+            region: { startLine: 1 },
           },
         },
       ],
+      partialFingerprints: {
+        primaryLocationLineHash: primaryLocationLineHash(
+          finding.ruleId,
+          uri,
+          finding.suite ?? "",
+          finding.caseName ?? "",
+          finding.message
+        ),
+      },
       ...(finding.suite || finding.caseName
         ? {
             properties: {

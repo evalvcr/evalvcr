@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -217,6 +218,56 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(bad.returncode, 2)
             self.assertIn("evalvcr:", bad.stderr)
             self.assertNotIn("Traceback", bad.stderr)
+
+
+class TestSarifParity(unittest.TestCase):
+    def test_to_sarif_preserves_dot_evalvcr_and_fingerprints(self) -> None:
+        from evalvcr.report import to_sarif
+
+        report = {
+            "findings": [
+                {
+                    "ruleId": "evalvcr/secret-leak",
+                    "severity": "error",
+                    "message": "Leaked credential",
+                    "file": ".evalvcr/cassettes/foo.evalvcr.json",
+                    "suite": "support",
+                    "caseName": "refund",
+                    "remediation": "Scrub headers.",
+                }
+            ]
+        }
+        sarif = to_sarif(report)
+        result = sarif["runs"][0]["results"][0]
+        rule = sarif["runs"][0]["tool"]["driver"]["rules"][0]
+        self.assertEqual(
+            result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            ".evalvcr/cassettes/foo.evalvcr.json",
+        )
+        dotted = to_sarif(
+            {
+                "findings": [
+                    {**report["findings"][0], "file": "./.evalvcr/cassettes/foo.evalvcr.json"}
+                ]
+            }
+        )
+        self.assertEqual(
+            dotted["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            ".evalvcr/cassettes/foo.evalvcr.json",
+        )
+        self.assertEqual(result["locations"][0]["physicalLocation"]["region"]["startLine"], 1)
+        expected = hashlib.sha256(
+            "evalvcr/secret-leak\0.evalvcr/cassettes/foo.evalvcr.json\0support\0refund\0Leaked credential".encode(
+                "utf-8"
+            )
+        ).hexdigest()[:32]
+        self.assertEqual(result["partialFingerprints"]["primaryLocationLineHash"], expected)
+        self.assertEqual(len(result["partialFingerprints"]["primaryLocationLineHash"]), 32)
+        self.assertEqual(rule["shortDescription"]["text"], "evalvcr: secret-leak")
+        self.assertEqual(rule["properties"]["tags"], ["security"])
+        self.assertEqual(rule["properties"]["security-severity"], "8.0")
+        self.assertEqual(result["properties"]["suite"], "support")
+        self.assertEqual(result["properties"]["caseName"], "refund")
 
 
 if __name__ == "__main__":

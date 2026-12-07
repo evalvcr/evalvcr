@@ -80,7 +80,7 @@ function ensureResolveHook(): void {
   }
   try {
     registerModule(
-      new URL("./resolve-hook.mjs", import.meta.url),
+      new URL("./resolve-hook.js", import.meta.url),
       import.meta.url
     );
   } catch {

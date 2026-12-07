@@ -243,4 +243,61 @@ describe("hardening round 3", () => {
     expect(res.status).toBe(1);
     expect(`${res.stdout}\n${res.stderr}`).toContain("leak.evalvcr.json");
   });
+
+  it("runs init and a custom scorer import from an isolated temp dir with zero install", () => {
+    const dir = makeTempDir();
+    const init = spawnSync(process.execPath, [cliPath, "init", dir], { encoding: "utf8" });
+    expect(init.status, init.stderr).toBe(0);
+    const recorded = spawnSync(
+      process.execPath,
+      [cliPath, "run", "./evals", "--mode", "auto", "--no-persist", "--json"],
+      { encoding: "utf8", cwd: dir }
+    );
+    expect(recorded.status, recorded.stderr).toBe(0);
+
+    const custom = join(dir, "custom.eval.mjs");
+    writeFileSync(
+      custom,
+      [
+        'import { defineEval, createScorer } from "evalvcr";',
+        'import { createScorer as scorerFactory } from "evalvcr/scorer";',
+        'import { exactMatch as packaged } from "@evalvcr/scorers";',
+        "const local = createScorer({ name: \"local\", scorer: () => ({ score: 1, passed: true }) });",
+        "const viaSubpath = scorerFactory({ name: \"subpath\", scorer: () => ({ score: 1, passed: true }) });",
+        'defineEval("zero-install", {',
+        '  data: [{ name: "match", input: "ok", expected: "ok" }],',
+        "  task: async (input) => input,",
+        "  scorers: [local, viaSubpath, packaged()],",
+        "});",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    const replay = spawnSync(
+      process.execPath,
+      [cliPath, "run", custom, "--mode", "replay", "--no-persist", "--json"],
+      { encoding: "utf8", cwd: dir }
+    );
+    expect(replay.status, `${replay.stderr}\n${replay.stdout}`).toBe(0);
+    expect(JSON.parse(replay.stdout).status).toBe("passed");
+  }, 20_000);
+
+  it("rejects bad benchmark flags and reports an honest 20-interaction trace", () => {
+    const bench = resolve(here, "../../../scripts/benchmark.mjs");
+    const help = spawnSync(process.execPath, [bench, "--help"], { encoding: "utf8" });
+    expect(help.status).toBe(0);
+    const bad = spawnSync(process.execPath, [bench, "--runs", "bad"], { encoding: "utf8" });
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain("evalvcr benchmark:");
+    const unknown = spawnSync(process.execPath, [bench, "--unknown"], { encoding: "utf8" });
+    expect(unknown.status).toBe(2);
+    const json = spawnSync(process.execPath, [bench, "--runs", "5", "--json"], { encoding: "utf8" });
+    expect(json.status, json.stderr).toBe(0);
+    const parsed = JSON.parse(json.stdout) as {
+      realisticTrace: { interactionsPerTrace: number; liveNetworkCalls: number };
+    };
+    expect(parsed.realisticTrace.interactionsPerTrace).toBe(20);
+    expect(parsed.realisticTrace.liveNetworkCalls).toBe(0);
+    expect("speedupVsSimulatedLive" in parsed).toBe(false);
+  }, 30_000);
 });

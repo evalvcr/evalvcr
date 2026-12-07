@@ -45,16 +45,22 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
+            function quoted(file, re) {
+              const match = fs.readFileSync(file, "utf8").match(re);
+              return match ? match[1] : "MISSING";
+            }
             const versions = {
               root: JSON.parse(fs.readFileSync("package.json", "utf8")).version,
               core: JSON.parse(fs.readFileSync("packages/core/package.json", "utf8")).version,
               scorers: JSON.parse(fs.readFileSync("packages/scorers/package.json", "utf8")).version,
               neon: JSON.parse(fs.readFileSync("packages/storage-neon/package.json", "utf8")).version,
               playground: JSON.parse(fs.readFileSync("apps/playground/package.json", "utf8")).version,
+              versionTs: quoted("packages/core/src/version.ts", /EVALVCR_VERSION\s*=\s*"([^"]+)"/),
+              python: quoted("python/evalvcr/pyproject.toml", /^version\s*=\s*"([^"]+)"/m),
+              pythonVersion: quoted("python/evalvcr/src/evalvcr/_version.py", /__version__\s*=\s*"([^"]+)"/),
+              actionYml: quoted("action.yml", /evalvcr-version:[\s\S]*?default:\s*"([^"]+)"/),
+              actionLib: quoted("action/lib.mjs", /ACTION_EVALVCR_VERSION\s*=\s*"([^"]+)"/),
             };
-            const pyproject = fs.readFileSync("python/evalvcr/pyproject.toml", "utf8");
-            const pyMatch = pyproject.match(/^version\s*=\s*"([^"]+)"/m);
-            versions.python = pyMatch ? pyMatch[1] : "MISSING";
             const unique = new Set(Object.values(versions));
             if (unique.size !== 1) {
               console.error("Version mismatch across manifests:", versions);
@@ -97,7 +103,11 @@ jobs:
             pnpm --filter "${NAME}" pack --pack-destination "${PACK_DIR}"
             TARBALL="$(ls "${PACK_DIR}"/*.tgz | head -n 1)"
             echo "Publishing ${NAME}@${VERSION} from ${TARBALL} via OIDC Trusted Publishing..."
-            npm publish "${TARBALL}" --access public --provenance
+            if [[ "$VERSION" == *-* ]]; then
+              npm publish "${TARBALL}" --access public --provenance --tag next
+            else
+              npm publish "${TARBALL}" --access public --provenance
+            fi
           done
 
   publish-pypi:
@@ -116,6 +126,42 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Verify release tag matches Python version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          PYPROJECT="$(python -c 'import pathlib,re; t=pathlib.Path("python/evalvcr/pyproject.toml").read_text(encoding="utf-8"); print(re.search(r"^version\s*=\s*\"([^\"]+)\"", t, re.M).group(1))')"
+          PYFILE="$(python -c 'import pathlib,re; t=pathlib.Path("python/evalvcr/src/evalvcr/_version.py").read_text(encoding="utf-8"); print(re.search(r"__version__\s*=\s*\"([^\"]+)\"", t).group(1))')"
+          if [ "$PYPROJECT" != "$PYFILE" ]; then
+            echo "Python version mismatch: pyproject=$PYPROJECT _version.py=$PYFILE" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG_VER="${REF_NAME#v}"
+            if [ "$TAG_VER" != "$PYPROJECT" ]; then
+              echo "Tag $REF_NAME does not match Python version $PYPROJECT" >&2
+              exit 1
+            fi
+          fi
+          echo "Verified Python version: $PYPROJECT"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js 22 for TS-Python interop
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Build TypeScript core before Python interop tests
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter evalvcr build
+
       - name: Verify Python tests before packaging
         run: |
           python -m pip install --only-binary :all: build==1.6.1 pytest==9.2.0 setuptools==84.2.1
@@ -130,10 +176,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export EXPECTED_VERSION="$(python -c 'import pathlib,re; t=pathlib.Path("python/evalvcr/src/evalvcr/_version.py").read_text(encoding="utf-8"); print(re.search(r"__version__\s*=\s*\"([^\"]+)\"", t).group(1))')"
           python -m venv /tmp/evalvcr-wheel-smoke
           /tmp/evalvcr-wheel-smoke/bin/pip install --no-deps python/evalvcr/dist/*.whl
-          /tmp/evalvcr-wheel-smoke/bin/evalvcr --version | grep -E "^evalvcr [0-9]+\.[0-9]+\.[0-9]+"
-          /tmp/evalvcr-wheel-smoke/bin/python -c "import evalvcr; assert evalvcr.__version__"
+          /tmp/evalvcr-wheel-smoke/bin/evalvcr --version | grep -Fx "evalvcr ${EXPECTED_VERSION}"
+          /tmp/evalvcr-wheel-smoke/bin/python -c "import evalvcr, os; assert evalvcr.__version__ == os.environ['EXPECTED_VERSION']"
 
       - name: Publish to PyPI (OIDC Trusted Publisher)
         if: inputs.dry_run != true

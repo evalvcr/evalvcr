@@ -26,7 +26,10 @@ function main() {
     writtenSarif = writeSarifFile(report, sarifTarget);
   }
 
-  const outputs = computeOutputs(report, writtenSarif);
+  const outputs = computeOutputs(report, writtenSarif, {
+    reportFile: resolve(reportPath),
+    failOn: process.env.FAIL_ON || "off",
+  });
   appendGitHubOutputs(process.env.GITHUB_OUTPUT, outputs);
 
   console.log(

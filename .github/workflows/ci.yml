@@ -49,6 +49,10 @@ jobs:
       - name: Run offline TypeScript MCP+LLM demo
         run: pnpm demo
 
+      - name: Run offline strict VCR benchmark smoke check
+        run: |
+          node scripts/benchmark.mjs --runs 10 --json | node -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(0,"utf8")); if (d.liveNetworkCalls !== 0 || d.realisticTrace?.liveNetworkCalls !== 0) process.exit(1); console.log("Benchmark smoke OK:", d.meanMs, "ms/trace (4-int),", d.realisticTrace.meanMs, "ms/trace (20-int)");'
+
       - name: Syntax-check & test GitHub Action scripts
         run: |
           for f in action/*.mjs action/test/*.mjs; do node --check "$f"; done

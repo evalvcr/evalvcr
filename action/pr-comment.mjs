@@ -50,7 +50,10 @@ async function main() {
   }
 
   const report = readReportFile(reportPath);
-  const body = renderMarkdownSummary(report, { includeMarker: true });
+  const body = renderMarkdownSummary(report, {
+    includeMarker: true,
+    failOn: process.env.FAIL_ON || "off",
+  });
   const result = await upsertStickyPrComment({
     repository,
     prNumber,
@@ -63,6 +66,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(`evalvcr action PR comment warning: ${err.message}`);
+  console.error(`::warning::evalvcr action PR comment failed: ${err.message}`);
   process.exit(0);
 });

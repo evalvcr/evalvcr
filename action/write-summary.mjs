@@ -12,7 +12,10 @@ function main() {
   }
 
   const report = readReportFile(reportPath);
-  const markdown = renderMarkdownSummary(report, { includeMarker: false });
+  const markdown = renderMarkdownSummary(report, {
+    includeMarker: false,
+    failOn: process.env.FAIL_ON || "off",
+  });
 
   const summaryPath = process.env.GITHUB_STEP_SUMMARY;
   if (summaryPath) {

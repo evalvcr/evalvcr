@@ -13,23 +13,46 @@ import {
   wrapOpenAI,
 } from "../packages/core/dist/index.js";
 
+const HELP = `evalvcr benchmark — offline strict VCR replay, zero live network calls
+
+Usage:
+  node scripts/benchmark.mjs [--runs <1..5000>] [--json]
+  node scripts/benchmark.mjs --help
+
+Prints honest wall-clock numbers for a 4-interaction trace and a 20-interaction trace.
+`;
+
+function fail(message) {
+  process.stderr.write(`evalvcr benchmark: ${message}\n`);
+  process.exit(2);
+}
+
 function parseArgs(argv) {
   let runs = 200;
-  let simulatedTurnMs = 450;
   let jsonOutput = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(HELP);
+      process.exit(0);
+    }
     if (arg === "--json") {
       jsonOutput = true;
-    } else if (arg === "--runs" && argv[i + 1]) {
-      runs = Math.max(10, Math.min(5000, Number(argv[i + 1]) || 200));
-      i += 1;
-    } else if (arg === "--simulated-turn-ms" && argv[i + 1]) {
-      simulatedTurnMs = Math.max(1, Number(argv[i + 1]) || 450);
-      i += 1;
+      continue;
     }
+    if (arg === "--runs") {
+      const raw = argv[i + 1];
+      if (raw === undefined) fail("missing value for --runs");
+      if (!/^[1-9]\d*$/.test(raw)) fail(`invalid --runs "${raw}" (expected integer 1..5000)`);
+      const value = Number(raw);
+      if (value < 1 || value > 5000) fail(`invalid --runs "${raw}" (expected integer 1..5000)`);
+      runs = value;
+      i += 1;
+      continue;
+    }
+    fail(`unknown flag "${arg}"`);
   }
-  return { runs, simulatedTurnMs, jsonOutput };
+  return { runs, jsonOutput };
 }
 
 function percentile(sorted, p) {
@@ -40,7 +63,7 @@ function percentile(sorted, p) {
   return sorted[idx];
 }
 
-async function runAgentTrace(vcr, live) {
+function makeClients(vcr, live, cycle) {
   const mcp = wrapMCPClient(
     {
       async listTools() {
@@ -53,7 +76,12 @@ async function runAgentTrace(vcr, live) {
           content: [
             {
               type: "text",
-              text: JSON.stringify({ orderId: params.arguments?.orderId, refundable: true, amountUsd: 49 }),
+              text: JSON.stringify({
+                orderId: params.arguments?.orderId,
+                cycle,
+                refundable: true,
+                amountUsd: 49,
+              }),
             },
           ],
         };
@@ -62,17 +90,16 @@ async function runAgentTrace(vcr, live) {
     vcr,
     { provider: "mcp-support" }
   );
-
   const anthropic = wrapAnthropic(
     {
       messages: {
         async create() {
           if (!live) throw new Error("live call forbidden");
           return {
-            id: "msg_bench",
+            id: `msg_bench_${cycle}`,
             role: "assistant",
             model: "claude-sonnet-4-5",
-            content: [{ type: "text", text: "Order ORD-8821 is eligible for a $49 refund." }],
+            content: [{ type: "text", text: `Order ORD-8821 cycle ${cycle} is eligible for a $49 refund.` }],
             stop_reason: "end_turn",
             usage: { input_tokens: 420, output_tokens: 28 },
           };
@@ -81,7 +108,6 @@ async function runAgentTrace(vcr, live) {
     },
     vcr
   );
-
   const openai = wrapOpenAI(
     {
       chat: {
@@ -89,10 +115,10 @@ async function runAgentTrace(vcr, live) {
           async create() {
             if (!live) throw new Error("live call forbidden");
             return {
-              id: "chatcmpl_bench",
+              id: `chatcmpl_bench_${cycle}`,
               choices: [
                 {
-                  message: { role: "assistant", content: "Approved refund summary for customer@example.com." },
+                  message: { role: "assistant", content: `Approved refund summary ${cycle} for customer@example.com.` },
                   finish_reason: "stop",
                 },
               ],
@@ -104,7 +130,11 @@ async function runAgentTrace(vcr, live) {
     },
     vcr
   );
+  return { mcp, anthropic, openai };
+}
 
+async function runAgentTrace(vcr, live) {
+  const { mcp, anthropic, openai } = makeClients(vcr, live, 0);
   await mcp.listTools();
   await mcp.callTool({ name: "get_order", arguments: { orderId: "ORD-8821" } });
   await anthropic.messages.create({
@@ -117,75 +147,97 @@ async function runAgentTrace(vcr, live) {
   });
 }
 
-async function main() {
-  const { runs, simulatedTurnMs, jsonOutput } = parseArgs(process.argv.slice(2));
+async function runRealisticTrace(vcr, live) {
+  for (let cycle = 0; cycle < 5; cycle += 1) {
+    const { mcp, anthropic, openai } = makeClients(vcr, live, cycle);
+    await mcp.listTools();
+    await mcp.callTool({ name: "get_order", arguments: { orderId: `ORD-8821-${cycle}` } });
+    await anthropic.messages.create({
+      model: "claude-sonnet-4-5",
+      messages: [{ role: "user", content: `Check refund eligibility cycle ${cycle} for ORD-8821 (user@example.com)` }],
+    });
+    await openai.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: [{ role: "user", content: `Summarize refund approval cycle ${cycle} for ORD-8821` }],
+    });
+  }
+}
+
+async function measure(name, runs, trace) {
   const dir = mkdtempSync(join(tmpdir(), "evalvcr-bench-"));
   try {
-    // 1. Record 4-interaction cassette (2 MCP calls + Anthropic + OpenAI with PII scrubbing)
-    await withVCR({ name: "bench-agent", cassetteDir: dir, mode: "record" }, (vcr) =>
-      runAgentTrace(vcr, true)
-    );
-
-    // 2. Warm up V8 JIT
-    for (let i = 0; i < 10; i += 1) {
-      await withVCR({ name: "bench-agent", cassetteDir: dir, mode: "strict" }, (vcr) =>
-        runAgentTrace(vcr, false)
-      );
+    await withVCR({ name, cassetteDir: dir, mode: "record" }, (vcr) => trace(vcr, true));
+    for (let i = 0; i < 3; i += 1) {
+      await withVCR({ name, cassetteDir: dir, mode: "strict" }, (vcr) => trace(vcr, false));
     }
-
-    // 3. Measure strict replay (disk load + 7-step scrub + JCS SHA-256 fingerprint + 4 strict assertions)
     const durationsMs = [];
     const totalStart = performance.now();
     for (let i = 0; i < runs; i += 1) {
       const t0 = performance.now();
-      await withVCR({ name: "bench-agent", cassetteDir: dir, mode: "strict" }, (vcr) =>
-        runAgentTrace(vcr, false)
-      );
+      await withVCR({ name, cassetteDir: dir, mode: "strict" }, (vcr) => trace(vcr, false));
       durationsMs.push(performance.now() - t0);
     }
     const totalMs = performance.now() - totalStart;
     const sorted = [...durationsMs].sort((a, b) => a - b);
     const meanMs = durationsMs.reduce((acc, v) => acc + v, 0) / durationsMs.length;
-    const p50Ms = percentile(sorted, 50);
-    const p95Ms = percentile(sorted, 95);
-    const p99Ms = percentile(sorted, 99);
-    const tracesPerSec = (runs / totalMs) * 1000;
-    const simulatedLiveTraceMs = simulatedTurnMs * 2; // 2 LLM turns per 4-interaction trace
-    const speedupVsSimulatedLive = simulatedLiveTraceMs / meanMs;
-
-    const summary = {
-      nodeVersion: process.version,
-      platform: `${process.platform}-${process.arch}`,
+    return {
       runs,
-      interactionsPerTrace: 4,
       totalMs: Number(totalMs.toFixed(2)),
       meanMs: Number(meanMs.toFixed(3)),
-      p50Ms: Number(p50Ms.toFixed(3)),
-      p95Ms: Number(p95Ms.toFixed(3)),
-      p99Ms: Number(p99Ms.toFixed(3)),
-      tracesPerSec: Number(tracesPerSec.toFixed(1)),
-      simulatedLiveTraceMs,
-      speedupVsSimulatedLive: Number(speedupVsSimulatedLive.toFixed(0)),
+      p50Ms: Number(percentile(sorted, 50).toFixed(3)),
+      p95Ms: Number(percentile(sorted, 95).toFixed(3)),
+      p99Ms: Number(percentile(sorted, 99).toFixed(3)),
+      tracesPerSec: Number(((runs / totalMs) * 1000).toFixed(1)),
       liveNetworkCalls: 0,
     };
-
-    if (jsonOutput) {
-      process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
-      return;
-    }
-
-    process.stdout.write(
-      [
-        `evalvcr strict VCR benchmark (${summary.runs} traces x ${summary.interactionsPerTrace} interactions, ${summary.nodeVersion}, ${summary.platform})`,
-        `  Strict replay mean:   ${summary.meanMs} ms/trace (${summary.tracesPerSec} traces/sec, 0 network calls)`,
-        `  Percentiles (p50/95/99): ${summary.p50Ms} ms / ${summary.p95Ms} ms / ${summary.p99Ms} ms`,
-        `  Total wall time:      ${summary.totalMs} ms for ${summary.runs} full traces`,
-        `  vs. ${summary.simulatedLiveTraceMs}ms live baseline: ~${summary.speedupVsSimulatedLive}x faster (deterministic offline CI)`,
-      ].join("\n") + "\n"
-    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+async function main() {
+  const { runs, jsonOutput } = parseArgs(process.argv.slice(2));
+  const primary = await measure("bench-agent", runs, runAgentTrace);
+  const realistic = await measure("bench-realistic", runs, runRealisticTrace);
+  const summary = {
+    nodeVersion: process.version,
+    platform: `${process.platform}-${process.arch}`,
+    runs: primary.runs,
+    interactionsPerTrace: 4,
+    totalMs: primary.totalMs,
+    meanMs: primary.meanMs,
+    p50Ms: primary.p50Ms,
+    p95Ms: primary.p95Ms,
+    p99Ms: primary.p99Ms,
+    tracesPerSec: primary.tracesPerSec,
+    liveNetworkCalls: 0,
+    realisticTrace: {
+      runs: realistic.runs,
+      interactionsPerTrace: 20,
+      totalMs: realistic.totalMs,
+      meanMs: realistic.meanMs,
+      p50Ms: realistic.p50Ms,
+      p95Ms: realistic.p95Ms,
+      p99Ms: realistic.p99Ms,
+      tracesPerSec: realistic.tracesPerSec,
+      liveNetworkCalls: 0,
+    },
+  };
+
+  if (jsonOutput) {
+    process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+    return;
+  }
+
+  const line = (label, stats, interactions) =>
+    `  ${label}: mean ${stats.meanMs} ms/trace, p50/p95/p99 ${stats.p50Ms}/${stats.p95Ms}/${stats.p99Ms} ms, ${stats.tracesPerSec} traces/sec, ${stats.totalMs} ms total (${interactions} interactions, 0 network calls)`;
+  process.stdout.write(
+    [
+      `evalvcr strict VCR benchmark (${summary.runs} traces, ${summary.nodeVersion}, ${summary.platform})`,
+      line("4-interaction ", summary, 4),
+      line("20-interaction", summary.realisticTrace, 20),
+    ].join("\n") + "\n"
+  );
 }
 
 await main();

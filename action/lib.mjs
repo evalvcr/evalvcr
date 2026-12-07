@@ -2,6 +2,7 @@
 // language: JavaScript (ESM) | runtime: Node >= 20 | shared GitHub Action helpers for evalvcr
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, isAbsolute, relative } from "node:path";
 
 export const ACTION_EVALVCR_VERSION = "0.1.2";
@@ -89,6 +90,23 @@ export function mapSeverityToSarifLevel(severity) {
   return "note";
 }
 
+function sarifSecuritySeverity(severity) {
+  if (severity === "error") return "8.0";
+  if (severity === "warning") return "5.0";
+  return "2.0";
+}
+
+function stableRuleText(ruleId) {
+  return `evalvcr: ${String(ruleId).replace(/^evalvcr\//, "")}`;
+}
+
+function primaryLocationLineHash(ruleId, uri, suite, caseName, message) {
+  return createHash("sha256")
+    .update(`${ruleId}\0${uri}\0${suite}\0${caseName}\0${message}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+}
+
 export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
   const findings = Array.isArray(report.findings) ? report.findings : [];
   const rulesMap = new Map();
@@ -100,7 +118,7 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
         id: ruleId,
         name: ruleId,
         shortDescription: {
-          text: String(finding.message || ruleId),
+          text: stableRuleText(ruleId),
         },
         help: {
           text: String(finding.remediation || "Review finding details and fix."),
@@ -108,13 +126,19 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
         defaultConfiguration: {
           level: mapSeverityToSarifLevel(finding.severity),
         },
+        properties: {
+          tags: ["security"],
+          "security-severity": sarifSecuritySeverity(finding.severity),
+        },
       });
     }
   }
 
   const results = findings.map((finding) => {
     const uri = normalizeSarifUri(finding.file);
-    const textParts = [String(finding.message || "Finding detected")];
+    const ruleId = String(finding.ruleId || "evalvcr/finding");
+    const message = String(finding.message || "Finding detected");
+    const textParts = [message];
     if (finding.evidence) {
       textParts.push(`Evidence: ${String(finding.evidence)}`);
     }
@@ -122,7 +146,7 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
       textParts.push(`Remediation: ${String(finding.remediation)}`);
     }
     return {
-      ruleId: String(finding.ruleId || "evalvcr/finding"),
+      ruleId,
       level: mapSeverityToSarifLevel(finding.severity),
       message: {
         text: textParts.join(" — "),
@@ -133,9 +157,19 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
             artifactLocation: {
               uri,
             },
+            region: { startLine: 1 },
           },
         },
       ],
+      partialFingerprints: {
+        primaryLocationLineHash: primaryLocationLineHash(
+          ruleId,
+          uri,
+          String(finding.suite || ""),
+          String(finding.caseName || ""),
+          message
+        ),
+      },
       ...(finding.suite || finding.caseName
         ? {
             properties: {
@@ -173,8 +207,10 @@ export function writeSarifFile(report, sarifPath) {
   return sarifPath;
 }
 
-export function computeOutputs(report, sarifFile = "") {
-  const passed = report.status === "passed";
+export function computeOutputs(report, sarifFile = "", options = {}) {
+  const failOn = options.failOn ?? "off";
+  const reportFile = options.reportFile ?? "";
+  const status = effectiveStatus(report, failOn);
   const score =
     typeof report.summary?.averageScore === "number"
       ? report.summary.averageScore
@@ -186,10 +222,12 @@ export function computeOutputs(report, sarifFile = "") {
       : 0;
 
   return {
-    passed: passed ? "true" : "false",
+    passed: status === "passed" ? "true" : "false",
+    status,
     score: String(score),
     "findings-count": String(findingsCount),
     "sarif-file": String(sarifFile || ""),
+    "report-file": String(reportFile || ""),
   };
 }
 
@@ -206,20 +244,19 @@ export function appendGitHubOutputs(outputFile, outputs) {
 
 function escapeCell(value) {
   return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
     .replace(/\|/g, "\\|")
     .replace(/\r?\n/g, " ");
 }
 
 export function renderMarkdownSummary(report, options = {}) {
   const includeMarker = options.includeMarker !== false;
+  const status = effectiveStatus(report, options.failOn ?? "off");
   const s = report.summary || {};
   const bySev = s.findingsBySeverity || { error: 0, warning: 0, info: 0 };
-  const statusIcon =
-    report.status === "passed"
-      ? "PASS"
-      : report.status === "error"
-        ? "ERROR"
-        : "FAIL";
+  const statusIcon = status === "passed" ? "PASS" : status === "error" ? "ERROR" : "FAIL";
   const avgPct =
     typeof s.averageScore === "number"
       ? `${(s.averageScore * 100).toFixed(1)}%`
@@ -337,6 +374,12 @@ export function shouldFail(report, failOnInput = "off") {
   };
 }
 
+export function effectiveStatus(report, failOnInput = "off") {
+  if (report.status === "error") return "error";
+  if (report.status === "failed" || shouldFail(report, failOnInput).fail) return "failed";
+  return "passed";
+}
+
 export async function upsertStickyPrComment({
   repository,
   prNumber,
@@ -371,7 +414,9 @@ export async function upsertStickyPrComment({
     if (Array.isArray(comments)) {
       existing = comments.find(
         (c) =>
-          typeof c?.body === "string" && c.body.includes(PR_COMMENT_MARKER)
+          c?.user?.type === "Bot" &&
+          typeof c?.body === "string" &&
+          c.body.includes(PR_COMMENT_MARKER)
       );
       if (existing) {
         break;

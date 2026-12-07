@@ -59,6 +59,7 @@ WORKDIR /workspace
 
 ENV NODE_ENV=production
 ENV NODE_PATH=/app/node_modules
+ENV EVALVCR_STORAGE_DIR=/tmp/.evalvcr
 
 ENTRYPOINT ["node", "/app/packages/core/dist/cli.js"]
 CMD ["--help"]

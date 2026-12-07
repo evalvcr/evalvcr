@@ -134,9 +134,11 @@ test("computeOutputs and renderMarkdownSummary produce expected metadata", () =>
   const outputs = computeOutputs(report, "/tmp/evalvcr.sarif");
   assert.deepEqual(outputs, {
     passed: "true",
+    status: "passed",
     score: "0.925",
     "findings-count": "0",
     "sarif-file": "/tmp/evalvcr.sarif",
+    "report-file": "",
   });
 
   const md = renderMarkdownSummary(report);
@@ -198,7 +200,7 @@ test("upsertStickyPrComment creates when absent and patches when marker exists",
     if (!init.method || init.method === "GET") {
       return {
         ok: true,
-        json: async () => [{ id: 55, body: `old\n${PR_COMMENT_MARKER}` }],
+        json: async () => [{ id: 55, user: { type: "Bot" }, body: `old\n${PR_COMMENT_MARKER}` }],
       };
     }
     return { ok: true, json: async () => ({ id: 55 }) };
@@ -348,7 +350,7 @@ test("upsertStickyPrComment follows Link next pagination and respects custom api
         return {
           ok: true,
           headers: new Headers(),
-          json: async () => [{ id: 777, body: `prev\n${PR_COMMENT_MARKER}` }],
+          json: async () => [{ id: 777, user: { type: "Bot" }, body: `prev\n${PR_COMMENT_MARKER}` }],
         };
       }
       return {
@@ -445,4 +447,82 @@ test("pr-comment.mjs posts sticky comment against GITHUB_API_URL in subprocess",
     await new Promise((resolveClose) => server.close(resolveClose));
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("upsertStickyPrComment skips a non-bot comment that contains the marker", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url, method: init.method || "GET" });
+    if (!init.method || init.method === "GET") {
+      return {
+        ok: true,
+        json: async () => [
+          { id: 8, user: { type: "User" }, body: `human note\n${PR_COMMENT_MARKER}` },
+        ],
+      };
+    }
+    return { ok: true, json: async () => ({ id: 90 }) };
+  };
+  const res = await upsertStickyPrComment({
+    repository: "evalvcr/evalvcr",
+    prNumber: 3,
+    token: "tok",
+    body: `${PR_COMMENT_MARKER}\nnew`,
+    fetchImpl,
+  });
+  assert.equal(res.action, "created");
+  assert.equal(calls[1].method, "POST");
+});
+
+test("computeOutputs and markdown agree when fail-on turns a passed report into failed", () => {
+  const report = makeSampleReport({
+    findings: [
+      {
+        ruleId: "evalvcr/pii-leak",
+        severity: "error",
+        message: "PII <script>alert(1)</script>",
+        remediation: "scrub > now",
+      },
+    ],
+  });
+  const outputs = computeOutputs(report, "/tmp/evalvcr.sarif", {
+    failOn: "error",
+    reportFile: "/tmp/report.json",
+  });
+  assert.equal(outputs.passed, "false");
+  assert.equal(outputs.status, "failed");
+  assert.equal(outputs["report-file"], "/tmp/report.json");
+  const md = renderMarkdownSummary(report, { includeMarker: false, failOn: "error" });
+  assert.ok(md.includes("FAIL"));
+  assert.ok(md.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(md.includes("scrub &gt; now"));
+  assert.ok(!md.includes("<script>"));
+});
+
+test("reportToSarif emits stable rule text, region, fingerprint, and security severity", () => {
+  const report = makeSampleReport({
+    findings: [
+      {
+        ruleId: "evalvcr/pii-leak",
+        severity: "error",
+        message: "PII detected in output",
+        file: "evals/weather.eval.ts",
+        remediation: "Scrub PII.",
+      },
+      {
+        ruleId: "evalvcr/prompt-injection",
+        severity: "warning",
+        message: "Prompt injection phrase observed",
+        remediation: "Sanitize.",
+      },
+    ],
+  });
+  const sarif = reportToSarif(report);
+  const rules = sarif.runs[0].tool.driver.rules;
+  assert.equal(rules[0].shortDescription.text, "evalvcr: pii-leak");
+  assert.ok(rules[0].properties.tags.includes("security"));
+  assert.equal(rules[0].properties["security-severity"], "8.0");
+  assert.equal(rules[1].properties["security-severity"], "5.0");
+  assert.equal(sarif.runs[0].results[0].locations[0].physicalLocation.region.startLine, 1);
+  assert.match(sarif.runs[0].results[0].partialFingerprints.primaryLocationLineHash, /^[0-9a-f]{32}$/);
 });

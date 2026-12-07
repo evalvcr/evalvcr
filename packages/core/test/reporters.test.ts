@@ -115,5 +115,17 @@ describe("reporters", () => {
     expect(
       sarif.runs[0].results[1].locations[0].physicalLocation.artifactLocation.uri
     ).toBe("evalvcr.report.json");
+    expect(sarif.runs[0].tool.driver.rules[0]?.shortDescription.text).toBe("evalvcr: pii-leak");
+    expect(sarif.runs[0].tool.driver.rules[0]?.properties).toEqual({
+      tags: ["security"],
+      "security-severity": "8.0",
+    });
+    expect(sarif.runs[0].tool.driver.rules[1]?.properties?.["security-severity"]).toBe("5.0");
+    expect(sarif.runs[0].results[0].locations[0].physicalLocation.region?.startLine).toBe(1);
+    expect(sarif.runs[0].results[0].partialFingerprints?.primaryLocationLineHash).toMatch(/^[0-9a-f]{32}$/);
+    expect(sarif.runs[0].results[1].partialFingerprints?.primaryLocationLineHash).toMatch(/^[0-9a-f]{32}$/);
+    expect(sarif.runs[0].results[0].partialFingerprints?.primaryLocationLineHash).not.toBe(
+      sarif.runs[0].results[1].partialFingerprints?.primaryLocationLineHash
+    );
   });
 });
