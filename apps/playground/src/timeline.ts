@@ -105,10 +105,14 @@ export function buildTimelineFromReport(report: ReportV1): {
             detail: {
               suite: suite.name,
               caseName: c.name,
-              score: trial.score,
+              input: c.input,
+              expected: c.expected,
               output: trial.output,
-              error: trial.error,
+              score: trial.score,
+              passed: trial.passed,
               scores: trial.scores,
+              error: trial.error,
+              cassettePath: c.cassettePath,
             },
           });
           offsetCursor += Math.max(1, trial.durationMs);
@@ -146,6 +150,7 @@ export function buildTimelineFromReport(report: ReportV1): {
             detail: {
               spanId: span.spanId,
               parentSpanId: span.parentSpanId,
+              caseName: c.name,
               attributes: span.attributes ?? {},
             },
           });
@@ -200,9 +205,19 @@ export function buildTimelineFromCassette(cassette: CassetteV1): {
     const toolCallNames = interaction.response.sdk?.toolCalls
       ?.map((tc) => tc.name)
       .filter(Boolean);
-    const sublabel = toolCallNames?.length
-      ? `${interaction.provider} · toolCalls: ${toolCallNames.join(", ")}`
-      : `${interaction.provider} · ${interaction.kind}`;
+    const model = interaction.request.sdk?.model;
+    const chunkCount = interaction.response.sdk?.chunks?.length;
+    const sublabelParts = [`${interaction.provider} · ${interaction.kind}`];
+    if (model) {
+      sublabelParts.push(model);
+    }
+    if (typeof chunkCount === "number") {
+      sublabelParts.push(`${chunkCount} chunks`);
+    }
+    if (toolCallNames?.length) {
+      sublabelParts.push(`toolCalls: ${toolCallNames.join(", ")}`);
+    }
+    const sublabel = sublabelParts.join(" · ");
 
     const isMcp =
       interaction.kind === "mcp.stdio" || interaction.kind === "mcp.http";

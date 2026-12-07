@@ -1,6 +1,7 @@
 // apps/playground/test/playground.test.ts
 // language: TypeScript | runtime: Vitest | unit tests for @evalvcr/playground
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,7 @@ import {
   canonicalJson,
   computeCassetteDrift,
   diffValues,
+  parseArtifactJson,
   parseEvalVcrJson,
   validateCassetteV1,
   validateDriftPair,
@@ -36,7 +38,7 @@ import {
   buildTimelineFromCassette,
   buildTimelineFromReport,
 } from "../src/timeline";
-import type { TimelineEntry } from "../src/types";
+import type { CassetteV1, TimelineEntry } from "../src/types";
 import {
   TIMELINE_CSV_COLUMNS,
   escapeCsvField,
@@ -47,7 +49,125 @@ import {
 const testDir = dirname(fileURLToPath(import.meta.url));
 const playgroundRoot = resolve(testDir, "..");
 
+function testCanonicalJson(value: unknown): string {
+  const normalize = (input: unknown): unknown => {
+    if (input === null || input === undefined) return null;
+    if (typeof input === "boolean" || typeof input === "string") return input;
+    if (typeof input === "number") {
+      if (!Number.isFinite(input)) return null;
+      return Object.is(input, -0) ? 0 : input;
+    }
+    if (Array.isArray(input)) return input.map((item) => normalize(item));
+    if (typeof input === "object") {
+      const obj = input as Record<string, unknown>;
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+        const prop = obj[key];
+        if (prop === undefined) continue;
+        sorted[key] = normalize(prop);
+      }
+      return sorted;
+    }
+    return null;
+  };
+  return JSON.stringify(normalize(value));
+}
+
+function fingerprintOf(interaction: CassetteV1["interactions"][number]): string {
+  const request = interaction.request;
+  const envelope = {
+    kind: interaction.kind,
+    provider: interaction.provider,
+    method: request.method ?? "",
+    target: request.target,
+    body: request.body ?? null,
+    mcp: request.mcp
+      ? {
+          jsonrpc: "2.0",
+          method: request.mcp.method,
+          params: request.mcp.params ?? null,
+          transport: request.mcp.transport,
+        }
+      : null,
+    sdk: request.sdk
+      ? {
+          adapter: request.sdk.adapter,
+          model: request.sdk.model ?? null,
+          operation: request.sdk.operation ?? null,
+        }
+      : null,
+  };
+  return createHash("sha256").update(testCanonicalJson(envelope), "utf8").digest("hex");
+}
+
+function collectCassettes(): CassetteV1[] {
+  const cassettes: CassetteV1[] = [];
+  for (const preset of SAMPLE_PRESETS) {
+    const payload = preset.payload;
+    if ("interactions" in payload && payload.schemaVersion === "evalvcr.cassette.v1") {
+      cassettes.push(payload);
+    }
+    if ("expected" in payload && payload.schemaVersion === "evalvcr.drift-pair.v1") {
+      cassettes.push(payload.expected, payload.actual);
+    }
+  }
+  return cassettes;
+}
+
 describe("built-in sample payload schemas", () => {
+  it("computes every built-in interaction fingerprint from the canonical envelope", () => {
+    for (const cassette of collectCassettes()) {
+      for (const interaction of cassette.interactions) {
+        expect(interaction.fingerprint).toBe(fingerprintOf(interaction));
+      }
+    }
+  });
+
+  it("ships a streaming Gemini sample and accepts evalvcr.diff.v1", () => {
+    const streaming = SAMPLE_PRESETS.find((preset) => preset.id === "streaming-gemini-guard");
+    expect(streaming).toBeDefined();
+    expect(streaming?.title).toBe("Streaming + Gemini");
+    const cassette = streaming?.payload;
+    expect(cassette && "interactions" in cassette).toBe(true);
+    if (cassette && "interactions" in cassette) {
+      expect(cassette.interactions.some((item) => item.provider === "google-genai")).toBe(true);
+      expect(
+        cassette.interactions.some((item) => (item.response.sdk?.chunks?.length ?? 0) >= 2)
+      ).toBe(true);
+    }
+    expect(streaming?.findings?.findings[0]?.ruleId).toBe("evalvcr/shell-injection");
+
+    const parsed = parseArtifactJson(
+      JSON.stringify({
+        schemaVersion: "evalvcr.diff.v1",
+        hasDrift: true,
+        ignoreResponse: false,
+        baseline: { name: "base", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
+        actual: { name: "act", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
+        summary: {
+          baselineInteractions: 1,
+          actualInteractions: 1,
+          matchedCount: 0,
+          driftedCount: 1,
+          missingCount: 0,
+          extraCount: 0,
+          totalDiffs: 1,
+        },
+        entries: [
+          {
+            seq: 0,
+            status: "drifted",
+            diffs: [{ path: "sdk.model", expected: "a", actual: "b" }],
+          },
+        ],
+      })
+    );
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.artifact.kind).toBe("diff");
+    }
+  });
+
   it("validates all built-in Report v1 samples", () => {
     const withFindings = validateReportV1(SAMPLE_REPORT_WITH_FINDINGS);
     expect(withFindings.valid).toBe(true);
@@ -56,6 +176,7 @@ describe("built-in sample payload schemas", () => {
     const passing = validateReportV1(SAMPLE_REPORT_PASSING);
     expect(passing.valid).toBe(true);
     expect(SAMPLE_REPORT_PASSING.status).toBe("passed");
+    expect(SAMPLE_REPORT_PASSING.mode).toBe("strict");
   });
 
   it("validates built-in Cassette v1 and Drift Pair samples and puts Passing Run first", () => {
@@ -352,8 +473,22 @@ describe("Markdown PR summary & SVG badge generation", () => {
       ].join("\r\n")
     );
 
-    const filtered = filterEntries(entries, "error", "");
+    const filtered = filterEntries(entries, "error", "lookup_user");
     expect(filtered).toHaveLength(1);
+    const byDetail = filterEntries(
+      [
+        {
+          ...entries[0],
+          id: "span-detail",
+          label: "hidden",
+          sublabel: "hidden",
+          detail: { model: "gemini-2.5-flash" },
+        },
+      ],
+      "all",
+      "gemini-2.5-flash"
+    );
+    expect(byDetail).toHaveLength(1);
     const filteredCsv = serializeTimelineCsv(filtered);
     expect(filteredCsv).toBe(
       [
@@ -371,7 +506,7 @@ describe("Markdown PR summary & SVG badge generation", () => {
 
     // Presets and tabs render as visible 2-column grids instead of silent horizontal scroll strips
     expect(mobileBlock).toMatch(
-      /\.scenario-pills\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s
+      /\.scenario-pills\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(140px,\s*1fr\)\)/s
     );
     expect(mobileBlock).toMatch(
       /\.tabs-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s

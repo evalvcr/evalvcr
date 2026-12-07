@@ -179,5 +179,16 @@ export function generateMarkdownSummary(artifact: LoadedArtifact): string {
   if (artifact.kind === "cassette") {
     return generateCassetteMarkdown(artifact.cassette);
   }
+  if (artifact.kind === "diff") {
+    const diff = artifact.diff;
+    const lines = [
+      `## evalvcr Cassette Diff: ${diff.hasDrift ? "DRIFT DETECTED" : "CLEAN"}`,
+      "",
+      `- **Baseline:** \`${diff.baseline.name}\` (${diff.summary.baselineInteractions} interactions)`,
+      `- **Actual:** \`${diff.actual.name}\` (${diff.summary.actualInteractions} interactions)`,
+      `- **Summary:** ${diff.summary.matchedCount} matched \u00b7 ${diff.summary.driftedCount} drifted \u00b7 ${diff.summary.missingCount} missing \u00b7 ${diff.summary.extraCount} extra (${diff.summary.totalDiffs} field diff(s))`,
+    ];
+    return lines.join("\n");
+  }
   return generateDriftMarkdown(artifact.name, artifact.expected, artifact.actual);
 }

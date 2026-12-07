@@ -4,7 +4,7 @@
 import { buildBadgeSpecFromArtifact, generateSvgBadge } from "./badge";
 import { escapeHtml, highlightJson, highlightRedactedText } from "./highlight";
 import { collectReportFindings, generateMarkdownSummary } from "./markdown";
-import { SAMPLE_PRESETS, type SampleId } from "./samples";
+import { SAMPLE_PRESETS, type SampleId, type SamplePreset } from "./samples";
 import {
   computeCassetteDrift,
   diffValues,
@@ -13,6 +13,7 @@ import {
 } from "./schema";
 import { buildTimelineFromCassette, buildTimelineFromReport } from "./timeline";
 import type {
+  CassetteInteractionV1,
   CassetteV1,
   FindingSeverity,
   LoadedArtifact,
@@ -40,6 +41,8 @@ interface PlaygroundState {
   selectedEntryId: string | null;
   badgeLabel: string;
   copyStatus: string;
+  ignoreResponseDiffs: boolean;
+  companionFindings: LoadedArtifact | null;
 }
 
 const ICONS = {
@@ -72,15 +75,29 @@ function formatJson(value: unknown): string {
 function artifactFromPreset(presetId: SampleId): {
   artifact: LoadedArtifact;
   rawInput: string;
+  companionFindings: LoadedArtifact | null;
 } {
   const preset =
     SAMPLE_PRESETS.find((item) => item.id === presetId) ?? SAMPLE_PRESETS[0];
+  if (!preset) {
+    throw new Error(`Built-in sample "${presetId}" is missing`);
+  }
   const rawInput = JSON.stringify(preset.payload, null, 2);
   const parsed = parseEvalVcrJson(rawInput, preset.title);
-  if (parsed.ok) {
-    return { artifact: parsed.artifact, rawInput };
+  if (!parsed.ok) {
+    throw new Error(`Built-in sample "${presetId}" failed validation`);
   }
-  throw new Error(`Built-in sample "${presetId}" failed validation`);
+  let companionFindings: LoadedArtifact | null = null;
+  if (preset.findings) {
+    const findings = parseEvalVcrJson(
+      JSON.stringify(preset.findings, null, 2),
+      `${preset.title} findings`
+    );
+    if (findings.ok && findings.artifact.kind === "report") {
+      companionFindings = findings.artifact;
+    }
+  }
+  return { artifact: parsed.artifact, rawInput, companionFindings };
 }
 
 function getTimelineSummary(artifact: LoadedArtifact) {
@@ -89,6 +106,9 @@ function getTimelineSummary(artifact: LoadedArtifact) {
   }
   if (artifact.kind === "cassette") {
     return buildTimelineFromCassette(artifact.cassette);
+  }
+  if (artifact.kind === "diff") {
+    return { entries: [], totalDurationMs: 1, totalTokens: 0, totalCostUsd: 0 };
   }
   return buildTimelineFromCassette(artifact.actual);
 }
@@ -192,11 +212,18 @@ export function filterEntries(
     if (!q) {
       return true;
     }
+    let detailText = "";
+    try {
+      detailText = JSON.stringify(entry.detail) ?? "";
+    } catch {
+      detailText = "";
+    }
     return (
       entry.label.toLowerCase().includes(q) ||
       entry.sublabel.toLowerCase().includes(q) ||
       entry.kind.toLowerCase().includes(q) ||
-      entry.id.toLowerCase().includes(q)
+      entry.id.toLowerCase().includes(q) ||
+      detailText.toLowerCase().includes(q)
     );
   });
 }
@@ -205,6 +232,7 @@ function sampleDotClass(id: SampleId): string {
   if (id === "report-passing") return "dot-ok";
   if (id === "report-findings") return "dot-err";
   if (id === "cassette-mcp") return "dot-mcp";
+  if (id === "streaming-gemini-guard") return "dot-info";
   return "dot-warn";
 }
 
@@ -212,7 +240,90 @@ function sampleShortTag(id: SampleId): string {
   if (id === "report-findings") return "report.v1";
   if (id === "report-passing") return "report.v1";
   if (id === "cassette-mcp") return "cassette.v1";
+  if (id === "streaming-gemini-guard") return "stream";
   return "drift.v1";
+}
+
+function formatCostKpi(costUsd: number, hasCost: boolean): string {
+  if (!hasCost) {
+    return "\u2014";
+  }
+  return `$${costUsd.toFixed(4)}`;
+}
+
+function cassetteHasCost(cassette: CassetteV1): boolean {
+  return cassette.interactions.some(
+    (item) => typeof item.usage?.costUsd === "number"
+  );
+}
+
+function isCassetteInteraction(value: unknown): value is CassetteInteractionV1 {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const record = value as { request?: unknown; response?: unknown; fingerprint?: unknown };
+  return (
+    typeof record.fingerprint === "string" &&
+    typeof record.request === "object" &&
+    record.request !== null &&
+    typeof record.response === "object" &&
+    record.response !== null
+  );
+}
+
+function renderStreamChunksPanel(interaction: CassetteInteractionV1): string {
+  const chunks = interaction.response.sdk?.chunks;
+  if (!chunks || chunks.length === 0) {
+    return "";
+  }
+  const reconstructed =
+    interaction.response.sdk?.text ??
+    chunks
+      .map((chunk) => {
+        if (typeof chunk === "string") return chunk;
+        if (chunk && typeof chunk === "object" && "text" in chunk) {
+          const text = (chunk as { text?: unknown }).text;
+          return typeof text === "string" ? text : "";
+        }
+        return "";
+      })
+      .join("");
+  return `
+      <div class="stream-panel">
+        <div class="stream-panel-head">
+          <span class="status-badge status-info">STREAM \u00b7 ${chunks.length} chunks</span>
+          <span class="section-hint">Reconstructed text</span>
+        </div>
+        <pre class="code-block stream-preview"><code>${highlightRedactedText(reconstructed)}</code></pre>
+        <details class="stream-details">
+          <summary>Chunk list</summary>
+          <ol class="stream-chunk-list">
+            ${chunks
+              .map(
+                (chunk, index) =>
+                  `<li><code>${highlightJson(chunk)}</code><span class="section-hint">#${index}</span></li>`
+              )
+              .join("")}
+          </ol>
+        </details>
+      </div>
+    `;
+}
+
+function detailForInspector(detail: unknown): unknown {
+  if (!isCassetteInteraction(detail) || !detail.response.sdk?.chunks?.length) {
+    return detail;
+  }
+  return {
+    ...detail,
+    response: {
+      ...detail.response,
+      sdk: {
+        ...detail.response.sdk,
+        chunks: undefined,
+      },
+    },
+  };
 }
 
 function renderTreeGuides(depth: number): string {
@@ -373,13 +484,14 @@ function renderTimelineSection(state: PlaygroundState): string {
       </div>
 
       <div class="inspector-body">
+        ${isCassetteInteraction(selected.detail) ? renderStreamChunksPanel(selected.detail) : ""}
         <div class="inspector-bar">
           <span class="section-hint">Span Payload &amp; Attributes</span>
           <button type="button" class="btn btn-xs" data-action="copy-span-json">
             ${ICONS.copy} Copy JSON
           </button>
         </div>
-        <pre class="code-block"><code>${highlightJson(selected.detail)}</code></pre>
+        <pre class="code-block"><code>${highlightJson(detailForInspector(selected.detail))}</code></pre>
       </div>
     `
     : `<div class="empty-state">Select a span on the left to inspect its payload and attributes.</div>`;
@@ -396,7 +508,7 @@ function renderTimelineSection(state: PlaygroundState): string {
           aria-label="Filter spans"
           value="${escapeHtml(state.spanQuery)}"
         />
-        <span class="kbd search-kbd" aria-hidden="true">/</span>
+        ${state.spanQuery ? `<button type="button" class="search-clear" data-action="clear-span-query" aria-label="Clear span filter">${ICONS.close}</button>` : `<span class="kbd search-kbd" aria-hidden="true">/</span>`}
       </div>
       <div class="waterfall-toolbar-actions">
         <div class="filter-pills" role="group" aria-label="Span kind filters">${filterButtons}</div>
@@ -433,12 +545,100 @@ function renderTimelineSection(state: PlaygroundState): string {
   `;
 }
 
+function renderDiffArtifact(diff: import("./types").EvalVcrDiffV1): string {
+  const statusPill = diff.hasDrift
+    ? `<span class="status-badge status-err">DRIFT DETECTED \u00b7 ${diff.summary.driftedCount} drifted \u00b7 ${diff.summary.missingCount} missing \u00b7 ${diff.summary.extraCount} extra</span>`
+    : `<span class="status-badge status-ok">STRICT MATCH \u00b7 ${diff.summary.matchedCount} interactions</span>`;
+  const cards = diff.entries
+    .map((entry) => {
+      const badgeClass =
+        entry.status === "match"
+          ? "status-ok"
+          : entry.status === "drifted"
+            ? "status-err"
+            : "status-warn";
+      const body =
+        entry.diffs.length > 0
+          ? `
+            <div class="table-scroll">
+              <table class="diff-table">
+                <thead>
+                  <tr>
+                    <th style="width:24%">Field Path</th>
+                    <th style="width:38%">Expected (Baseline)</th>
+                    <th style="width:38%">Actual (Replay)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${entry.diffs
+                    .map(
+                      (d) => `
+                    <tr>
+                      <td><code>${escapeHtml(d.path)}</code></td>
+                      <td class="cell-expected"><span class="diff-sign diff-sign-del" aria-hidden="true">\u2212</span><code>${highlightJson(d.expected)}</code></td>
+                      <td class="cell-actual"><span class="diff-sign diff-sign-add" aria-hidden="true">+</span><code>${highlightJson(d.actual)}</code></td>
+                    </tr>
+                  `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+          : `<div class="diff-body"><span class="fp-chip">SHA-256 ${escapeHtml(entry.expectedFingerprint ?? entry.actualFingerprint ?? "")}</span></div>`;
+      return `
+        <div class="diff-card">
+          <div class="diff-header">
+            <div>
+              <strong class="mono">seq #${entry.seq}</strong>
+              <span class="section-hint"> \u00b7 ${escapeHtml(entry.actualKind ?? entry.expectedKind ?? "")} \u00b7 <code>${escapeHtml(entry.actualTarget ?? entry.expectedTarget ?? "")}</code></span>
+            </div>
+            <span class="status-badge ${badgeClass}">${escapeHtml(entry.status)}</span>
+          </div>
+          ${body}
+        </div>
+      `;
+    })
+    .join("");
+  return `
+    <div class="tab-content">
+      <div class="section-head">
+        <div>
+          <h3 class="section-title">Cassette Diff: ${escapeHtml(diff.baseline.name)} vs ${escapeHtml(diff.actual.name)}</h3>
+          <div class="section-hint">evalvcr.diff.v1 \u00b7 ${diff.summary.totalDiffs} field diff(s)${diff.ignoreResponse ? " \u00b7 response diffs ignored" : ""}</div>
+        </div>
+        ${statusPill}
+      </div>
+      <div class="diff-summary-grid">
+        <span>matched ${diff.summary.matchedCount}</span>
+        <span>drifted ${diff.summary.driftedCount}</span>
+        <span>missing ${diff.summary.missingCount}</span>
+        <span>extra ${diff.summary.extraCount}</span>
+      </div>
+      ${cards}
+    </div>
+  `;
+}
+
+function renderDiffControls(state: PlaygroundState): string {
+  return `
+    <div class="diff-controls">
+      <button type="button" class="btn btn-xs" data-action="swap-drift">Swap</button>
+      <label class="diff-ignore">
+        <input type="checkbox" data-action="toggle-ignore-response" ${state.ignoreResponseDiffs ? "checked" : ""} />
+        Ignore response diffs
+      </label>
+    </div>
+  `;
+}
+
 function renderDriftRows(
   expected: CassetteV1,
   actual: CassetteV1,
-  title: string
+  title: string,
+  ignoreResponse = false
 ): string {
-  const drift = computeCassetteDrift(expected, actual);
+  const drift = computeCassetteDrift(expected, actual, { ignoreResponse });
   const statusPill = drift.hasDrift
     ? `<span class="status-badge status-err">DRIFT DETECTED · ${drift.driftedCount} drifted · ${drift.missingCount} missing · ${drift.extraCount} extra</span>`
     : `<span class="status-badge status-ok">STRICT MATCH · ${drift.matchedCount} interactions</span>`;
@@ -515,11 +715,16 @@ function renderDriftRows(
 
 function renderDiffSection(state: PlaygroundState): string {
   const { artifact } = state;
+  if (artifact.kind === "diff") {
+    return renderDiffArtifact(artifact.diff);
+  }
+  const controls = renderDiffControls(state);
   if (artifact.kind === "drift-pair") {
-    return `<div class="tab-content">${renderDriftRows(
+    return `<div class="tab-content">${controls}${renderDriftRows(
       artifact.expected,
       artifact.actual,
-      `Strict Replay Drift: ${artifact.name}`
+      `Strict Replay Drift: ${artifact.name}`,
+      state.ignoreResponseDiffs
     )}</div>`;
   }
 
@@ -546,7 +751,7 @@ function renderDiffSection(state: PlaygroundState): string {
     const label = state.customActualCassette
       ? `Cassette Drift (${artifact.cassette.name} vs ${actual.name})`
       : `Baseline Self-Check (${artifact.cassette.name})`;
-    return `<div class="tab-content">${compareBlock}${renderDriftRows(artifact.cassette, actual, label)}</div>`;
+    return `<div class="tab-content">${controls}${compareBlock}${renderDriftRows(artifact.cassette, actual, label, state.ignoreResponseDiffs)}</div>`;
   }
 
   const caseCards: string[] = [];
@@ -616,7 +821,11 @@ function renderFindingsSection(state: PlaygroundState): string {
   const { artifact, findingFilter } = state;
 
   if (artifact.kind === "report") {
-    const allFindings = collectReportFindings(artifact.report);
+    const report =
+      state.companionFindings?.kind === "report"
+        ? state.companionFindings.report
+        : artifact.report;
+    const allFindings = collectReportFindings(report);
     const filtered =
       findingFilter === "all"
         ? allFindings
@@ -673,10 +882,12 @@ function renderFindingsSection(state: PlaygroundState): string {
     `;
   }
 
-  const cassettes =
+  const cassettes: CassetteV1[] =
     artifact.kind === "cassette"
       ? [artifact.cassette]
-      : [artifact.expected, artifact.actual];
+      : artifact.kind === "drift-pair"
+        ? [artifact.expected, artifact.actual]
+        : [];
 
   const scrubbedCards = cassettes
     .map((c) => {
@@ -804,7 +1015,7 @@ function renderKpis(artifact: LoadedArtifact): string {
         <div class="kpi-cell">
           <div class="kpi-label">Tokens</div>
           <div class="kpi-value">${r.summary.totalTokens.toLocaleString("en-US")}</div>
-          <div class="kpi-sub">Est. $${r.summary.totalCostUsd.toFixed(4)}</div>
+          <div class="kpi-sub">${formatCostKpi(r.summary.totalCostUsd, r.summary.totalCostUsd > 0 || r.summary.totalTokens === 0)}</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-label">Findings</div>
@@ -847,9 +1058,27 @@ function renderKpis(artifact: LoadedArtifact): string {
         </div>
         <div class="kpi-cell">
           <div class="kpi-label">Recorded Spend</div>
-          <div class="kpi-value">$${stats.totalCostUsd.toFixed(4)}</div>
+          <div class="kpi-value">${formatCostKpi(stats.totalCostUsd, cassetteHasCost(c))}</div>
           <div class="kpi-sub">Model API estimate</div>
         </div>
+      </section>
+    `;
+  }
+
+  if (artifact.kind === "diff") {
+    const diff = artifact.diff;
+    return `
+      <section class="kpi-strip" aria-label="Imported Diff Telemetry">
+        <div class="kpi-cell">
+          <div class="kpi-label">Imported Diff</div>
+          <div class="kpi-value"><span class="status-badge ${diff.hasDrift ? "status-err" : "status-ok"}">${diff.hasDrift ? "DRIFT" : "MATCH"}</span></div>
+          <div class="kpi-sub">${escapeHtml(diff.baseline.name)} \u2192 ${escapeHtml(diff.actual.name)}</div>
+        </div>
+        <div class="kpi-cell"><div class="kpi-label">Matched</div><div class="kpi-value">${diff.summary.matchedCount}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Drifted</div><div class="kpi-value">${diff.summary.driftedCount}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Missing</div><div class="kpi-value">${diff.summary.missingCount}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Extra</div><div class="kpi-value">${diff.summary.extraCount}</div></div>
+        <div class="kpi-cell"><div class="kpi-label">Field Diffs</div><div class="kpi-value">${diff.summary.totalDiffs}</div></div>
       </section>
     `;
   }
@@ -892,7 +1121,18 @@ function renderKpis(artifact: LoadedArtifact): string {
 }
 
 export function mountPlayground(root: HTMLElement): void {
-  const initial = artifactFromPreset("report-passing");
+  const params = new URLSearchParams(window.location.search);
+  const sampleParam = params.get("sample");
+  const tabParam = params.get("tab");
+  const initialSample: SampleId =
+    SAMPLE_PRESETS.some((preset) => preset.id === sampleParam)
+      ? (sampleParam as SampleId)
+      : "report-passing";
+  const tabs = ["timeline", "diff", "findings", "export"] as const;
+  const initialTab: ActiveTab = tabs.includes(tabParam as ActiveTab)
+    ? (tabParam as ActiveTab)
+    : "timeline";
+  const initial = artifactFromPreset(initialSample);
   const prefersLight =
     typeof window !== "undefined" &&
     window.matchMedia?.("(prefers-color-scheme: light)").matches;
@@ -911,8 +1151,8 @@ export function mountPlayground(root: HTMLElement): void {
 
   const state: PlaygroundState = {
     theme: storedTheme,
-    activeSampleId: "report-passing",
-    activeTab: "timeline",
+    activeSampleId: initialSample,
+    activeTab: initialTab,
     loaderOpen: false,
     artifact: initial.artifact,
     rawInput: initial.rawInput,
@@ -925,6 +1165,8 @@ export function mountPlayground(root: HTMLElement): void {
     selectedEntryId: firstInteresting,
     badgeLabel: "evalvcr",
     copyStatus: "",
+    ignoreResponseDiffs: false,
+    companionFindings: initial.companionFindings,
   };
 
   let copyTimer: number | null = null;
@@ -962,6 +1204,17 @@ export function mountPlayground(root: HTMLElement): void {
     return resolveSelectedEntry(entries, null)?.id ?? null;
   };
 
+  const syncUrl = () => {
+    if (typeof history === "undefined") return;
+    const params = new URLSearchParams();
+    if (state.activeSampleId !== "custom") {
+      params.set("sample", state.activeSampleId);
+    }
+    params.set("tab", state.activeTab);
+    const next = `${location.pathname}?${params.toString()}${location.hash}`;
+    history.replaceState(null, "", next);
+  };
+
   const loadJsonText = (rawText: string, sourceLabel: string) => {
     state.rawInput = rawText;
     const res = parseEvalVcrJson(rawText, sourceLabel);
@@ -975,12 +1228,13 @@ export function mountPlayground(root: HTMLElement): void {
     state.activeSampleId = "custom";
     state.artifact = res.artifact;
     state.customActualCassette = null;
+    state.companionFindings = null;
     state.findingFilter = "all";
     state.spanFilter = "all";
     state.spanQuery = "";
     state.selectedEntryId = pickDefaultEntry(res.artifact);
     state.loaderOpen = false;
-    state.activeTab = res.artifact.kind === "drift-pair" ? "diff" : "timeline";
+    state.activeTab = res.artifact.kind === "drift-pair" || res.artifact.kind === "diff" ? "diff" : "timeline";
     render();
     setToast(`Loaded ${sourceLabel}`);
   };
@@ -995,6 +1249,59 @@ export function mountPlayground(root: HTMLElement): void {
       }
     } catch {
       setToast(`Select and copy ${label}`);
+    }
+  };
+
+  const readFiles = (files: FileList | File[]) => {
+    const list = Array.from(files).filter((file) => file);
+    if (list.length === 2) {
+      const [left, right] = list;
+      const readOne = (file: File) =>
+        new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () =>
+            resolve(typeof reader.result === "string" ? reader.result : "");
+          reader.onerror = () => reject(reader.error ?? new Error("read failed"));
+          reader.readAsText(file);
+        });
+      void Promise.all([readOne(left), readOne(right)])
+        .then(([leftText, rightText]) => {
+          const expected = parseEvalVcrJson(leftText, left.name);
+          const actual = parseEvalVcrJson(rightText, right.name);
+          if (
+            !expected.ok ||
+            expected.artifact.kind !== "cassette" ||
+            !actual.ok ||
+            actual.artifact.kind !== "cassette"
+          ) {
+            if (list[0]) readFileAndLoad(list[0]);
+            return;
+          }
+          state.validationErrors = [];
+          state.activeSampleId = "custom";
+          state.artifact = {
+            kind: "drift-pair",
+            name: `${expected.artifact.cassette.name} vs ${actual.artifact.cassette.name}`,
+            expected: expected.artifact.cassette,
+            actual: actual.artifact.cassette,
+            label: `${left.name} vs ${right.name}`,
+          };
+          state.rawInput = leftText;
+          state.actualCassetteInput = "";
+          state.customActualCassette = null;
+          state.companionFindings = null;
+          state.activeTab = "diff";
+          state.selectedEntryId = pickDefaultEntry(state.artifact);
+          render();
+          setToast("Opened drift pair");
+        })
+        .catch(() => {
+          if (list[0]) readFileAndLoad(list[0]);
+        });
+      return;
+    }
+    if (list[0]) {
+      readFileAndLoad(list[0]);
     }
   };
 
@@ -1042,7 +1349,7 @@ export function mountPlayground(root: HTMLElement): void {
       toggleDragOverlay(false);
       const file = e.dataTransfer.files[0];
       if (file) {
-        readFileAndLoad(file);
+        readFiles(e.dataTransfer.files);
       }
     }
   });
@@ -1062,7 +1369,7 @@ export function mountPlayground(root: HTMLElement): void {
       if (state.loaderOpen) {
         state.loaderOpen = false;
         render();
-      } else if (state.spanQuery) {
+      } else if (!isTyping && state.spanQuery) {
         state.spanQuery = "";
         render();
       }
@@ -1092,6 +1399,20 @@ export function mountPlayground(root: HTMLElement): void {
       return;
     }
 
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      if (isTyping) return;
+      const order: ActiveTab[] = ["timeline", "diff", "findings", "export"];
+      const idx = order.indexOf(state.activeTab);
+      const step = e.key === "ArrowRight" ? 1 : -1;
+      const next = order[(idx + step + order.length) % order.length];
+      if (next && next !== state.activeTab) {
+        e.preventDefault();
+        state.activeTab = next;
+        render();
+      }
+      return;
+    }
+
     if (
       state.activeTab === "timeline" &&
       (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "j" || e.key === "k")
@@ -1111,34 +1432,44 @@ export function mountPlayground(root: HTMLElement): void {
       if (nextEntry && nextEntry.id !== current?.id) {
         state.selectedEntryId = nextEntry.id;
         render();
+        root.querySelector(".wf-row.selected")?.scrollIntoView({ block: "nearest" });
       }
     }
   });
 
   const render = () => {
+    syncUrl();
     applyTheme();
 
     const timelineSummary = getTimelineSummary(state.artifact);
     const timelineCount = timelineSummary.entries.length;
 
     const findingsCount =
-      state.artifact.kind === "report"
-        ? collectReportFindings(state.artifact.report).length
-        : state.artifact.kind === "cassette"
-          ? state.artifact.cassette.scrubbing.redactedCount
-          : state.artifact.expected.scrubbing.redactedCount +
-            state.artifact.actual.scrubbing.redactedCount;
+      state.companionFindings?.kind === "report"
+        ? collectReportFindings(state.companionFindings.report).length
+        : state.artifact.kind === "report"
+          ? collectReportFindings(state.artifact.report).length
+          : state.artifact.kind === "cassette"
+            ? state.artifact.cassette.scrubbing.redactedCount
+            : state.artifact.kind === "diff"
+              ? state.artifact.diff.summary.totalDiffs
+              : state.artifact.expected.scrubbing.redactedCount +
+                state.artifact.actual.scrubbing.redactedCount;
 
     const diffCount =
-      state.artifact.kind === "drift-pair"
-        ? computeCassetteDrift(state.artifact.expected, state.artifact.actual)
-            .entries.filter((e) => e.status !== "match").length
-        : state.artifact.kind === "cassette" && state.customActualCassette
-          ? computeCassetteDrift(
-              state.artifact.cassette,
-              state.customActualCassette
-            ).entries.filter((e) => e.status !== "match").length
-          : state.artifact.kind === "report"
+      state.artifact.kind === "diff"
+        ? state.artifact.diff.entries.filter((e) => e.status !== "match").length
+        : state.artifact.kind === "drift-pair"
+          ? computeCassetteDrift(state.artifact.expected, state.artifact.actual, {
+              ignoreResponse: state.ignoreResponseDiffs,
+            }).entries.filter((e) => e.status !== "match").length
+          : state.artifact.kind === "cassette" && state.customActualCassette
+            ? computeCassetteDrift(
+                state.artifact.cassette,
+                state.customActualCassette,
+                { ignoreResponse: state.ignoreResponseDiffs }
+              ).entries.filter((e) => e.status !== "match").length
+            : state.artifact.kind === "report"
             ? state.artifact.report.suites.reduce(
                 (acc, suite) =>
                   acc +
@@ -1185,7 +1516,7 @@ export function mountPlayground(root: HTMLElement): void {
               <div class="dropzone-icon">${ICONS.upload}</div>
               <p class="dropzone-title">Drop <code>.evalvcr.json</code> or <code>report.json</code></p>
               <p class="dropzone-sub">Click to browse local files — data never leaves your browser</p>
-              <input id="file-picker" class="file-input-hidden" type="file" accept=".json,application/json" />
+              <input id="file-picker" class="file-input-hidden" type="file" accept=".json,application/json" multiple />
             </div>
             <div>
               <label class="sr-only" for="json-paste-input">Paste evalvcr JSON payload</label>
@@ -1229,6 +1560,9 @@ export function mountPlayground(root: HTMLElement): void {
     } else {
       tabBody = renderExportSection(state);
     }
+
+    const waterfallScroll = root.querySelector<HTMLElement>(".waterfall-rows");
+    const savedScrollTop = waterfallScroll?.scrollTop ?? 0;
 
     root.innerHTML = `
       <div class="drag-overlay" id="window-drag-overlay" aria-hidden="true">
@@ -1338,7 +1672,7 @@ export function mountPlayground(root: HTMLElement): void {
               </button>
             </div>
             <div class="kbd-hint" aria-hidden="true">
-              <span class="kbd">↑</span><span class="kbd">↓</span> spans · <span class="kbd">/</span> filter · <span class="kbd">1</span>–<span class="kbd">4</span> views
+              <span class="kbd">←</span><span class="kbd">→</span> views · <span class="kbd">↑</span><span class="kbd">↓</span> spans · <span class="kbd">/</span> filter · <span class="kbd">1</span>–<span class="kbd">4</span> views
             </div>
           </div>
 
@@ -1359,6 +1693,11 @@ export function mountPlayground(root: HTMLElement): void {
         </footer>
       </div>
     `;
+
+    const nextWaterfall = root.querySelector<HTMLElement>(".waterfall-rows");
+    if (nextWaterfall) {
+      nextWaterfall.scrollTop = savedScrollTop;
+    }
 
     // Safe textarea hydration
     const pasteBox = root.querySelector<HTMLTextAreaElement>("#json-paste-input");
@@ -1443,6 +1782,8 @@ export function mountPlayground(root: HTMLElement): void {
         state.rawInput = loaded.rawInput;
         state.validationErrors = [];
         state.customActualCassette = null;
+        state.actualCassetteInput = "";
+        state.companionFindings = loaded.companionFindings;
         state.findingFilter = "all";
         state.spanFilter = "all";
         state.spanQuery = "";
@@ -1516,15 +1857,15 @@ export function mountPlayground(root: HTMLElement): void {
         dragDepth = 0;
         toggleDragOverlay(false);
         dropzone.classList.remove("dragover");
-        const file = e.dataTransfer?.files?.[0];
-        if (file) {
-          readFileAndLoad(file);
+        const files = e.dataTransfer?.files;
+        if (files && files.length > 0) {
+          readFiles(files);
         }
       });
       filePicker.addEventListener("change", () => {
-        const file = filePicker.files?.[0];
-        if (file) {
-          readFileAndLoad(file);
+        const files = filePicker.files;
+        if (files && files.length > 0) {
+          readFiles(files);
           filePicker.value = "";
         }
       });
@@ -1559,6 +1900,34 @@ export function mountPlayground(root: HTMLElement): void {
           render();
         } else if (action === "dismiss-error") {
           state.validationErrors = [];
+          render();
+        } else if (action === "clear-span-query") {
+          state.spanQuery = "";
+          render();
+        } else if (action === "swap-drift") {
+          if (state.artifact.kind === "drift-pair") {
+            const expected = state.artifact.actual;
+            const actual = state.artifact.expected;
+            state.artifact = {
+              ...state.artifact,
+              expected,
+              actual,
+              name: `${expected.name} vs ${actual.name}`,
+            };
+            render();
+          } else if (state.artifact.kind === "cassette" && state.customActualCassette) {
+            const baseline = state.customActualCassette;
+            state.customActualCassette = state.artifact.cassette;
+            state.artifact = {
+              kind: "cassette",
+              cassette: baseline,
+              label: baseline.name,
+            };
+            state.activeSampleId = "custom";
+            render();
+          }
+        } else if (action === "toggle-ignore-response") {
+          state.ignoreResponseDiffs = !state.ignoreResponseDiffs;
           render();
         } else if (action === "compare-cassette") {
           try {

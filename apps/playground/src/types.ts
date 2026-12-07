@@ -271,6 +271,34 @@ export interface CassetteDriftReport {
   entries: InteractionDriftEntry[];
 }
 
+export interface EvalVcrDiffV1 {
+  schemaVersion: "evalvcr.diff.v1";
+  hasDrift: boolean;
+  ignoreResponse: boolean;
+  baseline: {
+    name: string;
+    language: string;
+    sdkVersion: string;
+    interactions: number;
+  };
+  actual: {
+    name: string;
+    language: string;
+    sdkVersion: string;
+    interactions: number;
+  };
+  summary: {
+    baselineInteractions: number;
+    actualInteractions: number;
+    matchedCount: number;
+    driftedCount: number;
+    missingCount: number;
+    extraCount: number;
+    totalDiffs: number;
+  };
+  entries: InteractionDriftEntry[];
+}
+
 export interface DriftPairPayload {
   schemaVersion: "evalvcr.drift-pair.v1";
   name: string;
@@ -287,7 +315,8 @@ export type LoadedArtifact =
       expected: CassetteV1;
       actual: CassetteV1;
       label: string;
-    };
+    }
+  | { kind: "diff"; diff: EvalVcrDiffV1; label: string };
 
 export interface TimelineEntry {
   id: string;

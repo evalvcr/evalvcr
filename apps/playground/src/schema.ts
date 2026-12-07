@@ -7,6 +7,7 @@ import type {
   CassetteV1,
   DriftDiffItem,
   DriftPairPayload,
+  EvalVcrDiffV1,
   InteractionDriftEntry,
   LoadedArtifact,
   ReportV1,
@@ -424,11 +425,107 @@ export function validateDriftPair(
   };
 }
 
+const VALID_DIFF_STATUSES: ReadonlySet<string> = new Set([
+  "match",
+  "drifted",
+  "missing",
+  "extra",
+]);
+
+export function validateDiffV1(input: unknown): ValidationResult<EvalVcrDiffV1> {
+  const errors: string[] = [];
+  if (!isRecord(input)) {
+    return { valid: false, errors: ["Diff report must be a JSON object"] };
+  }
+  if (input.schemaVersion !== "evalvcr.diff.v1") {
+    errors.push('schemaVersion must equal "evalvcr.diff.v1"');
+  }
+  if (typeof input.hasDrift !== "boolean") {
+    errors.push("hasDrift must be a boolean");
+  }
+  if (typeof input.ignoreResponse !== "boolean") {
+    errors.push("ignoreResponse must be a boolean");
+  }
+  for (const side of ["baseline", "actual"] as const) {
+    const meta = input[side];
+    if (!isRecord(meta)) {
+      errors.push(`${side} must be an object`);
+      continue;
+    }
+    if (typeof meta.name !== "string" || meta.name.length === 0) {
+      errors.push(`${side}.name must be a non-empty string`);
+    }
+    if (typeof meta.language !== "string") {
+      errors.push(`${side}.language must be a string`);
+    }
+    if (typeof meta.sdkVersion !== "string") {
+      errors.push(`${side}.sdkVersion must be a string`);
+    }
+    if (!isFiniteNumber(meta.interactions)) {
+      errors.push(`${side}.interactions must be a finite number`);
+    }
+  }
+  if (!isRecord(input.summary)) {
+    errors.push("summary must be an object");
+  } else {
+    for (const key of [
+      "baselineInteractions",
+      "actualInteractions",
+      "matchedCount",
+      "driftedCount",
+      "missingCount",
+      "extraCount",
+      "totalDiffs",
+    ]) {
+      if (!isFiniteNumber(input.summary[key])) {
+        errors.push(`summary.${key} must be a finite number`);
+      }
+    }
+  }
+  if (!Array.isArray(input.entries)) {
+    errors.push("entries must be an array");
+  } else {
+    input.entries.forEach((entry, idx) => {
+      const prefix = `entries[${idx}]`;
+      if (!isRecord(entry)) {
+        errors.push(`${prefix} must be an object`);
+        return;
+      }
+      if (!isFiniteNumber(entry.seq)) {
+        errors.push(`${prefix}.seq must be a finite number`);
+      }
+      if (typeof entry.status !== "string" || !VALID_DIFF_STATUSES.has(entry.status)) {
+        errors.push(`${prefix}.status is invalid`);
+      }
+      if (!Array.isArray(entry.diffs)) {
+        errors.push(`${prefix}.diffs must be an array`);
+      } else {
+        entry.diffs.forEach((diff, dIdx) => {
+          if (!isRecord(diff) || typeof diff.path !== "string") {
+            errors.push(`${prefix}.diffs[${dIdx}].path must be a string`);
+          }
+        });
+      }
+    });
+  }
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+  return { valid: true, data: input as unknown as EvalVcrDiffV1, errors: [] };
+}
+
 export type ParseArtifactResult =
   | { ok: true; artifact: LoadedArtifact }
   | { ok: false; errors: string[] };
 
 export function parseEvalVcrJson(
+  rawText: string,
+  label = "Pasted JSON"
+): ParseArtifactResult {
+  return parseArtifactJson(rawText, label);
+}
+
+export function parseArtifactJson(
   rawText: string,
   label = "Pasted JSON"
 ): ParseArtifactResult {
@@ -494,10 +591,21 @@ export function parseEvalVcrJson(
     };
   }
 
+  if (parsed.schemaVersion === "evalvcr.diff.v1") {
+    const res = validateDiffV1(parsed);
+    if (!res.valid) {
+      return { ok: false, errors: res.errors };
+    }
+    return {
+      ok: true,
+      artifact: { kind: "diff", diff: res.data, label },
+    };
+  }
+
   return {
     ok: false,
     errors: [
-      `Unsupported or missing schemaVersion (${JSON.stringify(parsed.schemaVersion)}). Expected "evalvcr.report.v1", "evalvcr.cassette.v1", or "evalvcr.drift-pair.v1".`,
+      `Unsupported or missing schemaVersion (${JSON.stringify(parsed.schemaVersion)}). Expected "evalvcr.report.v1", "evalvcr.cassette.v1", "evalvcr.drift-pair.v1", or "evalvcr.diff.v1".`,
     ],
   };
 }
@@ -604,8 +712,10 @@ function buildComparableResponse(
 
 export function computeCassetteDrift(
   expected: CassetteV1,
-  actual: CassetteV1
+  actual: CassetteV1,
+  options: { ignoreResponse?: boolean } = {}
 ): CassetteDriftReport {
+  const ignoreResponse = options.ignoreResponse === true;
   const maxLen = Math.max(expected.interactions.length, actual.interactions.length);
   const entries: InteractionDriftEntry[] = [];
   let matchedCount = 0;
@@ -660,11 +770,13 @@ export function computeCassetteDrift(
         buildComparableEnvelope(exp),
         buildComparableEnvelope(act)
       );
-      const responseDiffs = diffValues(
-        buildComparableResponse(exp.response),
-        buildComparableResponse(act.response),
-        "response"
-      );
+      const responseDiffs = ignoreResponse
+        ? []
+        : diffValues(
+            buildComparableResponse(exp.response),
+            buildComparableResponse(act.response),
+            "response"
+          );
       const fingerprintMismatch = exp.fingerprint !== act.fingerprint;
       const combinedDiffs: DriftDiffItem[] = [...envDiffs, ...responseDiffs];
 

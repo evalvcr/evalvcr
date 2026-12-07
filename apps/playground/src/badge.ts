@@ -72,6 +72,17 @@ export function buildBadgeSpecFromArtifact(
     };
   }
 
+  if (artifact.kind === "diff") {
+    const { diff } = artifact;
+    return {
+      label,
+      message: diff.hasDrift
+        ? `drift (${diff.summary.totalDiffs} diffs)`
+        : `strict match (${diff.summary.matchedCount})`,
+      color: diff.hasDrift ? "#be123c" : "#047857",
+    };
+  }
+
   const drift = computeCassetteDrift(artifact.expected, artifact.actual);
   if (drift.hasDrift) {
     return {
