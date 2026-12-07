@@ -11,14 +11,27 @@ function normalizeSarifUri(rawFile) {
   if (typeof rawFile !== "string" || rawFile.trim().length === 0) {
     return "evalvcr.report.json";
   }
-  let target = rawFile.trim();
-  if (isAbsolute(target)) {
-    const rel = relative(process.cwd(), target);
-    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
-      target = rel;
-    }
+  let target = rawFile.trim().replace(/\\/g, "/");
+  if (target.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target)) {
+    return "evalvcr.report.json";
   }
-  return target.replace(/\\/g, "/").replace(/^\.\//, "") || "evalvcr.report.json";
+  if (/^[a-zA-Z]:\//.test(target) || isAbsolute(rawFile.trim())) {
+    const rel = relative(process.cwd(), rawFile.trim());
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+      return "evalvcr.report.json";
+    }
+    target = rel.replace(/\\/g, "/");
+  }
+  if (target.startsWith("../") || target.includes("/../")) {
+    return "evalvcr.report.json";
+  }
+  return target.replace(/^\.\//, "") || "evalvcr.report.json";
+}
+
+function severityRank(level) {
+  if (level === "error") return 3;
+  if (level === "warning") return 2;
+  return 1;
 }
 
 function parseNextLinkHeader(linkHeader) {
@@ -113,7 +126,9 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
 
   for (const finding of findings) {
     const ruleId = String(finding.ruleId || "evalvcr/finding");
-    if (!rulesMap.has(ruleId)) {
+    const level = mapSeverityToSarifLevel(finding.severity);
+    const existing = rulesMap.get(ruleId);
+    if (!existing || severityRank(level) > severityRank(existing.defaultConfiguration.level)) {
       rulesMap.set(ruleId, {
         id: ruleId,
         name: ruleId,
@@ -124,7 +139,7 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
           text: String(finding.remediation || "Review finding details and fix."),
         },
         defaultConfiguration: {
-          level: mapSeverityToSarifLevel(finding.severity),
+          level,
         },
         properties: {
           tags: ["security"],
@@ -244,11 +259,18 @@ export function appendGitHubOutputs(outputFile, outputs) {
 
 function escapeCell(value) {
   return String(value ?? "")
+    .replace(/\\/g, "\\\\")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/\|/g, "\\|")
+    .replace(/`/g, "\\`")
     .replace(/\r?\n/g, " ");
+}
+
+function displayScalar(value) {
+  if (value === undefined || value === null || value === "") return "n/a";
+  return escapeCell(value);
 }
 
 export function renderMarkdownSummary(report, options = {}) {
@@ -273,7 +295,7 @@ export function renderMarkdownSummary(report, options = {}) {
   lines.push(`## evalvcr Evaluation Report — ${statusIcon}`);
   lines.push("");
   lines.push(
-    `**Mode:** \`${escapeCell(report.mode)}\` | **Threshold:** \`${escapeCell(report.threshold)}\` | **Average Score:** \`${avgPct}\` | **Pass Rate:** \`${passRatePct}\``
+    `**Mode:** \`${displayScalar(report.mode)}\` | **Threshold:** \`${displayScalar(report.threshold)}\` | **Average Score:** \`${avgPct}\` | **Pass Rate:** \`${passRatePct}\``
   );
   lines.push("");
   lines.push("| Metric | Value |");
@@ -325,13 +347,18 @@ export function renderMarkdownSummary(report, options = {}) {
   return lines.join("\n");
 }
 
-export function shouldFail(report, failOnInput = "off") {
+export function normalizeFailOn(failOnInput = "off") {
   const failOn = String(failOnInput || "off").toLowerCase();
   if (!VALID_FAIL_ON.has(failOn)) {
     throw new Error(
       `Invalid fail-on value "${failOnInput}". Expected one of: error, warning, off`
     );
   }
+  return failOn;
+}
+
+export function shouldFail(report, failOnInput = "off") {
+  const failOn = normalizeFailOn(failOnInput);
   if (failOn === "off") {
     return {
       fail: false,
@@ -375,8 +402,9 @@ export function shouldFail(report, failOnInput = "off") {
 }
 
 export function effectiveStatus(report, failOnInput = "off") {
+  const failOn = normalizeFailOn(failOnInput);
   if (report.status === "error") return "error";
-  if (report.status === "failed" || shouldFail(report, failOnInput).fail) return "failed";
+  if (report.status === "failed" || shouldFail(report, failOn).fail) return "failed";
   return "passed";
 }
 
@@ -429,12 +457,19 @@ export async function upsertStickyPrComment({
     nextUrl = parseNextLinkHeader(linkHeader);
   }
 
+  const PR_COMMENT_MAX = 65000;
+  let commentBody = typeof body === "string" ? body : String(body ?? "");
+  if (commentBody.length >= PR_COMMENT_MAX) {
+    const notice = "\n\n_Comment truncated to fit GitHub's size limit._";
+    commentBody = `${commentBody.slice(0, PR_COMMENT_MAX - notice.length - 1)}${notice}`;
+  }
+
   if (existing && existing.id) {
     const patchUrl = `${apiUrl.replace(/\/$/, "")}/repos/${repository}/issues/comments/${existing.id}`;
     const patchRes = await fetchImpl(patchUrl, {
       method: "PATCH",
       headers,
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({ body: commentBody }),
     });
     if (!patchRes.ok) {
       throw new Error(`Failed to update PR comment: HTTP ${patchRes.status}`);
@@ -445,7 +480,7 @@ export async function upsertStickyPrComment({
   const postRes = await fetchImpl(base, {
     method: "POST",
     headers,
-    body: JSON.stringify({ body }),
+    body: JSON.stringify({ body: commentBody }),
   });
   if (!postRes.ok) {
     throw new Error(`Failed to create PR comment: HTTP ${postRes.status}`);

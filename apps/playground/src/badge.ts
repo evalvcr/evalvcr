@@ -25,9 +25,14 @@ function estimateTextWidth(text: string): number {
   return Math.ceil(Array.from(text).length * 6.8);
 }
 
+export interface BadgeArtifactOptions {
+  ignoreResponse?: boolean;
+}
+
 export function buildBadgeSpecFromArtifact(
   artifact: LoadedArtifact,
-  customLabel = "evalvcr"
+  customLabel = "evalvcr",
+  options: BadgeArtifactOptions = {}
 ): BadgeSpec {
   const label = customLabel.trim() || "evalvcr";
 
@@ -83,7 +88,9 @@ export function buildBadgeSpecFromArtifact(
     };
   }
 
-  const drift = computeCassetteDrift(artifact.expected, artifact.actual);
+  const drift = computeCassetteDrift(artifact.expected, artifact.actual, {
+    ignoreResponse: options.ignoreResponse === true,
+  });
   if (drift.hasDrift) {
     return {
       label,

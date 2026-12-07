@@ -9,7 +9,7 @@ on:
       dry_run:
         description: "Validate builds, tests, and package versions without publishing to npm or PyPI."
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:

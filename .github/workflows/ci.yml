@@ -108,11 +108,15 @@ jobs:
 
       - name: Verify Action outputs and SARIF artifact
         shell: bash
+        env:
+          ACTION_PASSED: ${{ steps.evalvcr_action.outputs.passed }}
+          ACTION_FINDINGS: ${{ steps.evalvcr_action.outputs.findings-count }}
+          ACTION_SARIF: ${{ steps.evalvcr_action.outputs.sarif-file }}
         run: |
           set -euo pipefail
-          test "${{ steps.evalvcr_action.outputs.passed }}" = "true"
-          test "${{ steps.evalvcr_action.outputs.findings-count }}" = "0"
-          test -s "${{ steps.evalvcr_action.outputs.sarif-file }}"
+          test "$ACTION_PASSED" = "true"
+          test "$ACTION_FINDINGS" = "0"
+          test -s "$ACTION_SARIF"
 
   python:
     name: Python Companion & Interop (Python ${{ matrix.python }})

@@ -104,6 +104,7 @@
 }
 
 :root[data-theme="light"] {
+  color-scheme: light;
   --bg: #fafafa;
   --surface-1: #ffffff;
   --surface-2: #f4f4f5;
@@ -528,6 +529,11 @@ textarea.mono-input,
   box-shadow: 0 0 0 3px var(--warn-soft);
 }
 
+.dot-info {
+  background: var(--info);
+  box-shadow: 0 0 0 3px var(--info-soft);
+}
+
 .scenario-tag {
   font-family: var(--mono);
   font-size: 10.5px;
@@ -696,6 +702,15 @@ textarea.mono-input,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 1280px) {
+  .kpi-value {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+    overflow-wrap: break-word;
+  }
 }
 
 .kpi-sub {
@@ -937,7 +952,28 @@ textarea.mono-input,
 
 .stream-chunk-list {
   margin: 8px 0 0;
-  padding-left: 18px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.stream-chunk-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.stream-chunk-index {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  padding-top: 2px;
+}
+
+.stream-chunk-row code {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .diff-controls {
@@ -1256,6 +1292,7 @@ textarea.mono-input,
   color: var(--text-muted);
   font-family: var(--mono);
   word-break: break-word;
+  overflow-wrap: break-word;
 }
 
 .inspector-metrics {
@@ -1316,6 +1353,7 @@ textarea.mono-input,
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: break-word;
 }
 
 .tok-key {
@@ -1419,6 +1457,12 @@ textarea.mono-input,
   border-top: 1px solid var(--border);
   vertical-align: top;
   word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.diff-table td code,
+.diff-table td:first-child {
+  overflow-wrap: break-word;
 }
 
 .diff-table thead th {
