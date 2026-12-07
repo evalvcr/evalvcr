@@ -1659,6 +1659,12 @@ textarea.mono-input,
   .kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .kpi-value {
+    font-size: 14.5px;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .tabs-header {
     padding: 6px 8px;
   }
