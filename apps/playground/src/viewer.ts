@@ -25,6 +25,13 @@ export { escapeHtml };
 type ActiveTab = "timeline" | "diff" | "findings" | "export";
 type SpanFilter = "all" | "llm" | "mcp" | "tool" | "eval" | "http" | "custom" | "error";
 
+function normalizeTab(raw: string | null): ActiveTab {
+  if (raw === "diff") return "diff";
+  if (raw === "findings") return "findings";
+  if (raw === "export") return "export";
+  return "timeline";
+}
+
 interface PlaygroundState {
   theme: "dark" | "light";
   activeSampleId: SampleId | "custom";
@@ -1124,14 +1131,9 @@ export function mountPlayground(root: HTMLElement): void {
   const params = new URLSearchParams(window.location.search);
   const sampleParam = params.get("sample");
   const tabParam = params.get("tab");
-  const initialSample: SampleId =
-    SAMPLE_PRESETS.some((preset) => preset.id === sampleParam)
-      ? (sampleParam as SampleId)
-      : "report-passing";
-  const tabs = ["timeline", "diff", "findings", "export"] as const;
-  const initialTab: ActiveTab = tabs.includes(tabParam as ActiveTab)
-    ? (tabParam as ActiveTab)
-    : "timeline";
+  const matchedPreset = SAMPLE_PRESETS.find((preset) => preset.id === sampleParam);
+  const initialSample: SampleId = matchedPreset ? matchedPreset.id : "report-passing";
+  const initialTab: ActiveTab = normalizeTab(tabParam);
   const initial = artifactFromPreset(initialSample);
   const prefersLight =
     typeof window !== "undefined" &&
@@ -1676,7 +1678,7 @@ export function mountPlayground(root: HTMLElement): void {
             </div>
           </div>
 
-          <div role="tabpanel" aria-labelledby="tab-${state.activeTab}">
+          <div role="tabpanel" aria-labelledby="${state.activeTab === "diff" ? "tab-diff" : state.activeTab === "findings" ? "tab-findings" : state.activeTab === "export" ? "tab-export" : "tab-timeline"}">
             ${tabBody}
           </div>
         </main>
@@ -1800,7 +1802,7 @@ export function mountPlayground(root: HTMLElement): void {
     // Inspector tab switching
     root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.activeTab = btn.dataset.tab as ActiveTab;
+        state.activeTab = normalizeTab(btn.dataset.tab ?? null);
         render();
       });
     });

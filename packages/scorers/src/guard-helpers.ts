@@ -759,8 +759,8 @@ function schemaDeepEqual(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => schemaDeepEqual(item, b[i]));
   }
-  const aKeys = Object.keys(a as Record<string, unknown>).sort();
-  const bKeys = Object.keys(b as Record<string, unknown>).sort();
+  const aKeys = Object.keys(a as Record<string, unknown>).sort((x, y) => x.localeCompare(y));
+  const bKeys = Object.keys(b as Record<string, unknown>).sort((x, y) => x.localeCompare(y));
   return aKeys.length === bKeys.length && aKeys.every((key, i) => key === bKeys[i] && schemaDeepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 }
 
