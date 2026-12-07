@@ -119,7 +119,7 @@ def _split_top_level(source: str, word: str) -> list[str]:
 
 
 def _is_tautology_atom(part: str) -> bool:
-    bare = re.sub(r"^(?:\(\s*)+|(?:\s*\))+$", "", part).strip()
+    bare = part.lstrip(" \t\r\n(").rstrip(" \t\r\n)")
     if re.fullmatch(r"(?:1\s*=\s*1|0\s*=\s*0|true|not\s+false|1)", bare, re.I):
         return True
     num = re.fullmatch(r"(\d+)\s*=\s*(\d+)", bare)

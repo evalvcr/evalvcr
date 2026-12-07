@@ -148,7 +148,7 @@ def _normalize_canonical(value: Any) -> Any:
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
-        if value == 0.0 and math.copysign(1.0, value) < 0:
+        if not value and math.copysign(1.0, value) < 0:
             return 0
         return value
     if isinstance(value, datetime):
@@ -172,15 +172,15 @@ def _normalize_canonical(value: Any) -> Any:
 
 
 def Object_is_neg_zero(value: float) -> bool:
-    return value == 0.0 and math.copysign(1.0, value) < 0
+    return not value and math.copysign(1.0, value) < 0
 
 
 def _json_stringify_float(value: float) -> str:
     """Match JSON.stringify / V8 number formatting."""
-    if value == 0.0:
+    if not value:
         return "0"
     abs_value = abs(value)
-    if abs_value >= 1e21 or (abs_value != 0 and abs_value < 1e-6):
+    if abs_value >= 1e21 or abs_value < 1e-6:
         text = json.dumps(value).replace("E", "e")
         if "e" not in text:
             text = format(value, ".16e").replace("E", "e").rstrip("0")

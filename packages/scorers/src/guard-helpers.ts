@@ -447,8 +447,16 @@ function splitTopLevel(source: string, words: RegExp): string[] {
   return parts.map((part) => part.trim()).filter(Boolean);
 }
 
+function stripOuterParens(part: string): string {
+  let start = 0;
+  let end = part.length;
+  while (start < end && " \t\r\n(".includes(part[start]!)) start += 1;
+  while (end > start && " \t\r\n)".includes(part[end - 1]!)) end -= 1;
+  return part.slice(start, end);
+}
+
 function isTautologyAtom(part: string): boolean {
-  const bare = part.replace(/^(?:\(\s*)+|(?:\s*\))+$/g, "").trim();
+  const bare = stripOuterParens(part);
   if (/^(?:1\s*=\s*1|0\s*=\s*0|true|not\s+false|1)$/i.test(bare)) return true;
   const num = bare.match(/^(\d+)\s*=\s*(\d+)$/);
   if (num) return num[1] === num[2];
