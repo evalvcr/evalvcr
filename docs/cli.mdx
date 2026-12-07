@@ -78,10 +78,11 @@ evalvcr inspect <file.json> [--format pretty|json] [--json]
 Re-run the 7-step secret & PII scrubber over an existing cassette.
 
 ```bash
-evalvcr scrub <cassette.json> [--check] [--write] [--json]
+evalvcr scrub <path...> [--write] [--format pretty|json] [--json]
+evalvcr scrub <path...> --check [--format pretty|json] [--json]
 ```
 
-`--check` exits `1` if secrets or stale fingerprints remain. `--write` rewrites the cassette only after a clean scrub.
+`--check` is read-only and exits `1` if secrets or stale fingerprints remain. `--write` validates every target before rewriting files in place (migrating stale fingerprints) and cannot be combined with `--check`.
 
 ## `evalvcr export`
 
@@ -103,5 +104,5 @@ evalvcr --help      # Print command reference (-h)
 | Code | Meaning |
 | :--- | :--- |
 | `0` | All suites passed threshold and `--fail-on` policy |
-| `1` | Threshold missed, strict drift/cassette miss, `evalvcr diff` drift, unhandled trial exception, or `--fail-on` breached |
+| `1` | Threshold missed, strict drift/cassette miss, `evalvcr diff` drift, `evalvcr scrub --check` remaining redactions or stale fingerprints, unhandled trial exception, or `--fail-on` breached |
 | `2` | Invalid CLI usage, missing file/path, or malformed JSON/schema (concise `stderr`, no stack trace) |

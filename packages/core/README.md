@@ -137,13 +137,18 @@ evalvcr run [paths...] [options]
   --fail-on <error|warning|off>           Exit non-zero on findings (default: error)
   --cassette-dir <dir>                    Cassette directory (default: .evalvcr/cassettes)
   --storage-dir <dir>                     Local SQLite/JSON storage directory (default: .evalvcr)
+  --filter <pattern>                      Run suites or cases whose name contains pattern
+  --no-persist                            Do not write the run to local storage
   --watch                                 Watch files and re-run on changes
   --output <file>                         Write formatted output to a file
 
+evalvcr init [dir] [--ci] [--force] [--format pretty|json] [--json]
+evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
 evalvcr migrate-evalite [dir] [--dry-run|--write] [--native] [--format json|--json]
 evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--cassette-dir <dir>]
 evalvcr inspect <file.json> [--format pretty|json] [--json]
-evalvcr scrub <cassette.json> [--write]
+evalvcr scrub <path...> [--write]
+evalvcr scrub <path...> --check [--format pretty|json] [--json]
 evalvcr export <report.json> --format <sarif|markdown|json> [--json] [--output <file>]
 evalvcr --version
 ```

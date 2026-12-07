@@ -45,7 +45,8 @@ evalvcr --version
 python -m evalvcr --help
 python -m evalvcr run ./evals --mode strict
 python -m evalvcr inspect .evalvcr/cassettes/demo.evalvcr.json
-python -m evalvcr scrub .evalvcr/cassettes/demo.evalvcr.json --check --write
+python -m evalvcr scrub .evalvcr/cassettes/demo.evalvcr.json --check
+python -m evalvcr scrub .evalvcr/cassettes/demo.evalvcr.json --write
 python -m evalvcr init ./my-eval --ci
 python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty
 ```

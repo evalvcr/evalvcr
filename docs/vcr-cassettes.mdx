@@ -36,4 +36,4 @@ Header and text scans are linear in input length. Applied identically in TypeScr
 
 ## Upgrading Pre-v0.2.0 Cassettes
 
-Cassettes recorded before the scrubber covered `?key=`, `?access_token=`, URL passwords, and default `wrap_client` providers can still contain those values. Re-record them once with `--mode record`. Do not treat `evalvcr scrub --write` as a substitute for a fresh recording when the fingerprint itself was computed from an unredacted request.
+Run `evalvcr scrub <dir> --check` to detect pre-v0.2.0 cassettes with newly covered secrets or stale fingerprints, then run `evalvcr scrub <dir> --write` to redact them and migrate fingerprints in place — or re-record once with `--mode record` (required if an older Python `wrap_client` cassette used a different default provider name).

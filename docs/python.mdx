@@ -69,7 +69,8 @@ Run `define_eval(...)` suites or inspect/scrub/export artifacts directly:
 evalvcr --version
 python -m evalvcr run ./evals --mode strict
 python -m evalvcr inspect .evalvcr/cassettes/weather-lookup.evalvcr.json
-python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --check --write
+python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --check
+python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --write
 python -m evalvcr export report.json --format sarif --output evalvcr.sarif
 python -m evalvcr init ./my-eval --ci
 python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty
