@@ -475,13 +475,27 @@ def run_evals(
                 return fnmatch.fnmatch(name.lower(), filter_pattern.lower())
             return filter_pattern.lower() in name.lower()
 
-        target_suites = [
-            suite
-            for suite in target_suites
-            if _matches(str(suite.get("name", "")))
-            or _matches(str(suite.get("file", "")))
-            or any(_matches(str(case.get("name", ""))) for case in (suite.get("options", {}).get("data") or []) if isinstance(case, dict))
-        ]
+        filtered: list[dict[str, Any]] = []
+        for suite in target_suites:
+            opts = suite.get("options") if isinstance(suite.get("options"), dict) else {}
+            name_hit = _matches(str(suite.get("name", ""))) or _matches(str(suite.get("file", "")))
+            raw_data = opts.get("data")
+            if name_hit and not callable(raw_data):
+                filtered.append(suite)
+                continue
+            if callable(raw_data):
+                resolved_cases = list(raw_data())
+            else:
+                resolved_cases = list(raw_data or [])
+            copied = {**suite, "options": {**opts, "data": resolved_cases}}
+            case_hit = any(
+                _matches(str(case.get("name", "")))
+                for case in resolved_cases
+                if isinstance(case, dict)
+            )
+            if name_hit or case_hit:
+                filtered.append(copied)
+        target_suites = filtered
 
     eligible_suites = [s for s in target_suites if not s["options"].get("skip")]
     has_only = any(s["options"].get("only") for s in eligible_suites)
@@ -510,7 +524,7 @@ def run_evals(
 
         raw_data = opts["data"]
         cases_data: list[dict[str, Any]] = (
-            raw_data() if callable(raw_data) else list(raw_data)
+            list(raw_data()) if callable(raw_data) else list(raw_data or [])
         )
         eligible_cases = [c for c in cases_data if not c.get("skip")]
         case_has_only = any(c.get("only") for c in eligible_cases)

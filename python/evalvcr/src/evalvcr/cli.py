@@ -265,6 +265,7 @@ def _handle_scrub(args: argparse.Namespace) -> int:
                     raise EvalVCRCLIError(
                         f"Invalid Cassette v1 {path}: {'; '.join(res.errors)}"
                     )
+                scrubbed = scrub_cassette(parsed)
                 if _cassette_is_dirty(parsed, scrubbed):
                     dirty.append(str(path))
         if dirty:
@@ -282,6 +283,7 @@ def _handle_scrub(args: argparse.Namespace) -> int:
             sys.stdout.write("evalvcr: scrub check clean\n")
         return 0
 
+    pending: list[tuple[Path, str]] = []
     rendered_parts: list[str] = []
     for raw in raw_paths:
         root = _resolve_cli_path(raw)
@@ -298,11 +300,12 @@ def _handle_scrub(args: argparse.Namespace) -> int:
             if not res.valid:
                 raise EvalVCRCLIError(f"Invalid Cassette v1: {'; '.join(res.errors)}")
             scrubbed = scrub_cassette(parsed)
+            rendered = to_json_pretty(scrubbed) if fmt == "json" else format_pretty(scrubbed)
+            rendered_parts.append(rendered)
             if args.write:
-                path.write_text(to_json_pretty(scrubbed), encoding="utf-8", newline="\n")
-            rendered_parts.append(
-                to_json_pretty(scrubbed) if fmt == "json" else format_pretty(scrubbed)
-            )
+                pending.append((path, to_json_pretty(scrubbed)))
+    for path, serialized in pending:
+        path.write_text(serialized, encoding="utf-8", newline="\n")
     if fmt == "json" and len(rendered_parts) > 1:
         payloads = [json.loads(part) for part in rendered_parts]
         sys.stdout.write(json.dumps(payloads, indent=2, ensure_ascii=False) + "\n")

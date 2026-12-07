@@ -9,7 +9,7 @@ import {
   makeGuardFinding,
   REDACTED_SECRET,
   splitSqlStatements,
-  stripSqlCommentsAndLiterals,
+  stripSqlForDestructiveScan,
 } from "../guard-helpers.js";
 
 export interface SqlDestructiveGuardOptions {
@@ -50,10 +50,9 @@ export function sqlDestructiveGuard(options: SqlDestructiveGuardOptions = {}): S
     name,
     description: "Flags destructive or unbounded SQL mutations in model output and tool arguments",
     scorer(ctx) {
-      const cleaned = collectAnnotatedGuardStrings(ctx, false).map(({ text, sensitive }) => ({
-        sql: stripSqlCommentsAndLiterals(text),
-        sensitive,
-      }));
+      const cleaned = collectAnnotatedGuardStrings(ctx, false).flatMap(({ text, sensitive }) =>
+        stripSqlForDestructiveScan(text).map((sql) => ({ sql, sensitive }))
+      );
       const findings: SecurityFindingV1[] = [];
       const pushHit = (label: string, rawEvidence: string, sensitive: boolean): void => {
         findings.push(makeGuardFinding(ctx, { ruleId: "evalvcr/sql-destructive", severity, message: `Destructive SQL pattern detected (${label}).`, rawEvidence: sensitive ? REDACTED_SECRET : rawEvidence, remediation: REMEDIATION }));

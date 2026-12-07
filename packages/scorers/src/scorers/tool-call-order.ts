@@ -12,10 +12,12 @@ export interface ToolCallOrderOptions {
 }
 
 function namesOf(source: unknown, ctx?: Parameters<typeof extractToolCalls>[1]): string[] {
+  const extracted = extractToolCalls(source, ctx).map((call) => call.name).filter(Boolean);
+  if (extracted.length > 0) return extracted;
   if (source && typeof source === "object" && !Array.isArray(source) && Array.isArray((source as { toolOrder?: unknown }).toolOrder)) {
     return ((source as { toolOrder: unknown[] }).toolOrder).map((item) => String(item)).filter(Boolean);
   }
-  return extractToolCalls(source, ctx).map((call) => call.name);
+  return extracted;
 }
 
 export function toolCallOrder(options: ToolCallOrderOptions = {}): Scorer {

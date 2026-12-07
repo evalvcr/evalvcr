@@ -109,10 +109,13 @@ export function createHttpSqlExecutor(options: NeonHttpExecutorOptions): SqlExec
         );
       }
       const payload = await response.json();
-      if (!payload || typeof payload !== "object") {
-        return { rows: [], rowCount: 0 };
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("Neon HTTP SQL error: malformed JSON response envelope");
       }
       const rec = payload as { rows?: TRow[]; rowCount?: number };
+      if ("rows" in rec && !Array.isArray(rec.rows)) {
+        throw new Error("Neon HTTP SQL error: malformed JSON response envelope");
+      }
       return {
         rows: Array.isArray(rec.rows) ? rec.rows : [],
         rowCount: rec.rowCount,

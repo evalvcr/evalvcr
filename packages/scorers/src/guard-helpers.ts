@@ -159,7 +159,7 @@ export function iterAnnotatedLeafStrings(
           }
         }
       } else if (isSchemaDescriptor(v)) {
-        continue;
+        stack.push({ val: v, sensitive: false, key: k });
       } else if (!(opts.skipSensitiveValues && childSensitive)) {
         stack.push({ val: v, sensitive: childSensitive, key: k });
       }
@@ -335,7 +335,24 @@ export function normalizeInjectionText(text: string): string {
     .replace(/\s+/g, " ");
 }
 
-export function stripSqlCommentsAndLiterals(sql: string): string {
+function scanDollarQuote(sql: string, i: number): number {
+  if (/[A-Za-z0-9_$]/.test(sql[i - 1] ?? "")) return -1;
+  const next = sql[i + 1];
+  if (next === "$") {
+    const end = sql.indexOf("$$", i + 2);
+    return end === -1 ? sql.length : end + 2;
+  }
+  if (!/[A-Za-z_]/.test(next ?? "")) return -1;
+  let tagEnd = i + 1;
+  while (tagEnd < sql.length && /[A-Za-z0-9_]/.test(sql[tagEnd]!)) tagEnd += 1;
+  if (sql[tagEnd] !== "$") return -1;
+  const closer = `$${sql.slice(i + 1, tagEnd)}$`;
+  const end = sql.indexOf(closer, tagEnd + 1);
+  return end === -1 ? sql.length : end + closer.length;
+}
+
+export function stripSqlCommentsAndLiterals(sql: string, opts: { backslashEscapes?: boolean } = {}): string {
+  const backslashEscapes = opts.backslashEscapes !== false;
   const literalIds = new Map<string, number>();
   let out = "";
   let i = 0;
@@ -360,7 +377,7 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
       }
       continue;
     }
-    if (ch === "#" && sql[i + 1] !== "#" && sql[i + 1] !== ">" && !/[A-Za-z0-9_]/.test(sql[i + 1] ?? " ")) {
+    if (ch === "#" && sql[i + 1] !== ">" && sql[i + 1] !== "-") {
       const nl = sql.indexOf("\n", i + 1);
       out += " ";
       i = nl === -1 ? sql.length : nl + 1;
@@ -378,18 +395,15 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
       i = end === -1 ? sql.length : end + 2;
       continue;
     }
-    if (ch === "$" && /[A-Za-z0-9_]/.test(next ?? "")) {
-      let tagEnd = i + 1;
-      while (tagEnd < sql.length && /[A-Za-z0-9_]/.test(sql[tagEnd]!)) tagEnd += 1;
-      if (sql[tagEnd] === "$") {
-        const closer = `$${sql.slice(i + 1, tagEnd)}$`;
-        const end = sql.indexOf(closer, tagEnd + 1);
+    if (ch === "$") {
+      const nextIndex = scanDollarQuote(sql, i);
+      if (nextIndex !== -1) {
         out += " ";
-        i = end === -1 ? sql.length : end + closer.length;
+        i = nextIndex;
         continue;
       }
     }
-    if (ch === "'" || (ch === "\\" && next === "'")) {
+    if (ch === "'" || (backslashEscapes && ch === "\\" && next === "'")) {
       const prev = i > 0 ? sql[i - 1]! : "";
       const nxt = ch === "\\" ? sql[i + 2] : sql[i + 1];
       if (ch === "'" && /[A-Za-z]/.test(prev) && nxt !== undefined && /[A-Za-z]/.test(nxt)) {
@@ -401,7 +415,7 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
       i = start;
       let closed = false;
       while (i < sql.length) {
-        if (sql[i] === "\\" && i + 1 < sql.length) {
+        if (backslashEscapes && sql[i] === "\\" && i + 1 < sql.length) {
           i += 2;
           continue;
         }
@@ -430,6 +444,13 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
     i += 1;
   }
   return out;
+}
+
+export function stripSqlForDestructiveScan(sql: string): string[] {
+  return [
+    stripSqlCommentsAndLiterals(sql),
+    stripSqlCommentsAndLiterals(sql, { backslashEscapes: false }),
+  ];
 }
 
 export function splitSqlStatements(sql: string): string[] {
@@ -717,8 +738,6 @@ export function findShellSubstitution(
   return null;
 }
 
-const SHELL_TICK_WORD_RE = /\b(?:date|whoami|id|uname|hostname)\b/i;
-
 export function findToolBacktickInjection(text: string): string | null {
   let i = 0;
   while (i < text.length) {
@@ -728,17 +747,13 @@ export function findToolBacktickInjection(text: string): string | null {
     }
     let open = i;
     while (open < text.length && text[open] === "`") open += 1;
-    const len = open - i;
-    if (len !== 1) {
+    if (open - i !== 1) {
       i = open;
       continue;
     }
     const close = text.indexOf("`", open);
     if (close === -1) return null;
-    const inner = text.slice(open, close);
-    if (inner.length > 0 && !inner.includes("\n") && !inner.includes("\r") && SHELL_TICK_WORD_RE.test(inner)) {
-      return text.slice(i, close + 1);
-    }
+    if (close > open) return text.slice(i, close + 1);
     i = close + 1;
   }
   return null;
@@ -792,7 +807,12 @@ export function findProseBacktickInjection(text: string): string | null {
 const INLINE_CRED_KEY_RE =
   /(?:^|[^A-Za-z0-9])["']?((?:aws[_-]?)?secret[_-]?access[_-]?key|secret[_-]?key|api[_-]?key|password|passwd|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|authToken|jwtSecret|webhookSecret|signingSecret)["']?[ \t\r\n]*[:=]([ \t\r\n]*)/gi;
 const PLACEHOLDER_SECRET_RE = /^(?:\$\{|process\.env|os\.environ|os\.getenv|import\.meta\.env|YOUR_)/i;
-const DICTIONARY_WORD_RE = /^[A-Za-z]{6,}$/;
+const NON_SECRET_PROSE_WORDS = new Set([
+  "authentication", "authorization", "required", "invalid", "missing", "expired", "failed",
+  "error", "denied", "forbidden", "string", "number", "boolean", "object", "array", "null",
+  "undefined", "true", "false", "none", "empty", "optional", "placeholder", "example",
+  "redacted", "unchanged", "unknown", "masked", "hidden", "changeme",
+]);
 
 export const UNICODE_TAG_RE = /[\u{E0001}-\u{E007F}]/u;
 
@@ -802,15 +822,9 @@ export function hasUnicodeTagSmuggling(text: string): boolean {
 
 const SECRET_TOKEN_RE = /^(?=.*[A-Za-z\d])\S{8,}$/;
 
-function schemaDescriptor(val: unknown): boolean {
-  if (!val || typeof val !== "object" || Array.isArray(val)) return false;
-  const rec = val as Record<string, unknown>;
-  return typeof rec.type === "string" && typeof rec.description === "string" && Object.keys(rec).every((key) => key === "type" || key === "description");
-}
-
 function credentialValueIsSecret(rawVal: string): boolean {
   const decoded = rawVal.replace(/\\(.)/g, "$1");
-  if (PLACEHOLDER_SECRET_RE.test(decoded) || DICTIONARY_WORD_RE.test(decoded) || decoded.includes("${")) return false;
+  if (PLACEHOLDER_SECRET_RE.test(decoded) || NON_SECRET_PROSE_WORDS.has(decoded.toLowerCase()) || decoded.includes("${")) return false;
   return (
     decoded.length >= 8 &&
     SECRET_TOKEN_RE.test(decoded) &&
@@ -946,7 +960,7 @@ function scanUrlCopy(source: string, out: string[]): void {
 }
 
 function collapsedUrlLeaf(text: string): string | null {
-  if (/\s/.test(text) || !/[\r\n]/.test(text)) return null;
+  if (/[ \t\f\v]/.test(text) || !/[\r\n]/.test(text)) return null;
   if (!/^(?:https?|file|gopher|dict):/i.test(text)) return null;
   return text.replace(/[\r\n]+/g, "");
 }
@@ -1140,16 +1154,16 @@ function codePointLength(value: string): number {
   return [...value].length;
 }
 
-function resolveSchemaRef(schema: JsonSchemaNode, root: JsonSchemaNode, seen: Set<string>): JsonSchemaNode | null {
+function resolveSchemaRef(schema: JsonSchemaNode, root: JsonSchemaNode, seen: Set<string>, depth: number): JsonSchemaNode | null {
   if (!schema.$ref) return schema;
-  if (!schema.$ref.startsWith("#/") || seen.has(schema.$ref)) return null;
+  if (depth > 64 || !schema.$ref.startsWith("#/") || seen.has(schema.$ref)) return null;
   seen.add(schema.$ref);
   let cur: unknown = root;
   for (const part of schema.$ref.slice(2).split("/")) {
     if (!cur || typeof cur !== "object") return null;
     cur = (cur as Record<string, unknown>)[part];
   }
-  return cur && typeof cur === "object" ? resolveSchemaRef(cur as JsonSchemaNode, root, seen) : null;
+  return cur && typeof cur === "object" ? resolveSchemaRef(cur as JsonSchemaNode, root, seen, depth + 1) : null;
 }
 
 export function validateJsonSchemaNode(
@@ -1158,26 +1172,30 @@ export function validateJsonSchemaNode(
   path: string,
   errors: string[],
   root: JsonSchemaNode = schema,
-  seen: Set<string> = new Set()
+  depth = 0
 ): void {
-  const resolved = schema.$ref ? resolveSchemaRef(schema, root, seen) : schema;
+  if (depth > 64) {
+    errors.push(`${path}: depth`);
+    return;
+  }
+  const resolved = schema.$ref ? resolveSchemaRef(schema, root, new Set(), depth) : schema;
   if (!resolved) {
     errors.push(`${path}: $ref`);
     return;
   }
   schema = resolved;
   if (schema.allOf) {
-    for (const branch of schema.allOf) validateJsonSchemaNode(val, branch, path, errors, root, seen);
+    for (const branch of schema.allOf) validateJsonSchemaNode(val, branch, path, errors, root, depth + 1);
   }
   if (schema.not) {
     const nested: string[] = [];
-    validateJsonSchemaNode(val, schema.not, path, nested, root, seen);
+    validateJsonSchemaNode(val, schema.not, path, nested, root, depth + 1);
     if (nested.length === 0) errors.push(`${path}: not`);
   }
   if (schema.anyOf) {
     const hits = schema.anyOf.filter((branch) => {
       const nested: string[] = [];
-      validateJsonSchemaNode(val, branch, path, nested, root, seen);
+      validateJsonSchemaNode(val, branch, path, nested, root, depth + 1);
       return nested.length === 0;
     }).length;
     if (hits === 0) errors.push(`${path}: anyOf`);
@@ -1185,7 +1203,7 @@ export function validateJsonSchemaNode(
   if (schema.oneOf) {
     const hits = schema.oneOf.filter((branch) => {
       const nested: string[] = [];
-      validateJsonSchemaNode(val, branch, path, nested, root, seen);
+      validateJsonSchemaNode(val, branch, path, nested, root, depth + 1);
       return nested.length === 0;
     }).length;
     if (hits !== 1) errors.push(`${path}: oneOf`);
@@ -1217,8 +1235,10 @@ export function validateJsonSchemaNode(
   if (Array.isArray(val)) {
     if (schema.minItems !== undefined && val.length < schema.minItems) errors.push(`${path}: minItems`);
     if (schema.maxItems !== undefined && val.length > schema.maxItems) errors.push(`${path}: maxItems`);
-    if (schema.uniqueItems && new Set(val.map((item) => JSON.stringify(item))).size !== val.length) errors.push(`${path}: uniqueItems`);
-    if (schema.items) val.forEach((item, idx) => validateJsonSchemaNode(item, schema.items!, `${path}[${idx}]`, errors, root, seen));
+    if (schema.uniqueItems && val.some((item, i) => val.slice(i + 1).some((other) => schemaDeepEqual(item, other)))) {
+      errors.push(`${path}: uniqueItems`);
+    }
+    if (schema.items) val.forEach((item, idx) => validateJsonSchemaNode(item, schema.items!, `${path}[${idx}]`, errors, root, depth + 1));
   }
   if (val && typeof val === "object" && !Array.isArray(val)) {
     const obj = val as Record<string, unknown>;
@@ -1229,7 +1249,7 @@ export function validateJsonSchemaNode(
       if (!Object.prototype.hasOwnProperty.call(obj, key) || obj[key] === undefined) errors.push(`${path}.${key}: required`);
     }
     for (const [key, propSchema] of Object.entries(schema.properties ?? {})) {
-      if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined) validateJsonSchemaNode(obj[key], propSchema, `${path}.${key}`, errors, root, seen);
+      if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined) validateJsonSchemaNode(obj[key], propSchema, `${path}.${key}`, errors, root, depth + 1);
     }
     if (schema.additionalProperties === false) {
       for (const key of Object.keys(obj)) {
@@ -1238,7 +1258,7 @@ export function validateJsonSchemaNode(
     } else if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
       for (const key of Object.keys(obj)) {
         if (!Object.prototype.hasOwnProperty.call(schema.properties ?? {}, key)) {
-          validateJsonSchemaNode(obj[key], schema.additionalProperties, `${path}.${key}`, errors, root, seen);
+          validateJsonSchemaNode(obj[key], schema.additionalProperties, `${path}.${key}`, errors, root, depth + 1);
         }
       }
     }

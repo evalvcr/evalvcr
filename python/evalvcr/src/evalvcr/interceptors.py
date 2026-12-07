@@ -404,15 +404,61 @@ def _merge_openai_delta_tools(delta: Any, acc: dict[int, dict[str, Any]]) -> Non
         if not isinstance(tc, dict):
             continue
         idx = tc["index"] if _is_int(tc.get("index")) else i
-        entry = acc.setdefault(idx, {"id": None, "name": "", "args": []})
+        entry = acc.setdefault(idx, {"id": None, "ids": set(), "name": "", "args": []})
         if isinstance(tc.get("id"), str) and tc["id"]:
             entry["id"] = tc["id"]
+            entry["ids"].add(tc["id"])
         fn = tc.get("function")
         if isinstance(fn, dict):
             if isinstance(fn.get("name"), str) and fn["name"]:
                 entry["name"] = fn["name"]
             if isinstance(fn.get("arguments"), str):
                 entry["args"].append(fn["arguments"])
+
+
+def _merge_responses_stream_tool_call(item: dict[str, Any], tool_acc: dict[int, dict[str, Any]]) -> None:
+    raw_item = item.get("item", item)
+    call_item = raw_item if isinstance(raw_item, dict) else item
+    if call_item.get("type") != "function_call" and not isinstance(call_item.get("arguments"), str):
+        return
+    aliases = [
+        value
+        for value in (
+            call_item.get("call_id"),
+            call_item.get("item_id"),
+            call_item.get("id"),
+            item.get("call_id"),
+            item.get("item_id"),
+            item.get("id"),
+        )
+        if isinstance(value, str) and value
+    ]
+    call_key = next(
+        (value for value in (call_item.get("call_id"), item.get("call_id"), *aliases) if isinstance(value, str) and value),
+        None,
+    )
+    idx = next(
+        (
+            k
+            for k, existing in tool_acc.items()
+            if any(alias == existing.get("id") or alias in existing.get("ids", ()) for alias in aliases)
+        ),
+        None,
+    ) if aliases else None
+    if idx is None:
+        idx = len(tool_acc)
+    entry = tool_acc.setdefault(idx, {"id": call_key, "ids": set(), "name": "", "args": []})
+    entry.setdefault("ids", set()).update(aliases)
+    if isinstance(call_item.get("call_id"), str) and call_item["call_id"]:
+        entry["id"] = call_item["call_id"]
+    elif isinstance(item.get("call_id"), str) and item["call_id"]:
+        entry["id"] = item["call_id"]
+    elif not entry.get("id") and call_key:
+        entry["id"] = call_key
+    if isinstance(call_item.get("name"), str):
+        entry["name"] = call_item["name"]
+    if isinstance(call_item.get("arguments"), str):
+        entry["args"] = [call_item["arguments"]]
 
 
 def _extract_openai_chunk(
@@ -441,29 +487,7 @@ def _extract_openai_chunk(
         elif isinstance(item.get("output_text"), str):
             fallback_text = item["output_text"]
     if ev_type in {"response.output_item.done", "response.function_call_arguments.done"}:
-        raw_item = item.get("item", item)
-        call_item = raw_item if isinstance(raw_item, dict) else item
-        if call_item.get("type") == "function_call" or isinstance(call_item.get("arguments"), str):
-            call_key = next(
-                (
-                    call_item.get(key) or item.get(key)
-                    for key in ("call_id", "item_id", "id")
-                    if isinstance(call_item.get(key) or item.get(key), str)
-                ),
-                None,
-            )
-            idx = (
-                next((k for k, existing in tool_acc.items() if existing.get("id") == call_key), None)
-                if call_key
-                else None
-            )
-            if idx is None:
-                idx = len(tool_acc)
-            entry = tool_acc.setdefault(idx, {"id": call_key, "name": "", "args": []})
-            if isinstance(call_item.get("name"), str):
-                entry["name"] = call_item["name"]
-            if isinstance(call_item.get("arguments"), str):
-                entry["args"] = [call_item["arguments"]]
+        _merge_responses_stream_tool_call(item, tool_acc)
 
     if isinstance(item.get("status"), str):
         finish_reason = item["status"]
@@ -552,8 +576,9 @@ def _finalize_stream_tools(acc: dict[int, dict[str, Any]]) -> list[dict[str, Any
             "name": entry["name"] or "unknown",
             "args": parsed_args,
         }
-        if isinstance(entry.get("id"), str) and entry["id"]:
-            call["id"] = entry["id"]
+        emitted = entry.get("id") if isinstance(entry.get("id"), str) and entry.get("id") else None
+        if emitted:
+            call["id"] = emitted
         calls.append(call)
     return calls
 
@@ -604,6 +629,16 @@ def _extract_non_stream_sdk(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
     sdk_resp: dict[str, Any] = {}
+    if isinstance(raw.get("text"), str):
+        sdk_resp["text"] = raw["text"]
+    if isinstance(raw.get("toolCalls"), list):
+        sdk_resp["toolCalls"] = raw["toolCalls"]
+    if isinstance(raw.get("finishReason"), str):
+        sdk_resp["finishReason"] = raw["finishReason"]
+    if isinstance(raw.get("stop_reason"), str) and "finishReason" not in sdk_resp:
+        sdk_resp["finishReason"] = raw["stop_reason"]
+    if isinstance(raw.get("status"), str) and "finishReason" not in sdk_resp:
+        sdk_resp["finishReason"] = raw["status"]
     if isinstance(raw.get("output"), list):
         texts: list[str] = []
         calls: list[dict[str, Any]] = []

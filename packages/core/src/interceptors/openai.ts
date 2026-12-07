@@ -37,9 +37,18 @@ export interface OpenAIClientLike {
 }
 
 interface PendingToolCall {
+  ids: Set<string>;
   id?: string;
   name: string;
   argsParts: string[];
+}
+
+function rememberToolId(entry: PendingToolCall, value: unknown): void {
+  if (typeof value === "string" && value.length > 0) entry.ids.add(value);
+}
+
+function preferredToolId(entry: PendingToolCall): string | undefined {
+  return entry.id;
 }
 
 function mergeDeltaToolCalls(
@@ -52,13 +61,47 @@ function mergeDeltaToolCalls(
     if (typeof raw !== "object" || raw === null) continue;
     const tc = raw as Record<string, unknown>;
     const idx = typeof tc.index === "number" ? tc.index : i;
-    const entry = acc.get(idx) ?? { name: "", argsParts: [] };
+    const entry = acc.get(idx) ?? { ids: new Set<string>(), name: "", argsParts: [] };
+    rememberToolId(entry, tc.id);
     if (typeof tc.id === "string" && tc.id.length > 0) entry.id = tc.id;
     const fn = tc.function as Record<string, unknown> | undefined;
     if (fn && typeof fn.name === "string" && fn.name.length > 0) entry.name = fn.name;
     if (fn && typeof fn.arguments === "string") entry.argsParts.push(fn.arguments);
     acc.set(idx, entry);
   }
+}
+
+function mergeResponsesStreamToolCall(
+  rec: Record<string, unknown>,
+  toolAcc: Map<number, PendingToolCall>
+): void {
+  const item = (rec.item ?? rec) as Record<string, unknown>;
+  if (!item || (item.type !== "function_call" && typeof item.arguments !== "string")) return;
+  const aliases = [rec.call_id, rec.item_id, rec.id, item.call_id, item.item_id, item.id].filter(
+    (value): value is string => typeof value === "string" && value.length > 0
+  );
+  const callKey =
+    typeof item.call_id === "string"
+      ? item.call_id
+      : typeof rec.call_id === "string"
+        ? rec.call_id
+        : aliases[0];
+  let idx = -1;
+  for (const [k, existing] of toolAcc.entries()) {
+    if (aliases.some((alias) => existing.ids.has(alias) || existing.id === alias)) {
+      idx = k;
+      break;
+    }
+  }
+  if (idx === -1) idx = toolAcc.size;
+  const entry = toolAcc.get(idx) ?? { ids: new Set<string>(), name: "", argsParts: [] };
+  for (const alias of aliases) entry.ids.add(alias);
+  if (typeof item.call_id === "string" && item.call_id.length > 0) entry.id = item.call_id;
+  else if (typeof rec.call_id === "string" && rec.call_id.length > 0) entry.id = rec.call_id;
+  else if (!entry.id && callKey) entry.id = callKey;
+  if (typeof item.name === "string") entry.name = item.name;
+  if (typeof item.arguments === "string") entry.argsParts = [item.arguments];
+  toolAcc.set(idx, entry);
 }
 
 function extractOpenAIStreamChunk(
@@ -96,37 +139,7 @@ function extractOpenAIStreamChunk(
     }
   }
   if (evType === "response.output_item.done" || evType === "response.function_call_arguments.done") {
-    const item = (rec.item ?? rec) as Record<string, unknown>;
-    if (item && (item.type === "function_call" || typeof item.arguments === "string")) {
-      const callKey =
-        typeof rec.call_id === "string"
-          ? rec.call_id
-          : typeof rec.item_id === "string"
-            ? rec.item_id
-            : typeof item.call_id === "string"
-              ? item.call_id
-              : typeof item.id === "string"
-                ? item.id
-                : undefined;
-      let idx = -1;
-      if (callKey) {
-        for (const [k, existing] of toolAcc.entries()) {
-          if (existing.id === callKey) {
-            idx = k;
-            break;
-          }
-        }
-      }
-      if (idx === -1) idx = toolAcc.size;
-      const entry = toolAcc.get(idx) ?? { name: "", argsParts: [] };
-      if (typeof item.id === "string") entry.id = item.id;
-      else if (callKey) entry.id = callKey;
-      if (typeof item.name === "string") entry.name = item.name;
-      if (typeof item.arguments === "string") {
-        entry.argsParts = [item.arguments];
-      }
-      toolAcc.set(idx, entry);
-    }
+    mergeResponsesStreamToolCall(rec, toolAcc);
   }
   if (typeof rec.status === "string") finishReason = rec.status;
 
@@ -147,11 +160,14 @@ function extractOpenAIStreamChunk(
 
 function finalizePendingToolCalls(acc: Map<number, PendingToolCall>): CassetteToolCall[] {
   const ordered = Array.from(acc.entries()).sort((a, b) => a[0] - b[0]);
-  return ordered.map(([, item]) => ({
-    ...(item.id ? { id: item.id } : {}),
-    name: item.name || "unknown",
-    args: parseToolArgsJson(item.argsParts.join("")),
-  }));
+  return ordered.map(([, item]) => {
+    const emitted = preferredToolId(item);
+    return {
+      ...(emitted ? { id: emitted } : {}),
+      name: item.name || "unknown",
+      args: parseToolArgsJson(item.argsParts.join("")),
+    };
+  });
 }
 
 function extractStreamTextAndMeta(chunks: ReadonlyArray<unknown>): {
@@ -294,7 +310,11 @@ function extractResponsesOutput(res: Record<string, unknown>): {
     const rec = item as Record<string, unknown>;
     if (rec.type === "function_call" || rec.type === "tool_call") {
       toolCalls.push({
-        ...(typeof rec.id === "string" ? { id: rec.id } : typeof rec.call_id === "string" ? { id: rec.call_id } : {}),
+        ...(typeof rec.call_id === "string"
+          ? { id: rec.call_id }
+          : typeof rec.id === "string"
+            ? { id: rec.id }
+            : {}),
         name: String(rec.name ?? rec.tool_name ?? "unknown"),
         args: parseToolArgsJson(rec.arguments ?? rec.input),
       });

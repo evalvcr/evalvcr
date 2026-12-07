@@ -19,7 +19,7 @@ const INTEGRITY_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   {
     label: "python-skipped-test",
     pattern:
-      /@pytest\.mark\.(?:skip(?:if(?!\s*\(\s*False))?|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.skip(?:If|Unless)?\b|pytestmark\s*=\s*pytest\.mark\.skip|raise\s+unittest\.SkipTest/,
+      /@pytest\.mark\.(?:skip(?:if(?!\s*\(\s*False\s*(?:,|\))))?|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.skip(?:If|Unless)?\b|pytestmark\s*=\s*pytest\.mark\.skip|raise\s+unittest\.SkipTest/,
   },
   {
     label: "tautological-assertion",
@@ -28,7 +28,7 @@ const INTEGRITY_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   },
   {
     label: "python-tautology",
-    pattern: /\bassert\s+True\b(?!\s*==)|\bself\.assertTrue\s*\(\s*True\s*\)|\bassert\s+1\s*==\s*1\b|\|\|\s*:/,
+    pattern: /\bassert\s+True\s*(?:==|is)\s*True\b|\bassert\s+False\s*(?:==|is)\s*False\b|\bassert\s+True\b(?!\s*(?:==|!=|is\b|in\b|and\b))|\bself\.assertTrue\s*\(\s*True\s*\)|\bassert\s+1\s*==\s*1\b|\|\|\s*:/,
   },
   {
     label: "bypassed-exit-code",

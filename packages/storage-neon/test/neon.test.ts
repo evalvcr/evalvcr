@@ -245,11 +245,22 @@ describe("createHttpSqlExecutor", () => {
 
     const result = await executor.query<{ ok: number }>("SELECT $1::int AS ok", [1]);
     expect(result.rows).toEqual([{ ok: 1 }]);
-    const nonObject = createHttpSqlExecutor({
+    const malformed = async (body: string) => {
+      const executor = createHttpSqlExecutor({
+        connectionString: conn,
+        fetchImpl: (async () => new Response(body, { status: 200 })) as unknown as typeof fetch,
+      });
+      await expect(executor.query("SELECT 1")).rejects.toThrow(/malformed JSON response envelope/);
+    };
+    await malformed("null");
+    await malformed("[]");
+    await malformed(JSON.stringify({ rows: "bad" }));
+    const empty = createHttpSqlExecutor({
       connectionString: conn,
-      fetchImpl: (async () => new Response("null", { status: 200 })) as unknown as typeof fetch,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ rows: [] }), { status: 200 })) as unknown as typeof fetch,
     });
-    await expect(nonObject.query("SELECT 1")).resolves.toEqual({ rows: [], rowCount: 0 });
+    await expect(empty.query("SELECT 1")).resolves.toEqual({ rows: [], rowCount: undefined });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://ep-test-123.us-east-2.aws.neon.tech/sql");

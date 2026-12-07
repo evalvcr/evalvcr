@@ -53,7 +53,7 @@ function fnv1a32Hex(text: string): string {
 }
 
 export function reportToSarif(report: ReportV1, toolVersion = "0.1.2") {
-  const findings = Array.isArray(report.findings) ? report.findings : collectReportFindings(report);
+  const findings = collectReportFindings(report);
   const rulesMap = new Map<string, {
     id: string;
     name: string;
@@ -2113,7 +2113,7 @@ export function mountPlayground(root: HTMLElement): void {
         const spec = buildBadgeSpecFromArtifact(
           state.artifact,
           state.badgeLabel,
-          { ignoreResponse: state.ignoreResponseDiffs }
+          { ignoreResponse: state.ignoreResponseDiffs, customActualCassette: state.customActualCassette }
         );
         const svg = generateSvgBadge(spec);
         const img = root.querySelector<HTMLImageElement>(".badge-canvas img");

@@ -629,6 +629,7 @@ function handleScrub(
   const files = positionals.flatMap((p) => collectCassetteFiles(p));
   const dirty: string[] = [];
   const results: Array<{ file: string; changed: boolean; redactedCount: number }> = [];
+  const pendingWrites: Array<{ file: string; serialized: string }> = [];
   for (const file of files) {
     let parsed: unknown;
     try {
@@ -657,8 +658,11 @@ function handleScrub(
       redactedCount: scrubbed.scrubbing.redactedCount,
     });
     if (!check && write && changed) {
-      writeFileSync(file, serialized, "utf8");
+      pendingWrites.push({ file, serialized });
     }
+  }
+  for (const item of pendingWrites) {
+    writeFileSync(item.file, item.serialized, "utf8");
   }
 
   if (check) {

@@ -275,14 +275,22 @@ def _redact_url_credentials(text: str) -> tuple[str, int, int]:
 
 
 _URL_QUERY_SECRET_RE = re.compile(
-    r"((?:^|[?&#\n])(?:(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n\"'<>\\()[\],;]+)",
+    r"((?:^|[?&#\n])(?:(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n\"'<>]+)",
     re.I | re.ASCII | re.M,
 )
-_EXPLICIT_QUERY_SECRET_RE = re.compile(
-    r"^(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)$",
-    re.I | re.ASCII,
-)
-_GENERIC_QUERY_SECRET_PREFIXES = ("AIza", "sk-", "pk_", "ghp_", "glpat-", "xox")
+
+
+def _trim_query_secret_value(value: str, followed_by_quote: bool) -> str:
+    end = len(value)
+    if end > 0 and followed_by_quote and value[end - 1] == "\\":
+        end -= 1
+    opens = value[:end].count("(")
+    closes = value[:end].count(")")
+    while end > 0 and value[end - 1] == ")" and opens < closes:
+        end -= 1
+        closes -= 1
+    return value[:end]
+
 
 _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=:-]{16,}", re.I | re.ASCII),
@@ -498,11 +506,13 @@ def scrub_text_detailed(text: str) -> ScrubTextDetailedResult:
     if "=" in current or "%3d" in current.lower():
         def _replace_query(match: re.Match[str]) -> str:
             nonlocal redacted_count
-            if match.group(2) in (REDACTED_SECRET, REDACTED_PII):
+            followed = match.end() < len(current) and current[match.end()] == '"'
+            secret = _trim_query_secret_value(match.group(2), followed)
+            if not secret or secret in (REDACTED_SECRET, REDACTED_PII):
                 return match.group(0)
             redacted_count += 1
             _record_rule(rules_applied, "url-query-secret")
-            return f"{match.group(1)}{REDACTED_SECRET}"
+            return f"{match.group(1)}{REDACTED_SECRET}{match.group(2)[len(secret):]}"
 
         current = _URL_QUERY_SECRET_RE.sub(_replace_query, current)
 
@@ -853,18 +863,13 @@ def scrub_cassette(cassette: dict[str, Any]) -> dict[str, Any]:
         updated = copy.deepcopy(interaction)
         updated["request"] = req_res.value
         updated["response"] = resp_res.value
-        request_changed = json.dumps(interaction.get("request"), sort_keys=True, default=str) != json.dumps(
-            req_res.value, sort_keys=True, default=str
-        )
-        fingerprint = interaction.get("fingerprint")
-        if request_changed or not isinstance(fingerprint, str) or len(fingerprint) != 64:
-            from evalvcr.cassette import compute_fingerprint
+        from evalvcr.cassette import compute_fingerprint
 
-            fingerprint = compute_fingerprint(
-                str(interaction.get("kind") or ""),
-                str(interaction.get("provider") or ""),
-                req_res.value if isinstance(req_res.value, dict) else {},
-            )
+        fingerprint = compute_fingerprint(
+            str(interaction.get("kind") or ""),
+            str(interaction.get("provider") or ""),
+            req_res.value if isinstance(req_res.value, dict) else {},
+        )
         updated["fingerprint"] = fingerprint
         if merged_fields:
             updated["scrubbedFields"] = merged_fields

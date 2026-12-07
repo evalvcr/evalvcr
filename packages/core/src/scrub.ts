@@ -1,7 +1,7 @@
 // packages/core/src/scrub.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic 7-step ASCII scrubber
 
-import { canonicalJson, computeFingerprintFromScrubbed } from "./schemas.js";
+import { computeFingerprintFromScrubbed } from "./schemas.js";
 import type { CassetteV1 } from "./types.js";
 
 export const REDACTED_SECRET = "[REDACTED:SECRET]";
@@ -405,11 +405,26 @@ function redactUrlCredentials(
 }
 
 const URL_QUERY_SECRET_RE =
-  /((?:^|[?&#\n])(?:(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n"'<>\\()[\],;]+)/gi;
+  /((?:^|[?&#\n])(?:(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n"'<>]+)/gi;
 
-const EXPLICIT_QUERY_SECRET_RE =
-  /^(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)$/i;
-const GENERIC_QUERY_SECRET_PREFIXES = ["AIza", "sk-", "pk_", "ghp_", "glpat-", "xox"];
+function trimQuerySecretValue(value: string, followedByQuote: boolean): string {
+  let end = value.length;
+  if (end > 0 && followedByQuote && value.charCodeAt(end - 1) === 92) {
+    end -= 1;
+  }
+  let open = 0;
+  let close = 0;
+  for (let i = 0; i < end; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 40) open += 1;
+    else if (code === 41) close += 1;
+  }
+  while (end > 0 && value.charCodeAt(end - 1) === 41 && open < close) {
+    end -= 1;
+    close -= 1;
+  }
+  return value.slice(0, end);
+}
 
 const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
   /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=:-]{16,}/gi,
@@ -603,11 +618,14 @@ export function scrubTextDetailed(input: string): ScrubTextDetailedResult {
 
   // Step 3b: URL query / fragment secret parameters
   if (current.includes("=") || current.toLowerCase().includes("%3d")) {
-    current = current.replace(URL_QUERY_SECRET_RE, (full, prefix: string, val: string) => {
-      if (val === REDACTED_SECRET || val === REDACTED_PII) return full;
+    current = current.replace(URL_QUERY_SECRET_RE, (full, prefix: string, val: string, offset: number, source: string) => {
+      const secret = trimQuerySecretValue(val, source.charCodeAt(offset + full.length) === 34);
+      if (!secret || secret === REDACTED_SECRET || secret === REDACTED_PII) {
+        return full;
+      }
       redactedCount += 1;
       recordRule(rulesApplied, "url-query-secret");
-      return `${prefix}${REDACTED_SECRET}`;
+      return `${prefix}${REDACTED_SECRET}${val.slice(secret.length)}`;
     });
   }
 
@@ -1014,10 +1032,11 @@ export function scrubCassette(cassette: CassetteV1): CassetteV1 {
     const mergedFields = Array.from(
       new Set([...existingFields, ...reqRes.scrubbedFields, ...respRes.scrubbedFields])
     );
-    const requestChanged = canonicalJson(interaction.request) !== canonicalJson(reqRes.value);
-    const fingerprint = requestChanged
-      ? computeFingerprintFromScrubbed(interaction.kind, interaction.provider, reqRes.value)
-      : interaction.fingerprint;
+    const fingerprint = computeFingerprintFromScrubbed(
+      interaction.kind,
+      interaction.provider,
+      reqRes.value
+    );
 
     return {
       ...interaction,

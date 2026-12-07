@@ -655,4 +655,29 @@ describe("Markdown PR summary & SVG badge generation", () => {
     expect(envelope).not.toContain("\n");
     expect(createHash("sha256").update(envelope).digest("hex")).toHaveLength(64);
   });
+
+  it("includes trial findings in SARIF when top-level findings are empty", () => {
+    const report = structuredClone(SAMPLE_REPORT_WITH_FINDINGS);
+    report.findings = [];
+    const trial = report.suites[0]?.cases[0]?.trials[0];
+    if (!trial) throw new Error("sample trial missing");
+    trial.scores = [
+      {
+        name: "secretLeakGuard",
+        score: 0,
+        passed: false,
+        findings: [
+          {
+            ruleId: "evalvcr/secret-leak",
+            severity: "error",
+            message: "Secret leaked in trial output.",
+            remediation: "Scrub the secret before recording.",
+            evidence: "[REDACTED:SECRET]",
+          },
+        ],
+      },
+    ];
+    const sarif = reportToSarif(report);
+    expect(sarif.runs[0]?.results.some((result) => result.ruleId === "evalvcr/secret-leak")).toBe(true);
+  });
 });
