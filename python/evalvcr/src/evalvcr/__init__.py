@@ -66,6 +66,8 @@ from evalvcr.scorers import (
     tool_call_accuracy,
     tool_call_count_budget,
     tool_call_order,
+    path_traversal_guard,
+    mcp_tool_poisoning_guard,
 )
 from evalvcr.scrub import (
     REDACTED_PII,
@@ -155,6 +157,8 @@ __all__ = [
     "secret_leak_guard",
     "test_integrity_guard",
     "llm_judge",
+    "path_traversal_guard",
+    "mcp_tool_poisoning_guard",
     "GeminiReplayResponse",
     "wrap_client",
     "wrap_google_genai",

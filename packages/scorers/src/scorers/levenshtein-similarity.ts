@@ -7,6 +7,7 @@ import type { Scorer } from "evalvcr/types";
 export interface LevenshteinSimilarityOptions {
   name?: string;
   caseSensitive?: boolean;
+  /** Minimum similarity required for a passing score. */
   threshold?: number;
 }
 
@@ -46,7 +47,11 @@ export function levenshteinSimilarity(options: LevenshteinSimilarityOptions = {}
       const maxLen = Math.max(a.length, b.length);
       const distance = editDistance(a, b);
       const score = maxLen === 0 ? 1 : 1 - distance / maxLen;
-      return { score, passed: score >= threshold, metadata: { distance, maxLen } };
+      return {
+        score,
+        passed: score >= threshold,
+        metadata: { distance, maxLen, threshold, caseSensitive },
+      };
     },
   });
 }

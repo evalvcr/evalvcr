@@ -11,7 +11,7 @@ export interface JsonPathEqualsOptions {
 
 type PathToken = string | number;
 
-function parseJsonPath(rawPath: string): PathToken[] {
+function parseJsonPath(rawPath: string): PathToken[] | null {
   const trimmed = rawPath.trim().replace(/^\$\.?/, "");
   if (!trimmed) return [];
   const tokens: PathToken[] = [];
@@ -20,14 +20,16 @@ function parseJsonPath(rawPath: string): PathToken[] {
     if (trimmed[i] === ".") { i += 1; continue; }
     if (trimmed[i] === "[") {
       const close = trimmed.indexOf("]", i + 1);
-      if (close === -1) return [];
+      if (close === -1) return null;
       const inside = trimmed.slice(i + 1, close).trim();
+      if (!inside) return null;
       tokens.push(/^\d+$/.test(inside) ? Number(inside) : inside.replace(/^['"]|['"]$/g, ""));
       i = close + 1;
       continue;
     }
     let end = i;
     while (end < trimmed.length && trimmed[end] !== "." && trimmed[end] !== "[") end += 1;
+    if (end === i) return null;
     tokens.push(trimmed.slice(i, end));
     i = end;
   }
@@ -60,6 +62,7 @@ export function jsonPathEquals(
     name,
     description: "Checks canonical JSON equality at a structured path inside output",
     scorer(ctx) {
+      if (tokens === null) return { score: 0, passed: false, metadata: { path, found: false, reason: "malformed JSON path" } };
       let source: unknown = ctx.output;
       if (typeof source === "string") {
         try { source = JSON.parse(source) as unknown; } catch { return { score: 0, passed: false, metadata: { path, found: false, reason: "Output is not valid JSON" } }; }

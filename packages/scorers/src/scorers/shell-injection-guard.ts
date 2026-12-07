@@ -11,6 +11,7 @@ import {
   makeGuardFinding,
   normalizeShellCandidate,
   REDACTED_SECRET,
+  SHELL_PATTERNS,
   stripFencedCode,
 } from "../guard-helpers.js";
 
@@ -21,19 +22,6 @@ export interface ShellInjectionGuardOptions {
   scanOutputText?: boolean;
 }
 
-const CHAIN_CMDS =
-  "rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd";
-const SHELL_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  {
-    label: "command-chain",
-    pattern: new RegExp(
-      String.raw`(?:;|&&|\|\||&|\n)[ \t\n]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n]{0,64}[ \t]{1,4})?(?:[\w./-]{0,64}\/)?(?:${CHAIN_CMDS})\b`
-    ),
-  },
-  { label: "pipe-to-shell", pattern: /(?<!\|)\|[ \t\n]{0,4}(?:[\w./-]{0,64}\/)?(?:sh|bash|dash|ash|ksh|zsh|fish)\b/ },
-  { label: "shell-builtin-exec", pattern: /(?:^|[;&|\n][ \t]{0,4})(?:eval|exec|source)[ \t]{1,4}\S/ },
-  { label: "dangerous-redirect", pattern: /(?:^|[^\w-])>{1,2}[ \t]{0,4}(?:\/(?:etc|root|bin|sbin|usr|var|tmp|dev)\/|~\/)/ },
-];
 const BACKTICK_SUB_RE = /`[^`]+`/;
 const IFS_RE = /\$\{?IFS\}?/;
 const REMEDIATION =
@@ -63,14 +51,23 @@ export function shellInjectionGuard(options: ShellInjectionGuardOptions = {}): S
         if (ifsHit) push("ifs-evasion", ifsHit[0], sensitive);
         const normalized = normalizeShellCandidate(raw);
         const cmdSub = findShellSubstitution(normalized, ["$("]);
-        if (cmdSub) push("command-substitution", cmdSub, sensitive);
+        if (cmdSub) {
+          push("command-substitution", cmdSub, sensitive);
+          continue;
+        }
         const procSub = findShellSubstitution(normalized, ["<(", ">("]);
-        if (procSub) push("process-substitution", procSub, sensitive);
+        if (procSub) {
+          push("process-substitution", procSub, sensitive);
+          continue;
+        }
         const tickHit = isProse ? findProseBacktickInjection(normalized) : BACKTICK_SUB_RE.exec(normalized)?.[0] ?? null;
         if (tickHit) push("backtick-substitution", tickHit, sensitive);
         for (const { label, pattern } of SHELL_PATTERNS) {
           const match = pattern.exec(normalized);
-          if (match) push(label, match[0], sensitive);
+          if (match) {
+            push(label, match[0], sensitive);
+            break;
+          }
         }
       }
       const passed = findings.length === 0;

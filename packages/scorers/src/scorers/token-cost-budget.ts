@@ -44,7 +44,7 @@ export function tokenCostBudget(options: TokenCostBudgetOptions): Scorer {
       return {
         score,
         passed: withinTokens && withinCost,
-        metadata: { totalTokens, maxTokens, costUsd, maxCostUsd },
+        metadata: { totalTokens, maxTokens, costUsd, maxCostUsd, tokenScore, costScore },
       };
     },
   });

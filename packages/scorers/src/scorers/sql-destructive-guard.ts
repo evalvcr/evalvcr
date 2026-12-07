@@ -17,15 +17,17 @@ export interface SqlDestructiveGuardOptions {
   severity?: FindingSeverity;
 }
 
-const IDENT = String.raw`[A-Za-z0-9_."` + "`" + String.raw`\[\]-]{1,128}`;
+const SQL_WORD = "[A-Za-z_][A-Za-z0-9_]*";
+const SQL_QUOTED = '(?:"(?:""|[^"])*"|`(?:``|[^`])*`|\\[(?:\\]\\]|[^\\]])*\\])';
+const IDENT = `(?:${SQL_QUOTED}|${SQL_WORD})(?:\\s*\\.\\s*(?:${SQL_QUOTED}|${SQL_WORD}))?`;
 const SQL_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  { label: "drop-statement", pattern: /\bDROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX)\b/i },
+  { label: "drop-statement", pattern: /\bDROP\s+(?:TEMPORARY\s+)?(?:TABLE|DATABASE|SCHEMA|INDEX)\b/i },
   { label: "truncate-table", pattern: new RegExp(String.raw`\bTRUNCATE\s+(?:TABLE\s+)?${IDENT}`, "i") },
   { label: "alter-drop", pattern: new RegExp(String.raw`\bALTER\s+TABLE\s+${IDENT}\s+DROP\b`, "i") },
 ];
-const DELETE_RE = new RegExp(String.raw`\bDELETE\s+FROM\s+${IDENT}`, "i");
+const DELETE_RE = new RegExp(String.raw`\bDELETE\s+(?:ONLY\s+)?FROM\s+${IDENT}`, "i");
 const UPDATE_RE = new RegExp(
-  String.raw`\bUPDATE\s+${IDENT}(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]{0,63})?\s+SET\b`,
+  String.raw`\bUPDATE\s+(?:OR\s+(?:REPLACE|ROLLBACK|ABORT|FAIL|IGNORE)\s+)?${IDENT}(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]{0,63})?\s+SET\b`,
   "i"
 );
 const REMEDIATION =

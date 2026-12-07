@@ -14,6 +14,8 @@ import {
   levenshteinSimilarity,
   llmJudge,
   noDuplicateToolCalls,
+  mcpToolPoisoningGuard,
+  pathTraversalGuard,
   piiLeakGuard,
   promptInjectionGuard,
   regexMatch,
@@ -31,9 +33,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCORERS_DIR = join(__dirname, "..", "src", "scorers");
 
 describe("@evalvcr/scorers ergonomics & line-count invariant", () => {
-  it("keeps all 19 atomic scorer modules between 40 and 80 lines", () => {
+  it("keeps all 21 atomic scorer modules between 40 and 80 lines", () => {
     const files = readdirSync(SCORERS_DIR).filter((f) => f.endsWith(".ts"));
-    expect(files).toHaveLength(19);
+    expect(files).toHaveLength(21);
     for (const file of files) {
       const content = readFileSync(join(SCORERS_DIR, file), "utf8");
       const lines = content.trimEnd().split(/\r?\n/).length;
@@ -51,6 +53,8 @@ describe("core deterministic scorers", () => {
     expect(
       (await strict.score({ input: "q", output: { b: 2, a: 1 }, expected: { a: 1, b: 2 } })).score
     ).toBe(1);
+    expect((await strict.score({ input: "q", output: { ok: "true" }, expected: { ok: true } })).score).toBe(0);
+    expect((await strict.score({ input: "q", output: ["a,b"], expected: ["a", "b"] })).score).toBe(0);
 
     const relaxed = exactMatch({ trim: true, caseSensitive: false });
     expect((await relaxed.score({ input: "q", output: "  HELLO ", expected: "hello" })).score).toBe(1);

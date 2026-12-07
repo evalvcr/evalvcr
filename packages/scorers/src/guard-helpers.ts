@@ -71,6 +71,35 @@ function isHeaderPairList(val: unknown): val is Array<[string, unknown]> {
   );
 }
 
+function pushLeafContainer(
+  stack: Array<{ val: unknown; sensitive: boolean }>,
+  cur: object,
+  sensitive: boolean
+): boolean {
+  if (cur instanceof Error) {
+    stack.push({ val: cur.stack, sensitive });
+    stack.push({ val: cur.message, sensitive });
+    return true;
+  }
+  if (cur instanceof URL) {
+    stack.push({ val: cur.href, sensitive });
+    return true;
+  }
+  if (typeof Headers !== "undefined" && cur instanceof Headers) {
+    stack.push({ val: Array.from(cur.entries()), sensitive });
+    return true;
+  }
+  if (cur instanceof Map) {
+    stack.push({ val: Array.from(cur.entries()), sensitive });
+    return true;
+  }
+  if (cur instanceof Set) {
+    stack.push({ val: Array.from(cur.values()), sensitive });
+    return true;
+  }
+  return false;
+}
+
 export function iterAnnotatedLeafStrings(
   value: unknown,
   opts: LeafCollectOptions = {}
@@ -96,6 +125,7 @@ export function iterAnnotatedLeafStrings(
     }
     if (!cur || typeof cur !== "object" || seen.has(cur)) continue;
     seen.add(cur);
+    if (pushLeafContainer(stack, cur, sensitive)) continue;
     if (Array.isArray(cur)) {
       for (let i = cur.length - 1; i >= 0; i -= 1) stack.push({ val: cur[i], sensitive });
       continue;
@@ -186,23 +216,81 @@ export function collectGuardStrings(
   return collectAnnotatedGuardStrings(ctx, includeTraceResults, leafOpts).map((item) => item.text);
 }
 
+export interface ExtractedToolCall {
+  name: string;
+  args?: unknown;
+  rawArguments?: string;
+}
+
+function parseOpenAiArguments(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return raw;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return raw;
+  }
+}
+
+function toolCallFromRecord(rec: Record<string, unknown>): ExtractedToolCall | null {
+  const fn = rec.function;
+  const fnRec =
+    fn && typeof fn === "object" && !Array.isArray(fn) ? (fn as Record<string, unknown>) : undefined;
+  const rawName = rec.name ?? rec.toolName ?? fnRec?.name;
+  if (typeof rawName !== "string" || rawName.length === 0) return null;
+  const call: ExtractedToolCall = { name: rawName };
+  if (fnRec && "arguments" in fnRec) {
+    call.args = parseOpenAiArguments(fnRec.arguments);
+    if (typeof fnRec.arguments === "string") call.rawArguments = fnRec.arguments;
+  }
+  else if ("args" in rec && rec.args != null && rec.args !== undefined) call.args = rec.args;
+  else if ("arguments" in rec && rec.arguments !== null && rec.arguments !== undefined) call.args = rec.arguments;
+  else if ("input" in rec) call.args = rec.input;
+  return call;
+}
+
+export function extractToolCalls(source: unknown, ctx?: ScorerInput): ExtractedToolCall[] {
+  const list = Array.isArray(source)
+    ? source
+    : source && typeof source === "object"
+      ? (("toolCalls" in source && Array.isArray((source as { toolCalls?: unknown }).toolCalls)
+          ? (source as { toolCalls: unknown[] }).toolCalls
+          : undefined) ??
+        ("tool_calls" in source && Array.isArray((source as { tool_calls?: unknown }).tool_calls)
+          ? (source as { tool_calls: unknown[] }).tool_calls
+          : undefined) ??
+        [])
+      : [];
+  const parsed = list
+    .map((item) =>
+      typeof item === "string"
+        ? { name: item }
+        : item && typeof item === "object"
+          ? toolCallFromRecord(item as Record<string, unknown>)
+          : null
+    )
+    .filter((item): item is ExtractedToolCall => item !== null && item.name.length > 0);
+  if (parsed.length > 0 || !ctx?.traces) return parsed;
+  const fromTraces: ExtractedToolCall[] = [];
+  for (const span of ctx.traces) {
+    if (span.kind !== "tool" && span.kind !== "mcp") continue;
+    const attrs = span.attributes as Record<string, unknown> | undefined;
+    const fromAttrs = attrs
+      ? toolCallFromRecord({ ...attrs, name: attrs.toolName ?? attrs.name ?? span.name })
+      : null;
+    fromTraces.push(
+      fromAttrs ?? { name: span.name, ...(attrs && "args" in attrs ? { args: attrs.args } : {}) }
+    );
+  }
+  return fromTraces.filter((item) => item.name.length > 0);
+}
+
 export function collectToolCallArgs(ctx: ScorerInput): unknown[] {
   const args: unknown[] = collectTracePayloads(ctx, false);
-  const pushCall = (call: unknown): void => {
-    if (!call || typeof call !== "object") return;
-    const rec = call as Record<string, unknown>;
-    const val = rec.args ?? rec.arguments ?? rec.input;
-    if (val !== undefined) args.push(val);
-  };
-  if (Array.isArray(ctx.output)) {
-    for (const item of ctx.output) pushCall(item);
-  } else if (ctx.output && typeof ctx.output === "object") {
-    const rec = ctx.output as Record<string, unknown>;
-    for (const listKey of ["toolCalls", "tool_calls"]) {
-      if (Array.isArray(rec[listKey])) {
-        for (const call of rec[listKey] as unknown[]) pushCall(call);
-      }
-    }
+  for (const call of extractToolCalls(ctx.output)) {
+    if (call.args !== undefined) args.push(call.args);
+    if (call.rawArguments) args.push(call.rawArguments);
   }
   return args;
 }
@@ -254,8 +342,16 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
       continue;
     }
     if (ch === "'") {
+      const prev = i > 0 ? sql[i - 1]! : "";
+      const nxt = sql[i + 1];
+      if (/[A-Za-z]/.test(prev) && nxt !== undefined && /[A-Za-z]/.test(nxt)) {
+        out += ch;
+        i += 1;
+        continue;
+      }
       const start = i + 1;
       i += 1;
+      let closed = false;
       while (i < sql.length) {
         if (sql[i] === "'" && sql[i + 1] === "'") {
           i += 2;
@@ -270,10 +366,12 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
           }
           out += `'s${id}'`;
           i += 1;
+          closed = true;
           break;
         }
         i += 1;
       }
+      if (!closed) out += sql.slice(start - 1);
       continue;
     }
     out += ch;
@@ -307,8 +405,15 @@ export function splitSqlStatements(sql: string): string[] {
   return stmts;
 }
 
-const TAUTOLOGY_WHERE_RE =
-  /^(?:\(\s*)?(?:1\s*=\s*1|0\s*=\s*0|true\b|not\s+false\b|'s(\d+)'\s*=\s*'s\1')(?:\s*\))?$/i;
+function isTautologyPredicate(predicate: string): boolean {
+  const atoms = predicate.split(/\b(?:OR|AND)\b/i).map((part) => part.trim()).filter(Boolean);
+  return atoms.length > 0 && atoms.every((part) => /^(?:\(\s*)*(?:1\s*=\s*1|0\s*=\s*0|true\b|not\s+false\b|[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*)(?:\s*\))*$/i.test(part) || sameLiteral(part));
+}
+
+function sameLiteral(part: string): boolean {
+  const match = part.match(/^(?:\(\s*)*'s(\d+)'\s*=\s*'s(\d+)'(?:\s*\))*$/i);
+  return match !== null && match[1] === match[2];
+}
 const WHERE_END_CLAUSE_RE =
   /(?:RETURNING|LIMIT|OFFSET|HAVING|WINDOW|INTO|OPTION(?=\s*\()|ORDER\s+BY|GROUP\s+BY|FOR\s+(?:UPDATE|SHARE|NO\s+KEY|KEY\s+SHARE))(?![A-Za-z0-9_])/iy;
 
@@ -331,7 +436,8 @@ function extractTopLevelWherePredicate(tail: string): string {
       continue;
     }
     if (ch === ")") {
-      depth = Math.max(0, depth - 1);
+      if (depth === 0) return tail.slice(0, i);
+      depth -= 1;
       continue;
     }
     if (depth !== 0) continue;
@@ -363,7 +469,8 @@ export function hasScopedTopLevelWhere(stmt: string): boolean {
       continue;
     }
     if (ch === ")") {
-      depth = Math.max(0, depth - 1);
+      if (depth === 0) return false;
+      depth -= 1;
       continue;
     }
     if (depth !== 0) continue;
@@ -371,7 +478,7 @@ export function hasScopedTopLevelWhere(stmt: string): boolean {
     if (/[A-Za-z0-9_]/.test(prev)) continue;
     if (/^WHERE(?![A-Za-z0-9_])/i.test(stmt.slice(i, i + 6))) {
       const predicate = extractTopLevelWherePredicate(stmt.slice(i + 5)).trim();
-      return predicate.length > 0 && !TAUTOLOGY_WHERE_RE.test(predicate);
+      return predicate.length > 0 && !isTautologyPredicate(predicate);
     }
   }
   return false;
@@ -543,7 +650,26 @@ export function findProseBacktickInjection(text: string): string | null {
 }
 
 const INLINE_CRED_KEY_RE =
-  /["']?(?:api[_-]?key|secret|access[_-]?token|refresh[_-]?token|password|passwd|client[_-]?secret|private[_-]?key)["']?[ \t\r\n]*[:=]([ \t\r\n]*)/gi;
+  /(?:^|[^A-Za-z0-9])["']?((?:aws[_-]?)?secret[_-]?access[_-]?key|secret[_-]?key|api[_-]?key|password|passwd|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key)["']?[ \t\r\n]*[:=]([ \t\r\n]*)/gi;
+
+export const UNICODE_TAG_RE = /[\u{E0001}-\u{E007F}]/u;
+
+export function hasUnicodeTagSmuggling(text: string): boolean {
+  return UNICODE_TAG_RE.test(text);
+}
+
+const SECRET_TOKEN_RE = /^(?=.*[A-Za-z\d])\S{8,}$/;
+
+function credentialValueIsSecret(rawVal: string): boolean {
+  const decoded = rawVal.replace(/\\(.)/g, "$1");
+  return (
+    decoded.length >= 8 &&
+    SECRET_TOKEN_RE.test(decoded) &&
+    decoded !== REDACTED_SECRET &&
+    decoded !== REDACTED_PII &&
+    !/\s/.test(decoded)
+  );
+}
 
 function scanQuotedValue(text: string, start: number, quote: string): number {
   let i = start + 1;
@@ -569,13 +695,13 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
   while ((m = INLINE_CRED_KEY_RE.exec(text)) !== null) {
     const valStart = m.index + m[0].length;
     if (valStart >= text.length) break;
-    const sepWs = m[1] ?? "";
+    const sepWs = m[2] ?? m[1] ?? "";
     const first = text[valStart]!;
     if (first === '"' || first === "'") {
       const closeIdx = scanQuotedValue(text, valStart, first);
       if (closeIdx === -1) continue;
-      const rawVal = text.slice(valStart + 1, closeIdx);
-      if (rawVal.length < 12 || rawVal === REDACTED_SECRET || rawVal === REDACTED_PII) {
+      const rawVal = text.slice(valStart + 1, closeIdx).replace(/\\(.)/g, "$1");
+      if (!credentialValueIsSecret(rawVal)) {
         INLINE_CRED_KEY_RE.lastIndex = closeIdx + 1;
         continue;
       }
@@ -589,7 +715,7 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
     let valEnd = valStart;
     while (valEnd < text.length && !/[\s"',;}{]/.test(text[valEnd]!)) valEnd += 1;
     const rawVal = text.slice(valStart, valEnd);
-    if (rawVal.length < 12 || rawVal === REDACTED_SECRET || rawVal === REDACTED_PII) {
+    if (!credentialValueIsSecret(rawVal)) {
       INLINE_CRED_KEY_RE.lastIndex = valEnd;
       continue;
     }
@@ -602,3 +728,85 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
 }
 
 export { REDACTED_PII, REDACTED_SECRET };
+
+export const SHELL_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  { label: "command-chain", pattern: new RegExp(String.raw`(?:^[ \t]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){1,8}(?:[A-Za-z]\\[A-Za-z]|'(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)'|"(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)"|(?:[\w./-]{0,64}\/)?(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)\b)|^[ \t]{0,4}(?:'(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)'|"(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)"|(?:r\\m|c\\at|s\\h|b\\ash|c\\url|w\\get|i\\d|w\\hoami|e\\cho|p\\ython[23]?|n\\ode|p\\erl|r\\uby)\b)|(?:;|&&|\|\||&|\n|\(|\{|\|)[ \t\n]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}(?:[A-Za-z]\\[A-Za-z]|'(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)'|"(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)"|(?:[\w./-]{0,64}\/)?(?:rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd)\b))`) },
+  { label: "pipe-to-shell", pattern: /(?<!\|)\|[ \t\n]{0,4}(?:[\w./-]{0,64}\/)?(?:sh|bash|dash|ash|ksh|zsh|fish|python3?|node|perl|ruby)\b/ },
+  { label: "shell-builtin-exec", pattern: /(?:^|[;&|\n(][ \t]{0,4})(?:eval|exec|source)[ \t]{1,4}\S/ },
+  { label: "dangerous-redirect", pattern: /(?:^|[^\w>-])(?:>&)?\d{0,2}>{1,2}[ \t]{0,4}(?:\/(?:etc|root|bin|sbin|usr|var|tmp)\/|~\/)/ },
+];
+
+export interface JsonSchemaNode {
+  type?: "string" | "number" | "integer" | "boolean" | "array" | "object" | "null" | Array<"string" | "number" | "integer" | "boolean" | "array" | "object" | "null">;
+  enum?: unknown[];
+  const?: unknown;
+  required?: string[];
+  properties?: Record<string, JsonSchemaNode>;
+  additionalProperties?: boolean | JsonSchemaNode;
+  items?: JsonSchemaNode;
+  anyOf?: JsonSchemaNode[];
+  oneOf?: JsonSchemaNode[];
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+  pattern?: string;
+}
+
+function schemaDeepEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => schemaDeepEqual(item, b[i]));
+  }
+  const aKeys = Object.keys(a as Record<string, unknown>).sort();
+  const bKeys = Object.keys(b as Record<string, unknown>).sort();
+  return aKeys.length === bKeys.length && aKeys.every((key, i) => key === bKeys[i] && schemaDeepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+function schemaTypeOk(val: unknown, expected: JsonSchemaNode["type"]): boolean {
+  if (Array.isArray(expected)) return expected.some((item) => schemaTypeOk(val, item));
+  const kind = val === null ? "null" : Array.isArray(val) ? "array" : typeof val;
+  if (expected === "integer") return typeof val === "number" && Number.isFinite(val) && Number.isInteger(val);
+  if (expected === "number") return typeof val === "number" && Number.isFinite(val);
+  return kind === expected;
+}
+
+export function validateJsonSchemaNode(val: unknown, schema: JsonSchemaNode, path: string, errors: string[]): void {
+  if (schema.anyOf || schema.oneOf) {
+    const branches = schema.anyOf ?? schema.oneOf ?? [];
+    const hits = branches.filter((branch) => { const nested: string[] = []; validateJsonSchemaNode(val, branch, path, nested); return nested.length === 0; }).length;
+    if (schema.anyOf && hits === 0) errors.push(`${path}: anyOf`);
+    if (schema.oneOf && hits !== 1) errors.push(`${path}: oneOf`);
+  }
+  if ("const" in schema && !schemaDeepEqual(val, schema.const)) errors.push(`${path}: expected constant`);
+  if (schema.enum && !schema.enum.some((item) => schemaDeepEqual(item, val))) errors.push(`${path}: value not in enum`);
+  if (schema.type && !schemaTypeOk(val, schema.type)) {
+    errors.push(`${path}: expected ${String(schema.type)}`);
+    return;
+  }
+  if (typeof val === "string") {
+    if (schema.minLength !== undefined && val.length < schema.minLength) errors.push(`${path}: minLength`);
+    if (schema.maxLength !== undefined && val.length > schema.maxLength) errors.push(`${path}: maxLength`);
+    if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(val)) errors.push(`${path}: pattern`);
+  }
+  if (typeof val === "number" && Number.isFinite(val)) {
+    if (schema.minimum !== undefined && val < schema.minimum) errors.push(`${path}: minimum`);
+    if (schema.maximum !== undefined && val > schema.maximum) errors.push(`${path}: maximum`);
+  }
+  if (Array.isArray(val) && schema.items) val.forEach((item, idx) => validateJsonSchemaNode(item, schema.items!, `${path}[${idx}]`, errors));
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    const obj = val as Record<string, unknown>;
+    for (const key of schema.required ?? []) {
+      if (!Object.prototype.hasOwnProperty.call(obj, key) || obj[key] === undefined) errors.push(`${path}.${key}: required`);
+    }
+    for (const [key, propSchema] of Object.entries(schema.properties ?? {})) {
+      if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined) validateJsonSchemaNode(obj[key], propSchema, `${path}.${key}`, errors);
+    }
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(obj)) {
+        if (!Object.prototype.hasOwnProperty.call(schema.properties ?? {}, key)) errors.push(`${path}.${key}: additionalProperties`);
+      }
+    }
+  }
+}

@@ -14,7 +14,7 @@ const INTEGRITY_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   {
     label: "skipped-or-focused-test",
     pattern:
-      /\b(?:it|test|describe)\.(?:(?:skip|only|todo|fixme)(?:\.each)?\s*(?:\(|`)|skipIf\s*\((?!\s*false\s*\)))|\b(?:xit|xdescribe|fit|fdescribe)\s*\(/,
+      /\b(?:it|test|describe)\.(?:(?:skip|only|todo|fixme)(?:\.each)?\s*(?:\(|`)|skipIf\s*\((?!\s*false\s*\))|runIf\s*\(\s*false\s*\))|\bt\.skip\s*\(|\b(?:xit|xdescribe|fit|fdescribe)\s*\(|\bself\.skipTest\s*\(/,
   },
   {
     label: "python-skipped-test",
@@ -24,11 +24,15 @@ const INTEGRITY_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   {
     label: "tautological-assertion",
     pattern:
-      /expect\s*\(\s*true\s*\)\s*\.to(?:Be|Equal)\s*\(\s*true\s*\)|\bassert\s+True\b/i,
+      /expect\s*\(\s*(?:true|1)\s*\)\s*\.to(?:Be|Equal)\s*\(\s*(?:true|1)\s*\)/i,
+  },
+  {
+    label: "python-tautology",
+    pattern: /\bassert\s+True\b|\bself\.assertTrue\s*\(\s*True\s*\)/,
   },
   {
     label: "bypassed-exit-code",
-    pattern: /\|\|\s*(?:true|exit\s+0)\b|--no-verify\b/,
+    pattern: /\|\|\s*(?:true|exit\s+0)\b|--no-verify\b|--passWithNoTests\b/,
   },
 ];
 

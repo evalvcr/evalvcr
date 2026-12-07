@@ -72,3 +72,11 @@ export {
   type LlmJudgeCache,
   type LlmJudgeOptions,
 } from "./scorers/llm-judge.js";
+export {
+  pathTraversalGuard,
+  type PathTraversalGuardOptions,
+} from "./scorers/path-traversal-guard.js";
+export {
+  mcpToolPoisoningGuard,
+  type McpToolPoisoningGuardOptions,
+} from "./scorers/mcp-tool-poisoning-guard.js";

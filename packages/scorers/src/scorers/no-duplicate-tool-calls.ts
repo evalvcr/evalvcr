@@ -3,39 +3,13 @@
 
 import { canonicalJson } from "evalvcr/schemas";
 import { createScorer } from "evalvcr/scorer";
-import type { Scorer, ScorerInput } from "evalvcr/types";
+import type { Scorer } from "evalvcr/types";
+import { extractToolCalls } from "../guard-helpers.js";
 
 export interface NoDuplicateToolCallsOptions {
   name?: string;
   maxRepeats?: number;
   ignoreArgs?: boolean;
-}
-
-interface ExtractedCall {
-  name: string;
-  args: unknown;
-}
-
-function extractCalls(ctx: ScorerInput): ExtractedCall[] {
-  const out = ctx.output;
-  const rawList = Array.isArray(out)
-    ? out
-    : out && typeof out === "object" && Array.isArray((out as { toolCalls?: unknown[] }).toolCalls)
-      ? (out as { toolCalls: unknown[] }).toolCalls
-      : [];
-  const parsed = rawList
-    .map((item) => {
-      if (typeof item === "string") return { name: item, args: null };
-      if (!item || typeof item !== "object") return { name: "", args: null };
-      const rec = item as Record<string, unknown>;
-      const toolName = typeof rec.name === "string" ? rec.name : typeof rec.toolName === "string" ? rec.toolName : "";
-      return { name: toolName, args: rec.args ?? rec.arguments ?? rec.input ?? null };
-    })
-    .filter((item) => item.name.length > 0);
-  if (parsed.length > 0 || !ctx.traces) return parsed;
-  return ctx.traces
-    .filter((t) => t.kind === "tool" || t.kind === "mcp")
-    .map((t) => ({ name: t.name, args: t.attributes?.args ?? null }));
 }
 
 export function noDuplicateToolCalls(options: NoDuplicateToolCallsOptions = {}): Scorer {
@@ -47,7 +21,7 @@ export function noDuplicateToolCalls(options: NoDuplicateToolCallsOptions = {}):
     name,
     description: "Flags duplicate tool calls that indicate agent retry loops",
     scorer(ctx) {
-      const calls = extractCalls(ctx);
+      const calls = extractToolCalls(ctx.output, ctx);
       if (calls.length === 0) {
         return { score: 1, passed: true, metadata: { totalCalls: 0, duplicates: 0 } };
       }
@@ -55,7 +29,7 @@ export function noDuplicateToolCalls(options: NoDuplicateToolCallsOptions = {}):
       let duplicateCalls = 0;
       const repeatedTools: string[] = [];
       for (const call of calls) {
-        const key = ignoreArgs ? call.name : `${call.name}:${canonicalJson(call.args)}`;
+        const key = ignoreArgs ? call.name : `${call.name}:${canonicalJson(call.args ?? null)}`;
         const next = (counts.get(key) ?? 0) + 1;
         counts.set(key, next);
         if (next > maxRepeats) {
