@@ -14,21 +14,21 @@ const INTEGRITY_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   {
     label: "skipped-or-focused-test",
     pattern:
-      /\b(?:it|test|describe)\.(?:(?:skip|only|todo|fixme)(?:\.each)?\s*(?:\(|`)|skipIf\s*\((?!\s*false\s*\))|runIf\s*\(\s*false\s*\))|\bt\.skip\s*\(|\b(?:xit|xdescribe|fit|fdescribe)\s*\(|\bself\.skipTest\s*\(/,
+      /\b(?:it|test|describe|xtest|ftest)\.(?:(?:skip|only|todo|fixme)(?:\.each)?\s*(?:\(|`)|skipIf\s*\((?!\s*false\s*\))|runIf\s*\(\s*false\s*\))|\bt\.skip\s*\(|\b(?:xit|xdescribe|fit|fdescribe)\s*\(|\bself\.skipTest\s*\(|\bsuite\.(?:skip|only)\s*\(|\.concurrent\.(?:skip|only)\b|\{\s*skip\s*:\s*true\s*\}/,
   },
   {
     label: "python-skipped-test",
     pattern:
-      /@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.skip\s*\(|@unittest\.skip(?:If|Unless)?\b/,
+      /@pytest\.mark\.(?:skip(?:if(?!\s*\(\s*False))?|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.skip(?:If|Unless)?\b|pytestmark\s*=\s*pytest\.mark\.skip|raise\s+unittest\.SkipTest/,
   },
   {
     label: "tautological-assertion",
     pattern:
-      /expect\s*\(\s*(?:true|1)\s*\)\s*\.to(?:Be|Equal)\s*\(\s*(?:true|1)\s*\)/i,
+      /expect\s*\(\s*(?:true|1)\s*\)\s*\.to(?:Be|Equal)\s*\(\s*(?:true|1)\s*\)|expect\s*\(\s*true\s*\)\s*\.toBeTruthy\s*\(\s*\)/i,
   },
   {
     label: "python-tautology",
-    pattern: /\bassert\s+True\b|\bself\.assertTrue\s*\(\s*True\s*\)/,
+    pattern: /\bassert\s+True\b(?!\s*==)|\bself\.assertTrue\s*\(\s*True\s*\)|\bassert\s+1\s*==\s*1\b|\|\|\s*:/,
   },
   {
     label: "bypassed-exit-code",

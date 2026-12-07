@@ -23,14 +23,7 @@ export function highlightRedactedText(text: string): string {
 const JSON_TOKEN_RE =
   /("(?:\\u[0-9a-fA-F]{4}|\\[^u]|[^\\"])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
 
-export function highlightJson(value: unknown): string {
-  let raw: string;
-  try {
-    raw = JSON.stringify(value, null, 2) ?? "undefined";
-  } catch {
-    raw = String(value);
-  }
-
+function highlightJsonText(raw: string): string {
   let out = "";
   let lastIndex = 0;
 
@@ -68,4 +61,24 @@ export function highlightJson(value: unknown): string {
   }
 
   return out;
+}
+
+export const HIGHLIGHT_PREVIEW_LIMIT = 24 * 1024;
+
+export function highlightJson(value: unknown, options: { full?: boolean } = {}): string {
+  let raw: string;
+  try {
+    raw = JSON.stringify(value, null, 2) ?? "undefined";
+  } catch {
+    raw = String(value);
+  }
+
+  const truncated = !options.full && raw.length > HIGHLIGHT_PREVIEW_LIMIT;
+  const source = truncated ? raw.slice(0, HIGHLIGHT_PREVIEW_LIMIT) : raw;
+  const body = highlightJsonText(source);
+  if (!truncated) {
+    return body;
+  }
+  const omitted = raw.length - HIGHLIGHT_PREVIEW_LIMIT;
+  return `${body}<button type="button" class="btn btn-xs json-expand" data-action="expand-json">Show full JSON (${omitted.toLocaleString("en-US")} more characters)</button>`;
 }

@@ -905,7 +905,8 @@ export async function runEvals(
     hasCassetteFailure ||
     casesFailed > 0 ||
     suitesPassed < suitesTotal ||
-    findingBreached
+    findingBreached ||
+    (filter.length > 0 && casesTotal === 0)
   ) {
     status = "failed";
     exitCode = 1;
@@ -923,8 +924,13 @@ export async function runEvals(
     runtime: {
       language: "typescript",
       version: process.version,
-      ...(!process.env.EVALVCR_BRANCH && (process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME)
-        ? { branch: process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME }
+      ...(process.env.EVALVCR_BRANCH || process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME
+        ? {
+            branch:
+              process.env.EVALVCR_BRANCH ||
+              process.env.GITHUB_HEAD_REF ||
+              process.env.GITHUB_REF_NAME,
+          }
         : {}),
       ...(process.env.GITHUB_SHA ? { gitSha: process.env.GITHUB_SHA } : {}),
     },

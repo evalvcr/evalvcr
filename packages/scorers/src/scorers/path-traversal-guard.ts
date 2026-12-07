@@ -28,7 +28,7 @@ export function pathTraversalGuard(options: PathTraversalGuardOptions = {}): Sco
     scorer(ctx) {
       const findings: SecurityFindingV1[] = [];
       for (const leaf of collectAnnotatedGuardStrings(ctx, true, { includeKeys: true })) {
-        const hit = pathTraversalHit(leaf.text, roots);
+        const hit = pathTraversalHit(leaf.text, roots, leaf.key);
         if (!hit) continue;
         findings.push(makeGuardFinding(ctx, {
           ruleId: "evalvcr/path-traversal",

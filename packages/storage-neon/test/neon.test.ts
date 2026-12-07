@@ -199,6 +199,37 @@ describe("NeonStorageAdapter", () => {
     await adapter.close();
     expect(executor.close).toHaveBeenCalledTimes(1);
   });
+
+  it("dedupes concurrent init and clears the promise after rejection", async () => {
+    let calls = 0;
+    const executor: SqlExecutor = {
+      async query() {
+        calls += 1;
+        if (calls === 1) throw new Error("transient");
+        return { rows: [], rowCount: 0 };
+      },
+    };
+    const adapter = new NeonStorageAdapter({ executor, autoInit: false });
+    await expect(adapter.init()).rejects.toThrow("transient");
+    await adapter.init();
+    await adapter.init();
+    expect(calls).toBeGreaterThan(1);
+  });
+
+  it("trims blank branch and gitSha before fallback", async () => {
+    const { executor, store } = createMockExecutor();
+    const adapter = new NeonStorageAdapter({
+      executor,
+      branch: "fallback-branch",
+      gitSha: "fallbacksha",
+    });
+    const report = makeSampleReport({
+      runtime: { language: "typescript", version: "0.1.0", branch: "  ", gitSha: "  " },
+    });
+    await adapter.saveRun(report);
+    expect(store.get(report.runId)?.branch).toBe("fallback-branch");
+    expect(store.get(report.runId)?.gitSha).toBe("fallbacksha");
+  });
 });
 
 describe("createHttpSqlExecutor", () => {
@@ -214,6 +245,11 @@ describe("createHttpSqlExecutor", () => {
 
     const result = await executor.query<{ ok: number }>("SELECT $1::int AS ok", [1]);
     expect(result.rows).toEqual([{ ok: 1 }]);
+    const nonObject = createHttpSqlExecutor({
+      connectionString: conn,
+      fetchImpl: (async () => new Response("null", { status: 200 })) as unknown as typeof fetch,
+    });
+    await expect(nonObject.query("SELECT 1")).resolves.toEqual({ rows: [], rowCount: 0 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://ep-test-123.us-east-2.aws.neon.tech/sql");

@@ -98,11 +98,33 @@ function extractOpenAIStreamChunk(
   if (evType === "response.output_item.done" || evType === "response.function_call_arguments.done") {
     const item = (rec.item ?? rec) as Record<string, unknown>;
     if (item && (item.type === "function_call" || typeof item.arguments === "string")) {
-      const idx = toolAcc.size;
+      const callKey =
+        typeof rec.call_id === "string"
+          ? rec.call_id
+          : typeof rec.item_id === "string"
+            ? rec.item_id
+            : typeof item.call_id === "string"
+              ? item.call_id
+              : typeof item.id === "string"
+                ? item.id
+                : undefined;
+      let idx = -1;
+      if (callKey) {
+        for (const [k, existing] of toolAcc.entries()) {
+          if (existing.id === callKey) {
+            idx = k;
+            break;
+          }
+        }
+      }
+      if (idx === -1) idx = toolAcc.size;
       const entry = toolAcc.get(idx) ?? { name: "", argsParts: [] };
       if (typeof item.id === "string") entry.id = item.id;
+      else if (callKey) entry.id = callKey;
       if (typeof item.name === "string") entry.name = item.name;
-      if (typeof item.arguments === "string") entry.argsParts.push(item.arguments);
+      if (typeof item.arguments === "string") {
+        entry.argsParts = [item.arguments];
+      }
       toolAcc.set(idx, entry);
     }
   }
@@ -266,9 +288,6 @@ function extractResponsesOutput(res: Record<string, unknown>): {
 } {
   const texts: string[] = [];
   const toolCalls: CassetteToolCall[] = [];
-  if (typeof res.output_text === "string" && res.output_text.length > 0) {
-    texts.push(res.output_text);
-  }
   const output = Array.isArray(res.output) ? res.output : [];
   for (const item of output) {
     if (typeof item !== "object" || item === null) continue;
@@ -280,6 +299,7 @@ function extractResponsesOutput(res: Record<string, unknown>): {
         args: parseToolArgsJson(rec.arguments ?? rec.input),
       });
     }
+    if (typeof rec.text === "string") texts.push(rec.text);
     if (Array.isArray(rec.content)) {
       for (const part of rec.content) {
         if (typeof part !== "object" || part === null) continue;
@@ -288,9 +308,28 @@ function extractResponsesOutput(res: Record<string, unknown>): {
       }
     }
   }
+  if (texts.length === 0 && typeof res.output_text === "string" && res.output_text.length > 0) {
+    texts.push(res.output_text);
+  }
   return {
     ...(texts.length > 0 ? { text: texts.join("") } : {}),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
+  };
+}
+
+function rejectUninterceptedOpenAIMethod(
+  vcr: VCRController,
+  namespace: "chat.completions" | "responses",
+  method: string
+): () => never {
+  const hint =
+    method === "stream"
+      ? `${namespace}.create({ stream: true })`
+      : `${namespace}.create()`;
+  return () => {
+    throw new Error(
+      `evalvcr wrapOpenAI: ${namespace}.${method} is not intercepted in ${vcr.mode} mode. Use ${hint} instead.`
+    );
   };
 }
 
@@ -368,6 +407,16 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
                 ],
               };
             };
+          }
+          if (
+            (compProp === "stream" || compProp === "parse") &&
+            (vcr.mode === "replay" || vcr.mode === "strict")
+          ) {
+            return rejectUninterceptedOpenAIMethod(
+              vcr,
+              "chat.completions",
+              String(compProp)
+            );
           }
           const val = Reflect.get(compTarget, compProp, compReceiver);
           return typeof val === "function" ? val.bind(compTarget) : val;
@@ -455,6 +504,12 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
                 output_text: interaction.response.sdk?.text ?? "",
               };
             };
+          }
+          if (
+            (respProp === "stream" || respProp === "parse") &&
+            (vcr.mode === "replay" || vcr.mode === "strict")
+          ) {
+            return rejectUninterceptedOpenAIMethod(vcr, "responses", String(respProp));
           }
           const val = Reflect.get(respTarget, respProp, respReceiver);
           return typeof val === "function" ? val.bind(respTarget) : val;

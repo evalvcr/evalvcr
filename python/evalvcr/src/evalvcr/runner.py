@@ -155,9 +155,9 @@ def _trace_kind(interaction_kind: str) -> str:
         return "llm"
     if interaction_kind.startswith("mcp."):
         return "mcp"
-    if interaction_kind.startswith("http."):
-        return "http"
-    return "tool"
+    if interaction_kind.startswith("tool."):
+        return "tool"
+    return "custom"
 
 
 def _auto_trace_span(interaction: dict[str, Any]) -> dict[str, Any]:
@@ -165,8 +165,10 @@ def _auto_trace_span(interaction: dict[str, Any]) -> dict[str, Any]:
     request = interaction.get("request") if isinstance(interaction.get("request"), dict) else {}
     sdk = request.get("sdk") if isinstance(request.get("sdk"), dict) else {}
     mcp = request.get("mcp") if isinstance(request.get("mcp"), dict) else {}
+    mcp_params = mcp.get("params") if isinstance(mcp.get("params"), dict) else {}
     body = request.get("body") if isinstance(request.get("body"), dict) else {}
     usage = interaction.get("usage") if isinstance(interaction.get("usage"), dict) else {}
+    response = interaction.get("response") if isinstance(interaction.get("response"), dict) else {}
     attributes: dict[str, Any] = {
         "provider": interaction.get("provider"),
         "target": request.get("target"),
@@ -174,10 +176,12 @@ def _auto_trace_span(interaction: dict[str, Any]) -> dict[str, Any]:
     model = sdk.get("model") or body.get("model")
     if model is not None:
         attributes["model"] = model
-    tool_name = mcp.get("method") or body.get("name") or body.get("tool")
+    tool_name = mcp_params.get("name") or mcp.get("method") or body.get("name") or body.get("tool")
     if tool_name is not None:
         attributes["toolName"] = tool_name
-    arguments = mcp.get("params")
+    arguments = mcp_params.get("arguments")
+    if arguments is None:
+        arguments = mcp.get("params")
     if arguments is None and "arguments" in body:
         arguments = body.get("arguments")
     if arguments is not None:
@@ -188,12 +192,20 @@ def _auto_trace_span(interaction: dict[str, Any]) -> dict[str, Any]:
             for key in ("inputTokens", "outputTokens", "totalTokens")
             if key in usage
         }
+    status = "ok"
+    http_status = response.get("status")
+    if isinstance(http_status, int) and not isinstance(http_status, bool) and http_status >= 400:
+        status = "error"
+    mcp_body = response.get("mcp") if isinstance(response.get("mcp"), dict) else {}
+    if mcp_body.get("error") is not None:
+        status = "error"
     return {
+        "spanId": str(uuid.uuid4()),
         "name": kind or "interaction",
         "kind": _trace_kind(kind),
         "startMs": 0,
         "durationMs": interaction.get("durationMs", 0),
-        "status": "ok",
+        "status": status,
         "attributes": attributes,
     }
 
@@ -458,12 +470,17 @@ def run_evals(
     run_start = time.perf_counter()
     target_suites = list(suites if suites is not None else _registered_suites)
     if filter_pattern:
-        needle = filter_pattern.lower()
+        def _matches(name: str) -> bool:
+            if any(ch in filter_pattern for ch in "*?[]"):
+                return fnmatch.fnmatch(name.lower(), filter_pattern.lower())
+            return filter_pattern.lower() in name.lower()
+
         target_suites = [
             suite
             for suite in target_suites
-            if needle in str(suite.get("name", "")).lower()
-            or needle in str(suite.get("file", "")).lower()
+            if _matches(str(suite.get("name", "")))
+            or _matches(str(suite.get("file", "")))
+            or any(_matches(str(case.get("name", ""))) for case in (suite.get("options", {}).get("data") or []) if isinstance(case, dict))
         ]
 
     eligible_suites = [s for s in target_suites if not s["options"].get("skip")]
@@ -546,6 +563,10 @@ def run_evals(
         )
 
     total_duration = round((time.perf_counter() - run_start) * 1000.0, 2)
+    branch = os.environ.get("EVALVCR_BRANCH") or os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME")
+    git_sha = os.environ.get("GITHUB_SHA") or os.environ.get("EVALVCR_GIT_SHA")
+    cases_total = sum(len(suite.get("cases") or []) for suite in report_suites)
+    has_filter_miss = bool(filter_pattern) and cases_total == 0
     return build_report(
         suites=report_suites,
         mode=mode,
@@ -553,6 +574,8 @@ def run_evals(
         fail_on=fail_on,
         duration_ms=total_duration,
         run_id=run_id,
+        git_sha=git_sha,
+        branch=branch,
         has_unhandled_exception=has_unhandled_exception,
-        has_cassette_failure=has_cassette_failure,
+        has_cassette_failure=has_cassette_failure or has_filter_miss,
     )

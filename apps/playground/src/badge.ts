@@ -2,7 +2,7 @@
 // language: TypeScript | runtime: Browser SPA (ES2022) | dynamic WCAG-AA SVG status/score badge generator
 
 import { computeCassetteDrift } from "./schema";
-import type { LoadedArtifact } from "./types";
+import type { CassetteV1, LoadedArtifact } from "./types";
 
 export interface BadgeSpec {
   label: string;
@@ -27,6 +27,7 @@ function estimateTextWidth(text: string): number {
 
 export interface BadgeArtifactOptions {
   ignoreResponse?: boolean;
+  customActualCassette?: CassetteV1 | null;
 }
 
 export function buildBadgeSpecFromArtifact(
@@ -64,6 +65,23 @@ export function buildBadgeSpecFromArtifact(
   }
 
   if (artifact.kind === "cassette") {
+    if (options.customActualCassette) {
+      const drift = computeCassetteDrift(artifact.cassette, options.customActualCassette, {
+        ignoreResponse: options.ignoreResponse === true,
+      });
+      if (drift.hasDrift) {
+        return {
+          label,
+          message: `drift (${drift.driftedCount + drift.missingCount + drift.extraCount} diffs)`,
+          color: "#be123c",
+        };
+      }
+      return {
+        label,
+        message: `strict match (${drift.matchedCount})`,
+        color: "#047857",
+      };
+    }
     const { cassette } = artifact;
     const count = cassette.interactions.length;
     const redacted = cassette.scrubbing.redactedCount;

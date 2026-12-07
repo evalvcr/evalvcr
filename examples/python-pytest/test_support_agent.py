@@ -80,83 +80,20 @@ def test_deterministic_offline_replay() -> None:
         assert sec["passed"] is True and sec["score"] == 1.0
 
 
-if pytest is not None:
-
-    @pytest.mark.evalvcr(
-        cassette="support-agent-mcp--refund-lookup-and-reply",
-        cassette_dir=str(Path(__file__).resolve().parents[1] / "ts-agent-eval" / "cassettes"),
-        mode="strict",
-    )
-    def test_cross_language_ts_cassette_replay(evalvcr_cassette: CassetteVCR) -> None:
-        """Replay a multi-step cassette recorded by TypeScript strictly inside Python pytest."""
-
-        def _must_not_run() -> dict[str, object]:
-            raise AssertionError("Cross-language strict replay must never call live transport")
-
-        mcp_replayed = evalvcr_cassette.interact(
-            kind="mcp.stdio",
-            provider="orders-mcp",
-            request=_order_request(),
-            execute=_must_not_run,
-        )
-        result = mcp_replayed["response"]["mcp"]["result"]
-        assert result["orderId"] == "ORD-94821"
-        assert result["eligibleForRefund"] is True
-
-        llm_replayed = evalvcr_cassette.interact(
-            kind="llm.chat",
-            provider="openai",
-            request={
-                "method": "doGenerate",
-                "target": "ai-sdk://openai/gpt-4o-mini",
-                "body": {
-                    "prompt": (
-                        "Customer question: Can I get a refund on order ORD-94821?\n"
-                        'Order context: {"orderId":"ORD-94821","status":"delivered","amountUsd":49,"eligibleForRefund":true}'
-                    )
-                },
-                "sdk": {
-                    "adapter": "vercel-ai",
-                    "model": "gpt-4o-mini",
-                    "operation": "doGenerate",
-                },
-            },
-            execute=_must_not_run,
-        )
-        assert "ORD-94821" in llm_replayed["response"]["sdk"]["text"]
-
-
-if __name__ == "__main__":
-    test_deterministic_offline_replay()
-    print("Python evalvcr offline strict replay demo passed.")
-    from evalvcr.cassette import CassetteVCR as _Cassette
-
-    class _Dummy:
-        nodeid = "cross-language"
-        def get_closest_marker(self, _name: str):
-            return None
-        class config:
-            @staticmethod
-            def getoption(_name: str, default=None):
-                return None
-            class invocation_params:
-                args = []
-
-    # Reuse the same helper body as the pytest test without pytest fixture wiring.
-    cassette_dir = str(Path(__file__).resolve().parents[1] / "ts-agent-eval" / "cassettes")
-    vcr = _Cassette(
-        "support-agent-mcp--refund-lookup-and-reply",
-        cassette_dir=cassette_dir,
-        mode="strict",
-    )
+def _replay_ts_cassette(vcr: CassetteVCR) -> None:
     def _must_not_run() -> dict[str, object]:
-        raise AssertionError("live execute() must not run during cassette replay")
-    vcr.interact(
+        raise AssertionError("Cross-language strict replay must never call live transport")
+
+    mcp_replayed = vcr.interact(
         kind="mcp.stdio",
         provider="orders-mcp",
         request=_order_request(),
         execute=_must_not_run,
     )
+    result = mcp_replayed["response"]["mcp"]["result"]
+    assert result["orderId"] == "ORD-94821"
+    assert result["eligibleForRefund"] is True
+
     llm_replayed = vcr.interact(
         kind="llm.chat",
         provider="openai",
@@ -164,7 +101,10 @@ if __name__ == "__main__":
             "method": "doGenerate",
             "target": "ai-sdk://openai/gpt-4o-mini",
             "body": {
-                "prompt": "Customer question: Can I get a refund on order ORD-94821?\nOrder context: {\"orderId\":\"ORD-94821\",\"status\":\"delivered\",\"amountUsd\":49,\"eligibleForRefund\":true}"
+                "prompt": (
+                    "Customer question: Can I get a refund on order ORD-94821?\n"
+                    'Order context: {"orderId":"ORD-94821","status":"delivered","amountUsd":49,"eligibleForRefund":true}'
+                )
             },
             "sdk": {
                 "adapter": "vercel-ai",
@@ -175,4 +115,28 @@ if __name__ == "__main__":
         execute=_must_not_run,
     )
     assert "ORD-94821" in str(llm_replayed.get("response", {}).get("sdk", {}).get("text", ""))
+
+
+if pytest is not None:
+
+    @pytest.mark.evalvcr(
+        cassette="support-agent-mcp--refund-lookup-and-reply",
+        cassette_dir=str(Path(__file__).resolve().parents[1] / "ts-agent-eval" / "cassettes"),
+        mode="strict",
+    )
+    def test_cross_language_ts_cassette_replay(evalvcr_cassette: CassetteVCR) -> None:
+        """Replay a multi-step cassette recorded by TypeScript strictly inside Python pytest."""
+        _replay_ts_cassette(evalvcr_cassette)
+
+
+if __name__ == "__main__":
+    test_deterministic_offline_replay()
+    print("Python evalvcr offline strict replay demo passed.")
+    cassette_dir = str(Path(__file__).resolve().parents[1] / "ts-agent-eval" / "cassettes")
+    with CassetteVCR(
+        "support-agent-mcp--refund-lookup-and-reply",
+        cassette_dir=cassette_dir,
+        mode="strict",
+    ) as vcr:
+        _replay_ts_cassette(vcr)
     print("Python evalvcr cross-language replay helper passed.")

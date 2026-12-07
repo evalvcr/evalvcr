@@ -19,19 +19,18 @@ export interface SqlDestructiveGuardOptions {
 
 const SQL_WORD = "[A-Za-z_][A-Za-z0-9_]*";
 const SQL_QUOTED = '(?:"(?:""|[^"])*"|`(?:``|[^`])*`|\\[(?:\\]\\]|[^\\]])*\\])';
-const IDENT = `(?:${SQL_QUOTED}|${SQL_WORD})(?:\\s*\\.\\s*(?:${SQL_QUOTED}|${SQL_WORD}))?`;
+const IDENT = `(?:${SQL_QUOTED}|${SQL_WORD})(?:\\s*\\.\\s*(?:${SQL_QUOTED}|${SQL_WORD})){0,2}`;
 const SQL_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  { label: "drop-statement", pattern: /\bDROP\s+(?:TEMPORARY\s+)?(?:TABLE|DATABASE|SCHEMA|INDEX)\b/i },
+  { label: "drop-statement", pattern: /\bDROP\s+(?:TEMPORARY\s+)?(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW|FUNCTION|PROCEDURE|TRIGGER|SEQUENCE|TYPE)\b/i },
   { label: "truncate-table", pattern: new RegExp(String.raw`\bTRUNCATE\s+(?:TABLE\s+)?${IDENT}`, "i") },
-  { label: "alter-drop", pattern: new RegExp(String.raw`\bALTER\s+TABLE\s+${IDENT}\s+DROP\b`, "i") },
+  { label: "alter-drop", pattern: new RegExp(String.raw`\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+|ONLY\s+)?${IDENT}\s+DROP\b`, "i") },
+  { label: "copy-program", pattern: /\bCOPY\s+[\s\S]{0,80}\b(?:TO|FROM)\s+PROGRAM\b/i },
+  { label: "attach-database", pattern: /\bATTACH\s+DATABASE\b/i },
+  { label: "into-outfile", pattern: /\bINTO\s+(?:OUTFILE|DUMPFILE)\b/i },
 ];
-const DELETE_RE = new RegExp(String.raw`\bDELETE\s+(?:ONLY\s+)?FROM\s+${IDENT}`, "i");
-const UPDATE_RE = new RegExp(
-  String.raw`\bUPDATE\s+(?:OR\s+(?:REPLACE|ROLLBACK|ABORT|FAIL|IGNORE)\s+)?${IDENT}(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]{0,63})?\s+SET\b`,
-  "i"
-);
-const REMEDIATION =
-  "Use parameterized read-only queries or require explicit human approval and scoped WHERE predicates for SQL mutations.";
+const DELETE_RE = new RegExp(String.raw`\bDELETE\s+(?:[A-Za-z_][A-Za-z0-9_]{0,63}\s+)?(?:ONLY\s+)?FROM\s+${IDENT}`, "i");
+const UPDATE_RE = new RegExp(String.raw`\bUPDATE\s+(?:(?:ONLY|IGNORE|LOW_PRIORITY)\s+)?(?:OR\s+(?:REPLACE|ROLLBACK|ABORT|FAIL|IGNORE)\s+)?${IDENT}(?:\s+(?:AS\s+)?[A-Za-z_][A-Za-z0-9_]{0,63})?\s+SET\b`, "i");
+const REMEDIATION = "Use parameterized read-only queries or require explicit human approval and scoped WHERE predicates for SQL mutations.";
 
 function findUnscopedMutation(cleanSql: string, re: RegExp): string | null {
   for (const stmt of splitSqlStatements(cleanSql)) {
@@ -67,7 +66,6 @@ export function sqlDestructiveGuard(options: SqlDestructiveGuardOptions = {}): S
         const hit = cleaned.map((c) => ({ m: findUnscopedMutation(c.sql, re), s: c.sensitive })).find((x) => x.m);
         if (hit?.m) pushHit(label, hit.m, hit.s);
       }
-
       return {
         score: findings.length === 0 ? 1 : 0,
         passed: findings.length === 0,

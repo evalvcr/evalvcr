@@ -168,7 +168,9 @@ describe("server", () => {
       expect(csp).not.toMatch(/script-src [^;]*unsafe-inline/);
       const script = await fetch(`${handle.url}/app.js`);
       expect(script.status).toBe(200);
-      expect(await script.text()).toContain("function boot");
+      const js = await script.text();
+      expect(js).toContain("function boot");
+      expect(() => new Function(js)).not.toThrow();
     } finally {
       await handle.close();
     }

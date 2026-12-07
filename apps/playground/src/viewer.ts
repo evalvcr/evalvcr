@@ -6,6 +6,7 @@ import { escapeHtml, highlightJson, highlightRedactedText } from "./highlight";
 import { collectReportFindings, generateMarkdownSummary } from "./markdown";
 import { SAMPLE_PRESETS, type SampleId, type SamplePreset } from "./samples";
 import {
+  canonicalJson,
   computeCassetteDrift,
   diffValues,
   parseEvalVcrJson,
@@ -17,10 +18,143 @@ import type {
   CassetteV1,
   FindingSeverity,
   LoadedArtifact,
+  ReportV1,
   TimelineEntry,
 } from "./types";
 
 export { escapeHtml };
+
+const SARIF_SCHEMA_URL =
+  "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json";
+
+function mapSeverityToSarifLevel(severity: FindingSeverity): "error" | "warning" | "note" {
+  if (severity === "error") return "error";
+  if (severity === "warning") return "warning";
+  return "note";
+}
+
+function sarifSecuritySeverity(severity: FindingSeverity): string {
+  if (severity === "error") return "8.0";
+  if (severity === "warning") return "5.0";
+  return "2.0";
+}
+
+function stableRuleText(ruleId: string): string {
+  return `evalvcr: ${ruleId.replace(/^evalvcr\//, "")}`;
+}
+
+function fnv1a32Hex(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0").repeat(4).slice(0, 32);
+}
+
+export function reportToSarif(report: ReportV1, toolVersion = "0.1.2") {
+  const findings = Array.isArray(report.findings) ? report.findings : collectReportFindings(report);
+  const rulesMap = new Map<string, {
+    id: string;
+    name: string;
+    shortDescription: { text: string };
+    help: { text: string };
+    defaultConfiguration: { level: "error" | "warning" | "note" };
+    properties: { tags: string[]; "security-severity": string };
+  }>();
+  for (const finding of findings) {
+    const ruleId = String(finding.ruleId || "evalvcr/finding");
+    const level = mapSeverityToSarifLevel(finding.severity);
+    const rank = level === "error" ? 3 : level === "warning" ? 2 : 1;
+    const existing = rulesMap.get(ruleId);
+    const existingRank = existing
+      ? existing.defaultConfiguration.level === "error"
+        ? 3
+        : existing.defaultConfiguration.level === "warning"
+          ? 2
+          : 1
+      : 0;
+    if (!existing || rank > existingRank) {
+      rulesMap.set(ruleId, {
+        id: ruleId,
+        name: ruleId,
+        shortDescription: { text: stableRuleText(ruleId) },
+        help: { text: String(finding.remediation || "Review finding details and fix.") },
+        defaultConfiguration: { level },
+        properties: {
+          tags: ["security"],
+          "security-severity": sarifSecuritySeverity(finding.severity),
+        },
+      });
+    }
+  }
+  return {
+    $schema: SARIF_SCHEMA_URL,
+    version: "2.1.0" as const,
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "evalvcr",
+            version: String(toolVersion),
+            informationUri: "https://github.com/evalvcr/evalvcr",
+            rules: Array.from(rulesMap.values()),
+          },
+        },
+        results: findings.map((finding) => {
+          const rawFile = typeof finding.file === "string" ? finding.file.replace(/\\/g, "/") : "";
+          const uri = rawFile && !rawFile.includes("..") && !/^[a-zA-Z]:\//.test(rawFile) && !rawFile.startsWith("/")
+            ? rawFile.replace(/^\.\//, "")
+            : "evalvcr.report.json";
+          const ruleId = String(finding.ruleId || "evalvcr/finding");
+          const message = String(finding.message || "Finding detected");
+          const textParts = [message];
+          if (finding.evidence) textParts.push(`Evidence: ${String(finding.evidence)}`);
+          if (finding.remediation) textParts.push(`Remediation: ${String(finding.remediation)}`);
+          return {
+            ruleId,
+            level: mapSeverityToSarifLevel(finding.severity),
+            message: { text: textParts.join(" — ") },
+            locations: [
+              {
+                physicalLocation: {
+                  artifactLocation: { uri },
+                  region: { startLine: 1 },
+                },
+              },
+            ],
+            partialFingerprints: {
+              primaryLocationLineHash: fnv1a32Hex(
+                `${ruleId}\0${uri}\0${finding.suite || ""}\0${finding.caseName || ""}\0${message}`
+              ),
+            },
+            ...(finding.suite || finding.caseName
+              ? {
+                  properties: {
+                    ...(finding.suite ? { suite: String(finding.suite) } : {}),
+                    ...(finding.caseName ? { caseName: String(finding.caseName) } : {}),
+                  },
+                }
+              : {}),
+          };
+        }),
+      },
+    ],
+  };
+}
+
+export async function sha256Hex(text: string): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || typeof TextEncoder === "undefined") return null;
+  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export function fingerprintEnvelope(interaction: CassetteInteractionV1): string {
+  return canonicalJson({ request: interaction.request, response: interaction.response });
+}
 
 type ActiveTab = "timeline" | "diff" | "findings" | "export";
 type SpanFilter = "all" | "llm" | "mcp" | "tool" | "eval" | "http" | "custom" | "error";
@@ -61,6 +195,7 @@ interface PlaygroundState {
   findingFilter: "all" | FindingSeverity;
   spanFilter: SpanFilter;
   spanQuery: string;
+  jsonExpanded: boolean;
   selectedEntryId: string | null;
   badgeLabel: string;
   copyStatus: string;
@@ -235,20 +370,34 @@ export function filterEntries(
     if (!q) {
       return true;
     }
-    let detailText = "";
-    try {
-      detailText = JSON.stringify(entry.detail) ?? "";
-    } catch {
-      detailText = "";
-    }
+    const detailText = cachedDetailSearchText(entry);
     return (
       entry.label.toLowerCase().includes(q) ||
       entry.sublabel.toLowerCase().includes(q) ||
       entry.kind.toLowerCase().includes(q) ||
       entry.id.toLowerCase().includes(q) ||
-      detailText.toLowerCase().includes(q)
+      detailText.includes(q)
     );
   });
+}
+
+const detailSearchCache = new WeakMap<object, string>();
+
+function cachedDetailSearchText(entry: TimelineEntry): string {
+  const detail = entry.detail;
+  if (typeof detail !== "object" || detail === null) {
+    return String(detail ?? "").toLowerCase();
+  }
+  const cached = detailSearchCache.get(detail);
+  if (cached !== undefined) return cached;
+  let hay = "";
+  try {
+    hay = (JSON.stringify(detail) ?? "").toLowerCase();
+  } catch {
+    hay = "";
+  }
+  detailSearchCache.set(detail, hay);
+  return hay;
 }
 
 function sampleDotClass(id: SampleId): string {
@@ -514,7 +663,8 @@ function renderTimelineSection(state: PlaygroundState): string {
             ${ICONS.copy} Copy JSON
           </button>
         </div>
-        <pre class="code-block"><code>${highlightJson(detailForInspector(selected.detail))}</code></pre>
+        <pre class="code-block"><code>${highlightJson(detailForInspector(selected.detail), { full: state.jsonExpanded })}</code></pre>
+        ${isCassetteInteraction(selected.detail) ? renderFingerprintStrip(selected.detail) : ""}
       </div>
     `
     : `<div class="empty-state">Select a span on the left to inspect its payload and attributes.</div>`;
@@ -568,6 +718,36 @@ function renderTimelineSection(state: PlaygroundState): string {
   `;
 }
 
+function renderFingerprintStrip(interaction: CassetteInteractionV1): string {
+  const fingerprint = interaction.fingerprint || "";
+  return `
+    <div class="fp-strip" data-fingerprint="${escapeHtml(fingerprint)}">
+      <span class="fp-strip-label">SHA-256</span>
+      <code class="fp-strip-value">${escapeHtml(fingerprint || "missing")}</code>
+      <span class="fp-verify" data-fp-verify="pending">checking…</span>
+      <button type="button" class="btn btn-xs" data-action="copy-fingerprint">Copy SHA-256</button>
+      <button type="button" class="btn btn-xs" data-action="copy-jcs">Copy JCS envelope</button>
+    </div>
+  `;
+}
+
+function renderDriftFingerprints(
+  expected: string | undefined,
+  actual: string | undefined,
+  drifted: boolean
+): string {
+  if (!expected && !actual) return "";
+  if (!drifted && expected === actual) {
+    return `<div class="diff-body"><button type="button" class="fp-chip" data-action="copy-fp-chip" data-fp="${escapeHtml(expected ?? "")}">SHA-256 ${escapeHtml(expected ?? "")}</button></div>`;
+  }
+  return `
+    <div class="diff-body fp-pair">
+      <button type="button" class="fp-chip" data-action="copy-fp-chip" data-fp="${escapeHtml(expected ?? "")}">expected ${escapeHtml(expected ?? "—")}</button>
+      <button type="button" class="fp-chip" data-action="copy-fp-chip" data-fp="${escapeHtml(actual ?? "")}">actual ${escapeHtml(actual ?? "—")}</button>
+    </div>
+  `;
+}
+
 function renderDiffArtifact(diff: import("./types").EvalVcrDiffV1): string {
   const statusPill = diff.hasDrift
     ? `<span class="status-badge status-err">DRIFT DETECTED \u00b7 ${diff.summary.driftedCount} drifted \u00b7 ${diff.summary.missingCount} missing \u00b7 ${diff.summary.extraCount} extra</span>`
@@ -608,7 +788,7 @@ function renderDiffArtifact(diff: import("./types").EvalVcrDiffV1): string {
               </table>
             </div>
           `
-          : `<div class="diff-body"><span class="fp-chip">SHA-256 ${escapeHtml(entry.expectedFingerprint ?? entry.actualFingerprint ?? "")}</span></div>`;
+          : renderDriftFingerprints(entry.expectedFingerprint, entry.actualFingerprint, entry.status === "drifted");
       return `
         <div class="diff-card">
           <div class="diff-header">
@@ -711,11 +891,7 @@ function renderDriftRows(
               </table>
             </div>
           `
-          : `
-            <div class="diff-body">
-              <span class="fp-chip">SHA-256 ${escapeHtml(entry.expectedFingerprint ?? "")}</span>
-            </div>
-          `;
+          : renderDriftFingerprints(entry.expectedFingerprint, entry.actualFingerprint, entry.status !== "match");
 
       return `
         <div class="diff-card">
@@ -773,6 +949,11 @@ function renderDiffSection(state: PlaygroundState): string {
           </div>
         </div>
         <div class="diff-body">
+          <label class="dropzone compare-dropzone" id="compare-dropzone" tabindex="0">
+            <p class="dropzone-title">Drop actual cassette JSON</p>
+            <p class="dropzone-sub">or paste below. Drop two cassettes anywhere for a drift diff.</p>
+            <input id="compare-file-picker" class="file-input-hidden" type="file" accept=".json,application/json" />
+          </label>
           <label class="sr-only" for="actual-cassette-input">Actual Cassette v1 JSON payload</label>
           <textarea id="actual-cassette-input" class="mono-input" aria-label="Actual Cassette v1 JSON payload" placeholder="Paste actual evalvcr.cassette.v1 JSON here..."></textarea>
         </div>
@@ -850,7 +1031,8 @@ function renderDiffSection(state: PlaygroundState): string {
 
 function renderSecurityFindingsBlock(
   allFindings: ReturnType<typeof collectReportFindings>,
-  findingFilter: PlaygroundState["findingFilter"]
+  findingFilter: PlaygroundState["findingFilter"],
+  report: ReportV1 | null
 ): string {
   const filtered =
     findingFilter === "all"
@@ -873,12 +1055,16 @@ function renderSecurityFindingsBlock(
       : filtered
           .map((f) => {
             const loc = [f.file, f.suite, f.caseName].filter(Boolean).join(" · ");
+            const jump = f.caseName || f.suite
+              ? `<button type="button" class="btn btn-xs" data-action="jump-finding" data-suite="${escapeHtml(f.suite ?? "")}" data-case="${escapeHtml(f.caseName ?? "")}">Jump to span</button>`
+              : "";
             return `
               <div class="finding-card sev-border-${escapeHtml(f.severity)}">
                 <div class="finding-top">
                   <span class="status-badge sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</span>
                   <span class="finding-rule">${escapeHtml(f.ruleId)}</span>
                   ${loc ? `<span class="finding-loc">${escapeHtml(loc)}</span>` : ""}
+                  ${jump}
                 </div>
                 <p class="finding-msg">${escapeHtml(f.message)}</p>
                 ${
@@ -898,7 +1084,10 @@ function renderSecurityFindingsBlock(
         <h3 class="section-title">Security &amp; Integrity Findings (SARIF 2.1.0 Compatible)</h3>
         <div class="section-hint">All evidence snippets are scrubbed before persistence and rendering.</div>
       </div>
-      <div class="filter-pills" role="group" aria-label="Finding severity filters">${filterBtns}</div>
+      <div class="sarif-toolbar">
+        <div class="filter-pills" role="group" aria-label="Finding severity filters">${filterBtns}</div>
+        ${report ? `<div class="btn-group"><button type="button" class="btn btn-xs" data-action="copy-sarif">${ICONS.copy} Copy SARIF</button><button type="button" class="btn btn-primary btn-xs" data-action="download-sarif">${ICONS.download} Download .sarif</button></div>` : ""}
+      </div>
     </div>
     ${cards}
   `;
@@ -923,7 +1112,7 @@ function renderFindingsSection(state: PlaygroundState): string {
     const allFindings = collectReportFindings(report);
     return `
       <div class="tab-content">
-        ${renderSecurityFindingsBlock(allFindings, findingFilter)}
+        ${renderSecurityFindingsBlock(allFindings, findingFilter, report)}
       </div>
     `;
   }
@@ -946,6 +1135,7 @@ function renderFindingsSection(state: PlaygroundState): string {
             <span class="status-badge status-info">SCRUBBING ${c.scrubbing.enabled ? "ENABLED" : "DISABLED"}</span>
             <span class="finding-rule">${escapeHtml(c.name)}</span>
             <span class="finding-loc">${c.scrubbing.redactedCount} redaction(s)</span>
+            <button type="button" class="btn btn-xs" data-action="jump-seq" data-seq="${c.interactions.find((item) => (item.scrubbedFields?.length ?? 0) > 0)?.seq ?? c.interactions[0]?.seq ?? 0}">Jump to seq</button>
           </div>
           <p class="finding-msg">Rules applied: <code>${escapeHtml(c.scrubbing.rulesApplied.join(", ") || "none")}</code></p>
           ${
@@ -969,7 +1159,8 @@ function renderFindingsSection(state: PlaygroundState): string {
     state.companionFindings?.kind === "report"
       ? renderSecurityFindingsBlock(
           collectReportFindings(state.companionFindings.report),
-          findingFilter
+          findingFilter,
+          state.companionFindings.report
         )
       : "";
 
@@ -988,7 +1179,10 @@ function renderFindingsSection(state: PlaygroundState): string {
 }
 
 function renderExportSection(state: PlaygroundState): string {
-  const badgeOptions = { ignoreResponse: state.ignoreResponseDiffs };
+  const badgeOptions = {
+    ignoreResponse: state.ignoreResponseDiffs,
+    customActualCassette: state.customActualCassette,
+  };
   const badgeSpec = buildBadgeSpecFromArtifact(
     state.artifact,
     state.badgeLabel,
@@ -1096,7 +1290,7 @@ function renderKpis(artifact: LoadedArtifact, state: PlaygroundState): string {
         <div class="kpi-cell">
           <div class="kpi-label">Interactions</div>
           <div class="kpi-value">${c.interactions.length}</div>
-          <div class="kpi-sub">${escapeHtml(c.runtime.language)} ${escapeHtml(c.runtime.sdkVersion)}</div>
+          <div class="kpi-sub">${escapeHtml(c.runtime.language)} ${escapeHtml(c.runtime.sdkVersion)}${state.companionFindings?.kind === "report" ? ` · ${collectReportFindings(state.companionFindings.report).length} companion finding(s)` : ""}</div>
         </div>
         <div class="kpi-cell">
           <div class="kpi-label">Redacted</div>
@@ -1216,6 +1410,7 @@ export function mountPlayground(root: HTMLElement): void {
     findingFilter: "all",
     spanFilter: "all",
     spanQuery: "",
+    jsonExpanded: false,
     selectedEntryId: firstInteresting,
     badgeLabel: "evalvcr",
     copyStatus: "",
@@ -1290,6 +1485,7 @@ export function mountPlayground(root: HTMLElement): void {
     state.findingFilter = "all";
     state.spanFilter = "all";
     state.spanQuery = "";
+    state.jsonExpanded = false;
     state.selectedEntryId = pickDefaultEntry(res.artifact);
     state.loaderOpen = false;
     state.activeTab = res.artifact.kind === "drift-pair" || res.artifact.kind === "diff" ? "diff" : "timeline";
@@ -1319,50 +1515,70 @@ export function mountPlayground(root: HTMLElement): void {
           const reader = new FileReader();
           reader.onload = () =>
             resolve(typeof reader.result === "string" ? reader.result : "");
-          reader.onerror = () => reject(reader.error ?? new Error("read failed"));
-          reader.onerror = () => {
-      state.validationErrors = [
-        `Could not read ${file.name}: ${reader.error?.message ?? "read failed"}`,
-      ];
-      state.loaderOpen = true;
-      render();
-    };
-    reader.readAsText(file);
+          reader.onerror = () => reject(reader.error ?? new Error(`Could not read ${file.name}`));
+          reader.readAsText(file);
         });
       void Promise.all([readOne(left), readOne(right)])
         .then(([leftText, rightText]) => {
-          const expected = parseEvalVcrJson(leftText, left.name);
-          const actual = parseEvalVcrJson(rightText, right.name);
-          if (
-            !expected.ok ||
-            expected.artifact.kind !== "cassette" ||
-            !actual.ok ||
-            actual.artifact.kind !== "cassette"
-          ) {
-            if (list[0]) readFileAndLoad(list[0]);
+          const leftParsed = parseEvalVcrJson(leftText, left.name);
+          const rightParsed = parseEvalVcrJson(rightText, right.name);
+          const leftCassette = leftParsed.ok && leftParsed.artifact.kind === "cassette" ? leftParsed.artifact : null;
+          const rightCassette = rightParsed.ok && rightParsed.artifact.kind === "cassette" ? rightParsed.artifact : null;
+          const leftReport = leftParsed.ok && leftParsed.artifact.kind === "report" ? leftParsed.artifact : null;
+          const rightReport = rightParsed.ok && rightParsed.artifact.kind === "report" ? rightParsed.artifact : null;
+          if (leftCassette && rightCassette) {
+            state.validationErrors = [];
+            state.activeSampleId = "custom";
+            state.artifact = {
+              kind: "drift-pair",
+              name: `${leftCassette.cassette.name} vs ${rightCassette.cassette.name}`,
+              expected: leftCassette.cassette,
+              actual: rightCassette.cassette,
+              label: `${left.name} vs ${right.name}`,
+            };
+            state.rawInput = leftText;
+            state.actualCassetteInput = rightText;
+            state.customActualCassette = null;
+            state.companionFindings = null;
+            state.findingFilter = "all";
+            state.spanFilter = "all";
+            state.spanQuery = "";
+            state.jsonExpanded = false;
+            state.loaderOpen = false;
+            state.activeTab = "diff";
+            state.selectedEntryId = pickDefaultEntry(state.artifact);
+            render();
+            setToast("Opened drift pair");
             return;
           }
-          state.validationErrors = [];
-          state.activeSampleId = "custom";
-          state.artifact = {
-            kind: "drift-pair",
-            name: `${expected.artifact.cassette.name} vs ${actual.artifact.cassette.name}`,
-            expected: expected.artifact.cassette,
-            actual: actual.artifact.cassette,
-            label: `${left.name} vs ${right.name}`,
-          };
-          state.rawInput = leftText;
-          state.actualCassetteInput = "";
-          state.customActualCassette = null;
-          state.companionFindings = null;
-          state.findingFilter = "all";
-          state.spanFilter = "all";
-          state.spanQuery = "";
-          state.loaderOpen = false;
-          state.activeTab = "diff";
-          state.selectedEntryId = pickDefaultEntry(state.artifact);
+          const cassette = leftCassette ?? rightCassette;
+          const report = leftReport ?? rightReport;
+          if (cassette && report) {
+            state.validationErrors = [];
+            state.activeSampleId = "custom";
+            state.artifact = cassette;
+            state.rawInput = leftCassette ? leftText : rightText;
+            state.actualCassetteInput = "";
+            state.customActualCassette = null;
+            state.companionFindings = report;
+            state.findingFilter = "all";
+            state.spanFilter = "all";
+            state.spanQuery = "";
+            state.jsonExpanded = false;
+            state.loaderOpen = false;
+            state.activeTab = "timeline";
+            state.selectedEntryId = pickDefaultEntry(cassette);
+            render();
+            setToast(`Loaded ${cassette.label} with companion findings`);
+            return;
+          }
+          state.validationErrors = [
+            `${left.name} and ${right.name} must be two cassettes, or one cassette and one report`,
+          ];
+          if (!leftParsed.ok) state.validationErrors.push(`${left.name} failed to parse`);
+          if (!rightParsed.ok) state.validationErrors.push(`${right.name} failed to parse`);
+          state.loaderOpen = true;
           render();
-          setToast("Opened drift pair");
         })
         .catch((err: unknown) => {
           state.validationErrors = [
@@ -1488,16 +1704,20 @@ export function mountPlayground(root: HTMLElement): void {
       return;
     }
 
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-      if (isTyping) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "[" || e.key === "]") {
+      const tablist = root.querySelector('[role="tablist"]');
+      if (!tablist || !target || !tablist.contains(target)) {
+        return;
+      }
       const order: ActiveTab[] = ["timeline", "diff", "findings", "export"];
       const idx = order.indexOf(state.activeTab);
-      const step = e.key === "ArrowRight" ? 1 : -1;
+      const step = e.key === "ArrowRight" || e.key === "]" ? 1 : -1;
       const next = order[(idx + step + order.length) % order.length];
       if (next && next !== state.activeTab) {
         e.preventDefault();
         state.activeTab = next;
         render();
+        root.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus();
       }
       return;
     }
@@ -1536,17 +1756,25 @@ export function mountPlayground(root: HTMLElement): void {
 
     const companionReport =
       state.companionFindings?.kind === "report" ? state.companionFindings.report : null;
-    const findingsCount =
+    const reportFindings =
       companionReport
-        ? collectReportFindings(companionReport).length
+        ? collectReportFindings(companionReport)
         : state.artifact.kind === "report"
-          ? collectReportFindings(state.artifact.report).length
-          : state.artifact.kind === "cassette"
-            ? state.artifact.cassette.scrubbing.redactedCount
-            : state.artifact.kind === "diff"
-              ? 0
-              : state.artifact.expected.scrubbing.redactedCount +
-                state.artifact.actual.scrubbing.redactedCount;
+          ? collectReportFindings(state.artifact.report)
+          : [];
+    const errorFindingCount = reportFindings.filter((f) => f.severity === "error").length;
+    const findingsCount =
+      reportFindings.length > 0
+        ? reportFindings.length
+        : state.artifact.kind === "cassette"
+          ? state.artifact.cassette.scrubbing.redactedCount
+          : state.artifact.kind === "diff"
+            ? 0
+            : state.artifact.kind === "drift-pair"
+              ? state.artifact.expected.scrubbing.redactedCount +
+                state.artifact.actual.scrubbing.redactedCount
+              : 0;
+    const findingsTabLabel = reportFindings.length > 0 ? "Findings" : "Redacted";
 
     const diffCount =
       state.artifact.kind === "diff"
@@ -1607,7 +1835,7 @@ export function mountPlayground(root: HTMLElement): void {
             <label class="dropzone" id="file-dropzone" tabindex="0">
               <div class="dropzone-icon">${ICONS.upload}</div>
               <p class="dropzone-title">Drop <code>.evalvcr.json</code> or <code>report.json</code></p>
-              <p class="dropzone-sub">Click to browse local files, or drop two cassettes for a drift pair — data never leaves your browser</p>
+              <p class="dropzone-sub">Press Enter or Space to browse, or drop two cassettes for a drift pair — data never leaves your browser</p>
               <input id="file-picker" class="file-input-hidden" type="file" accept=".json,application/json" multiple />
             </label>
             <div>
@@ -1655,13 +1883,18 @@ export function mountPlayground(root: HTMLElement): void {
 
     const waterfallScroll = root.querySelector<HTMLElement>(".waterfall-rows");
     const savedScrollTop = waterfallScroll?.scrollTop ?? 0;
+    const activeEl = document.activeElement;
+    const restoreFocusId =
+      activeEl instanceof HTMLElement && activeEl.id && root.contains(activeEl)
+        ? activeEl.id
+        : "";
 
     root.innerHTML = `
       <div class="drag-overlay" id="window-drag-overlay" aria-hidden="true">
         <div class="drag-overlay-card">
           <div class="dropzone-icon" style="margin:0 auto 10px">${ICONS.upload}</div>
           <h3 style="margin:0 0 4px">Drop evalvcr JSON to inspect</h3>
-          <p class="section-hint" style="margin:0">Cassettes, evaluation reports, or drift pairs are parsed locally in your browser.</p>
+          <p class="section-hint" style="margin:0">Drop two cassettes for a drift diff. Cassettes and reports stay in your browser.</p>
         </div>
       </div>
 
@@ -1721,7 +1954,7 @@ export function mountPlayground(root: HTMLElement): void {
 
         <main class="workbench">
           <div class="tabs-header">
-            <div class="tabs-list" role="tablist" aria-label="Inspector Views">
+            <div class="tabs-list" role="tablist" aria-label="Inspector Views" aria-controls="workbench-panel">
               <button
                 type="button"
                 role="tab"
@@ -1750,7 +1983,7 @@ export function mountPlayground(root: HTMLElement): void {
                 class="tab-btn ${state.activeTab === "findings" ? "active" : ""}"
                 data-tab="findings"
               >
-                ${ICONS.shield} Security <span class="tab-count">${findingsCount}</span>
+                ${ICONS.shield} Security <span class="tab-count ${errorFindingCount > 0 ? "tab-count-err" : ""}">${escapeHtml(findingsTabLabel)} ${findingsCount}</span>
               </button>
               <button
                 type="button"
@@ -1768,7 +2001,7 @@ export function mountPlayground(root: HTMLElement): void {
             </div>
           </div>
 
-          <div role="tabpanel" aria-labelledby="${state.activeTab === "diff" ? "tab-diff" : state.activeTab === "findings" ? "tab-findings" : state.activeTab === "export" ? "tab-export" : "tab-timeline"}">
+          <div id="workbench-panel" role="tabpanel" aria-labelledby="${state.activeTab === "diff" ? "tab-diff" : state.activeTab === "findings" ? "tab-findings" : state.activeTab === "export" ? "tab-export" : "tab-timeline"}">
             ${tabBody}
           </div>
         </main>
@@ -1790,6 +2023,33 @@ export function mountPlayground(root: HTMLElement): void {
     if (nextWaterfall) {
       nextWaterfall.scrollTop = savedScrollTop;
     }
+    if (restoreFocusId) {
+      root.querySelector<HTMLElement>(`#${CSS.escape(restoreFocusId)}`)?.focus();
+    }
+    root.querySelectorAll<HTMLElement>("[data-fp-verify]").forEach((el) => {
+      const wrap = el.closest<HTMLElement>(".fp-strip");
+      const fingerprint = wrap?.dataset.fingerprint ?? "";
+      const visible = filterEntries(
+        getTimelineSummary(state.artifact).entries,
+        state.spanFilter,
+        state.spanQuery
+      );
+      const sel = resolveSelectedEntry(visible, state.selectedEntryId);
+      if (!sel || !isCassetteInteraction(sel.detail)) {
+        el.textContent = "unavailable";
+        return;
+      }
+      void sha256Hex(fingerprintEnvelope(sel.detail)).then((digest) => {
+        if (!digest) {
+          el.textContent = "hash unavailable";
+          return;
+        }
+        const ok = fingerprint.length > 0 && digest === fingerprint;
+        el.textContent = ok ? "verified" : "mismatch";
+        el.classList.toggle("is-ok", ok);
+        el.classList.toggle("is-err", !ok);
+      });
+    });
 
     // Safe textarea hydration
     const pasteBox = root.querySelector<HTMLTextAreaElement>("#json-paste-input");
@@ -1937,7 +2197,6 @@ export function mountPlayground(root: HTMLElement): void {
     const dropzone = root.querySelector<HTMLElement>("#file-dropzone");
     const filePicker = root.querySelector<HTMLInputElement>("#file-picker");
     if (dropzone && filePicker) {
-      dropzone.addEventListener("click", () => filePicker.click());
       dropzone.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -1968,6 +2227,48 @@ export function mountPlayground(root: HTMLElement): void {
           readFiles(files);
           filePicker.value = "";
         }
+      });
+    }
+
+    const compareDrop = root.querySelector<HTMLElement>("#compare-dropzone");
+    const comparePicker = root.querySelector<HTMLInputElement>("#compare-file-picker");
+    if (compareDrop && comparePicker) {
+      compareDrop.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          comparePicker.click();
+        }
+      });
+      compareDrop.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        compareDrop.classList.add("dragover");
+      });
+      compareDrop.addEventListener("dragleave", () => compareDrop.classList.remove("dragover"));
+      const loadCompareFile = (file: File) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          state.actualCassetteInput = typeof reader.result === "string" ? reader.result : "";
+          const box = root.querySelector<HTMLTextAreaElement>("#actual-cassette-input");
+          if (box) box.value = state.actualCassetteInput;
+          setToast(`Loaded ${file.name} as actual cassette`);
+        };
+        reader.onerror = () => {
+          state.validationErrors = [`Could not read ${file.name}`];
+          render();
+        };
+        reader.readAsText(file);
+      };
+      compareDrop.addEventListener("drop", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        compareDrop.classList.remove("dragover");
+        const file = e.dataTransfer?.files?.[0];
+        if (file) loadCompareFile(file);
+      });
+      comparePicker.addEventListener("change", () => {
+        const file = comparePicker.files?.[0];
+        comparePicker.value = "";
+        if (file) loadCompareFile(file);
       });
     }
 
@@ -2008,23 +2309,31 @@ export function mountPlayground(root: HTMLElement): void {
           if (state.artifact.kind === "drift-pair") {
             const expected = state.artifact.actual;
             const actual = state.artifact.expected;
+            const nextLabel = `${expected.name} vs ${actual.name}`;
             state.artifact = {
               ...state.artifact,
               expected,
               actual,
-              name: `${expected.name} vs ${actual.name}`,
+              name: nextLabel,
+              label: nextLabel,
             };
+            state.rawInput = formatJson(expected);
+            state.actualCassetteInput = formatJson(actual);
+            state.selectedEntryId = pickDefaultEntry(state.artifact);
             render();
           } else if (state.artifact.kind === "cassette" && state.customActualCassette) {
             const baseline = state.customActualCassette;
-            const previousLabel = state.artifact.label;
-            state.customActualCassette = state.artifact.cassette;
+            const previous = state.artifact.cassette;
+            state.customActualCassette = previous;
             state.artifact = {
               kind: "cassette",
               cassette: baseline,
-              label: previousLabel,
+              label: baseline.name || state.artifact.label,
             };
+            state.rawInput = formatJson(baseline);
+            state.actualCassetteInput = formatJson(previous);
             state.activeSampleId = "custom";
+            state.selectedEntryId = pickDefaultEntry(state.artifact);
             render();
           }
         } else if (action === "toggle-ignore-response") {
@@ -2063,6 +2372,76 @@ export function mountPlayground(root: HTMLElement): void {
           if (sel) {
             void copyText(formatJson(sel.detail), "Span JSON");
           }
+        } else if (action === "expand-json") {
+          state.jsonExpanded = true;
+          render();
+        } else if (action === "copy-fp-chip") {
+          void copyText(btn.dataset.fp ?? "", "Fingerprint");
+        } else if (action === "copy-fingerprint" || action === "copy-jcs") {
+          const visible = filterEntries(
+            getTimelineSummary(state.artifact).entries,
+            state.spanFilter,
+            state.spanQuery
+          );
+          const sel = resolveSelectedEntry(visible, state.selectedEntryId);
+          if (sel && isCassetteInteraction(sel.detail)) {
+            void copyText(
+              action === "copy-fingerprint" ? sel.detail.fingerprint : fingerprintEnvelope(sel.detail),
+              action === "copy-fingerprint" ? "SHA-256" : "JCS envelope"
+            );
+          }
+        } else if (action === "jump-finding") {
+          const suite = (btn.dataset.suite ?? "").toLowerCase();
+          const caseName = (btn.dataset.case ?? "").toLowerCase();
+          const match = getTimelineSummary(state.artifact).entries.find((entry) => {
+            const hay = `${entry.label} ${entry.sublabel}`.toLowerCase();
+            return (caseName && hay.includes(caseName)) || (suite && hay.includes(suite));
+          });
+          if (match) {
+            state.activeTab = "timeline";
+            state.selectedEntryId = match.id;
+            render();
+            root.querySelector(".wf-row.selected")?.scrollIntoView({ block: "nearest" });
+          } else {
+            setToast("No matching span");
+          }
+        } else if (action === "jump-seq") {
+          const seq = btn.dataset.seq ?? "";
+          const match = getTimelineSummary(state.artifact).entries.find(
+            (entry) => entry.id.startsWith(`seq-${seq}-`) || entry.label.includes(`#${seq}`)
+          );
+          if (match) {
+            state.activeTab = "timeline";
+            state.selectedEntryId = match.id;
+            render();
+            root.querySelector(".wf-row.selected")?.scrollIntoView({ block: "nearest" });
+          }
+        } else if (action === "copy-sarif" || action === "download-sarif") {
+          const report =
+            state.companionFindings?.kind === "report"
+              ? state.companionFindings.report
+              : state.artifact.kind === "report"
+                ? state.artifact.report
+                : null;
+          if (!report) {
+            setToast("No report findings to export");
+            return;
+          }
+          const sarif = JSON.stringify(reportToSarif(report), null, 2);
+          if (action === "copy-sarif") {
+            void copyText(sarif, "SARIF");
+          } else {
+            const blob = new Blob([sarif], { type: "application/sarif+json" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = "evalvcr.sarif";
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setToast("Downloaded evalvcr.sarif");
+          }
         } else if (action === "copy-markdown") {
           void copyText(
             generateMarkdownSummary(state.artifact, {
@@ -2075,6 +2454,7 @@ export function mountPlayground(root: HTMLElement): void {
             const svg = generateSvgBadge(
               buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel, {
                 ignoreResponse: state.ignoreResponseDiffs,
+                customActualCassette: state.customActualCassette,
               })
             );
           void copyText(svg, "SVG");
@@ -2106,6 +2486,7 @@ export function mountPlayground(root: HTMLElement): void {
             const svg = generateSvgBadge(
               buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel, {
                 ignoreResponse: state.ignoreResponseDiffs,
+                customActualCassette: state.customActualCassette,
               })
             );
           const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });

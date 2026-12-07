@@ -13,6 +13,17 @@ export interface ExactMatchOptions {
   caseSensitive?: boolean;
 }
 
+function foldCase(value: unknown): unknown {
+  if (typeof value === "string") return value.toLowerCase();
+  if (Array.isArray(value)) return value.map(foldCase);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) out[key] = foldCase(item);
+    return out;
+  }
+  return value;
+}
+
 export function exactMatch(options: ExactMatchOptions = {}): Scorer {
   const name = options.name ?? "exactMatch";
   const trim = options.trim ?? false;
@@ -26,16 +37,16 @@ export function exactMatch(options: ExactMatchOptions = {}): Scorer {
         return { score: 0, passed: false, metadata: { reason: "expected is undefined" } };
       }
       let actual =
-        typeof ctx.output === "string" ? ctx.output : canonicalJson(ctx.output);
+        typeof ctx.output === "string" && typeof ctx.expected === "string" ? ctx.output : canonicalJson(ctx.output);
       let expected =
-        typeof ctx.expected === "string" ? ctx.expected : canonicalJson(ctx.expected);
+        typeof ctx.output === "string" && typeof ctx.expected === "string" ? ctx.expected : canonicalJson(ctx.expected);
       if (trim) {
         actual = actual.trim();
         expected = expected.trim();
       }
       if (!caseSensitive) {
-        actual = actual.toLowerCase();
-        expected = expected.toLowerCase();
+        actual = typeof ctx.output === "string" && typeof ctx.expected === "string" ? actual.toLowerCase() : canonicalJson(foldCase(ctx.output));
+        expected = typeof ctx.output === "string" && typeof ctx.expected === "string" ? expected.toLowerCase() : canonicalJson(foldCase(ctx.expected));
       }
       const matched = actual === expected;
       return {

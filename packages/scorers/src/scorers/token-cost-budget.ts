@@ -13,7 +13,7 @@ export interface TokenCostBudgetOptions {
 function budgetRatio(actual: number | undefined, limit: number | undefined): number {
   if (limit === undefined) return 1;
   if (actual === undefined || !Number.isFinite(actual) || actual < 0) return 0;
-  if (limit <= 0) return actual === 0 ? 1 : 0;
+  if (limit <= 0) return 0;
   if (actual <= limit) return 1;
   return Math.max(0, 1 - (actual - limit) / limit);
 }

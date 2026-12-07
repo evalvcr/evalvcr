@@ -35,7 +35,7 @@ export function jsonSchema(schema: JsonSchemaNode, options: JsonSchemaOptions = 
           checked: true,
           parseJson,
           errorCount: errors.length,
-          schemaType: schema.type ?? (schema.anyOf ? "anyOf" : schema.oneOf ? "oneOf" : "unspecified"),
+          schemaType: schema.type ?? (schema.allOf ? "allOf" : schema.anyOf ? "anyOf" : schema.oneOf ? "oneOf" : "unspecified"),
           requiredCount: schema.required?.length ?? 0,
         },
       };

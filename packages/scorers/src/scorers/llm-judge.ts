@@ -26,9 +26,9 @@ export interface LlmJudgeOptions {
 function defaultPrompt(rubric: string, ctx: ScorerInput): string {
   return [
     `Rubric: ${rubric}`,
-    `Input: ${JSON.stringify(ctx.input)}`,
-    `Expected: ${JSON.stringify(ctx.expected ?? null)}`,
-    `Output: ${JSON.stringify(ctx.output)}`,
+    `Input: ${canonicalJson(ctx.input)}`,
+    `Expected: ${canonicalJson(ctx.expected ?? null)}`,
+    `Output: ${canonicalJson(ctx.output)}`,
   ].join("\n");
 }
 

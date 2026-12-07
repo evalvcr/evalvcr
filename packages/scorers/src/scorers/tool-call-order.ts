@@ -12,6 +12,9 @@ export interface ToolCallOrderOptions {
 }
 
 function namesOf(source: unknown, ctx?: Parameters<typeof extractToolCalls>[1]): string[] {
+  if (source && typeof source === "object" && !Array.isArray(source) && Array.isArray((source as { toolOrder?: unknown }).toolOrder)) {
+    return ((source as { toolOrder: unknown[] }).toolOrder).map((item) => String(item)).filter(Boolean);
+  }
   return extractToolCalls(source, ctx).map((call) => call.name);
 }
 

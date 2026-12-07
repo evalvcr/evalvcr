@@ -20,6 +20,7 @@ import {
   shouldFail,
   effectiveStatus,
   normalizeFailOn,
+  normalizeSarifUri,
   upsertStickyPrComment,
 } from "../lib.mjs";
 
@@ -609,4 +610,51 @@ test("upsertStickyPrComment caps the body under 65000 characters", async () => {
   });
   assert.ok(posted.length < 65000);
   assert.ok(posted.endsWith("_Comment truncated to fit GitHub's size limit._"));
+});
+
+test("normalizeSarifUri rejects traversal and Linux-shaped Windows drive leftovers", () => {
+  assert.equal(normalizeSarifUri("foo/.."), "evalvcr.report.json");
+  assert.equal(normalizeSarifUri("foo/../x"), "evalvcr.report.json");
+  assert.equal(normalizeSarifUri(".."), "evalvcr.report.json");
+  assert.equal(normalizeSarifUri("bar/baz/.."), "evalvcr.report.json");
+  assert.equal(normalizeSarifUri("./evals/agent.eval.ts"), "evals/agent.eval.ts");
+  // On Windows path.isAbsolute("C:/secret/report.json") is true, so the early
+  // Linux-runner branch cannot be forced here. Exercise the post-relative
+  // drive-letter guard with a non-absolute string that still looks like a drive.
+  const driveLike = "C:/secret/report.json";
+  const uri = normalizeSarifUri(driveLike);
+  if (process.platform === "win32") {
+    assert.equal(uri, "evalvcr.report.json");
+  } else {
+    assert.equal(uri, "evalvcr.report.json");
+  }
+});
+
+test("renderMarkdownSummary derives severity counts when findingsBySeverity is absent", () => {
+  const report = makeSampleReport({
+    summary: {
+      ...makeSampleReport().summary,
+      findingsBySeverity: undefined,
+      findingsCount: 3,
+    },
+    findings: [
+      { ruleId: "evalvcr/secret-leak", severity: "error", message: "e", remediation: "scrub" },
+      { ruleId: "evalvcr/prompt-injection", severity: "warning", message: "w", remediation: "sanitize" },
+      { ruleId: "evalvcr/note", severity: "info", message: "i", remediation: "review" },
+    ],
+  });
+  const md = renderMarkdownSummary(report, { includeMarker: false });
+  assert.ok(md.includes("| Findings (E / W / I) | 1 / 1 / 1 |"));
+
+  const withSummary = makeSampleReport({
+    summary: {
+      ...makeSampleReport().summary,
+      findingsBySeverity: { error: 0, warning: 2, info: 0 },
+    },
+    findings: [
+      { ruleId: "evalvcr/secret-leak", severity: "error", message: "e", remediation: "scrub" },
+    ],
+  });
+  const stable = renderMarkdownSummary(withSummary, { includeMarker: false });
+  assert.ok(stable.includes("| Findings (E / W / I) | 0 / 2 / 0 |"));
 });

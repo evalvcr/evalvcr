@@ -223,7 +223,23 @@ def _iter_scrub_targets(path: Path) -> list[Path]:
     return sorted(p for p in path.rglob("*.evalvcr.json") if p.is_file())
 
 
+def _cassette_is_dirty(parsed: dict[str, Any], scrubbed: dict[str, Any]) -> bool:
+    scrubbing = parsed.get("scrubbing")
+    if isinstance(scrubbing, dict) and scrubbing.get("enabled") is False:
+        return True
+    before = int((parsed.get("scrubbing") or {}).get("redactedCount", 0) or 0)
+    after = int(scrubbed.get("scrubbing", {}).get("redactedCount", 0) or 0)
+    if after > before:
+        return True
+    for original, updated in zip(parsed.get("interactions") or [], scrubbed.get("interactions") or []):
+        if isinstance(original, dict) and isinstance(updated, dict) and original.get("fingerprint") != updated.get("fingerprint"):
+            return True
+    return False
+
+
 def _handle_scrub(args: argparse.Namespace) -> int:
+    if args.check and args.write:
+        raise EvalVCRCLIError("Cannot combine --check with --write.")
     fmt = "json" if args.json else args.format
     raw_paths = list(args.files or [])
     if getattr(args, "file", None):
@@ -249,17 +265,21 @@ def _handle_scrub(args: argparse.Namespace) -> int:
                     raise EvalVCRCLIError(
                         f"Invalid Cassette v1 {path}: {'; '.join(res.errors)}"
                     )
-                before = int((parsed.get("scrubbing") or {}).get("redactedCount", 0) or 0)
-                scrubbed = scrub_cassette(parsed)
-                after = int(scrubbed.get("scrubbing", {}).get("redactedCount", 0) or 0)
-                if after > before:
+                if _cassette_is_dirty(parsed, scrubbed):
                     dirty.append(str(path))
         if dirty:
-            sys.stderr.write("evalvcr: remaining redactions in:\n")
-            for item in dirty:
-                sys.stderr.write(f"  {item}\n")
+            payload = {"changed": dirty}
+            if fmt == "json":
+                sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+            else:
+                sys.stderr.write("evalvcr: remaining redactions in:\n")
+                for item in dirty:
+                    sys.stderr.write(f"  {item}\n")
             return 1
-        sys.stdout.write("evalvcr: scrub check clean\n")
+        if fmt == "json":
+            sys.stdout.write(json.dumps({"changed": []}, indent=2) + "\n")
+        else:
+            sys.stdout.write("evalvcr: scrub check clean\n")
         return 0
 
     rendered_parts: list[str] = []

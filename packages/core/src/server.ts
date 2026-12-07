@@ -474,10 +474,12 @@ const DASHBOARD_SCRIPT = `
             const clickSeq = ++sidebarSeq;
             markActive(btn.dataset.key);
             try {
+              const nextData = await fetchJson("/api/runs/" + encodeURIComponent(r.runId));
               if (clickSeq !== sidebarSeq) return;
-              currentData = await fetchJson("/api/runs/" + encodeURIComponent(r.runId));
+              currentData = nextData;
               renderDetail();
             } catch (err) {
+              if (clickSeq !== sidebarSeq) return;
               detailPane.innerHTML = '<div class="error-msg">Failed to load run: ' + esc(err.message) + '</div>';
             }
           };
@@ -496,10 +498,12 @@ const DASHBOARD_SCRIPT = `
             const clickSeq = ++sidebarSeq;
             markActive(btn.dataset.key);
             try {
+              const nextData = await fetchJson("/api/cassettes/" + encodeURIComponent(c.file));
               if (clickSeq !== sidebarSeq) return;
-              currentData = await fetchJson("/api/cassettes/" + encodeURIComponent(c.file));
+              currentData = nextData;
               renderDetail();
             } catch (err) {
+              if (clickSeq !== sidebarSeq) return;
               detailPane.innerHTML = '<div class="error-msg">Failed to load cassette: ' + esc(err.message) + '</div>';
             }
           };
@@ -531,9 +535,6 @@ const DASHBOARD_SCRIPT = `
     viewPrettyBtn.onclick = () => { viewMode = "pretty"; renderDetail(); };
     viewRawBtn.onclick = () => { viewMode = "raw"; renderDetail(); };
     boot();
-  </script>
-</body>
-</html>
 `;
 
 function sendJson(res: ServerResponse, status: number, data: unknown): void {
@@ -797,7 +798,7 @@ export async function startServer(
           const branchParam = urlObj.searchParams.get("branch") ?? undefined;
           let limit: number | undefined;
           if (limitParam !== null) {
-            const parsedLimit = Number(limitParam);
+            const parsedLimit = Number.parseInt(limitParam, 10);
             if (Number.isFinite(parsedLimit)) {
               limit = Math.min(200, Math.max(1, Math.trunc(parsedLimit)));
             }

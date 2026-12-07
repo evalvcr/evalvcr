@@ -108,13 +108,14 @@ export function createHttpSqlExecutor(options: NeonHttpExecutorOptions): SqlExec
           `Neon HTTP SQL error (${response.status}): ${scrubText(text || response.statusText)}`
         );
       }
-      const payload = (await response.json()) as {
-        rows?: TRow[];
-        rowCount?: number;
-      };
+      const payload = await response.json();
+      if (!payload || typeof payload !== "object") {
+        return { rows: [], rowCount: 0 };
+      }
+      const rec = payload as { rows?: TRow[]; rowCount?: number };
       return {
-        rows: Array.isArray(payload.rows) ? payload.rows : [],
-        rowCount: payload.rowCount,
+        rows: Array.isArray(rec.rows) ? rec.rows : [],
+        rowCount: rec.rowCount,
       };
     },
   };
@@ -146,6 +147,17 @@ export class NeonStorageAdapter implements EvalStorage {
 
   async init(): Promise<void> {
     if (this.initialized) return;
+    if (!this.initPromise) {
+      this.initPromise = this._runInit().catch((err) => {
+        this.initPromise = null;
+        throw err;
+      });
+    }
+    await this.initPromise;
+  }
+
+  private async _runInit(): Promise<void> {
+    if (this.initialized) return;
     const statements = NEON_SCHEMA_SQL.split(/;\s*(?:\r?\n|$)/)
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
@@ -168,8 +180,13 @@ export class NeonStorageAdapter implements EvalStorage {
 
   async saveRun(report: ReportV1): Promise<void> {
     await this.ensureInitialized();
-    const branch = normalizeBranchName(report.runtime.branch ?? this.branchContext.branch);
-    const gitSha = report.runtime.gitSha ?? this.branchContext.gitSha ?? null;
+    const branch = normalizeBranchName(
+      (report.runtime.branch ?? this.branchContext.branch ?? "").trim() || this.branchContext.branch
+    );
+    const gitSha =
+      (report.runtime.gitSha ?? this.branchContext.gitSha ?? "").trim() ||
+      this.branchContext.gitSha ||
+      null;
     const sql = `
 INSERT INTO evalvcr_runs (
   run_id, branch, git_sha, status, mode,
@@ -233,7 +250,7 @@ ON CONFLICT (run_id) DO UPDATE SET
       ? Math.max(1, Math.min(500, Math.floor(requested)))
       : 50;
     const branchFilter = opts?.branch !== undefined
-      ? normalizeBranchName(opts.branch)
+      ? normalizeBranchName(opts.branch.trim())
       : this.scopeToBranch
         ? this.branchContext.branch
         : undefined;

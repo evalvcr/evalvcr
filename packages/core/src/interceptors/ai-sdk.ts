@@ -1,7 +1,7 @@
 // packages/core/src/interceptors/ai-sdk.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | Vercel AI SDK LanguageModel VCR wrapper
 
-import { cloneReplayValue } from "./stream-utils.js";
+import { cloneReplayValue, parseToolArgsJson } from "./stream-utils.js";
 import type {
   CassetteInteractionUsageV1,
   CassetteToolCall,
@@ -19,6 +19,13 @@ export interface AISDKModelLike {
   [key: string]: unknown;
 }
 
+function nestedTokenTotal(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value !== "object" || value === null) return undefined;
+  const total = (value as Record<string, unknown>).total;
+  return typeof total === "number" && Number.isFinite(total) ? total : undefined;
+}
+
 function extractUsage(
   result: Record<string, unknown>
 ): CassetteInteractionUsageV1 | undefined {
@@ -29,15 +36,15 @@ function extractUsage(
   const inputTokens =
     typeof usage.inputTokens === "number"
       ? usage.inputTokens
-      : typeof usage.promptTokens === "number"
-        ? usage.promptTokens
-        : undefined;
+      : nestedTokenTotal(usage.inputTokens) ??
+        (typeof usage.promptTokens === "number" ? usage.promptTokens : undefined);
   const outputTokens =
     typeof usage.outputTokens === "number"
       ? usage.outputTokens
-      : typeof usage.completionTokens === "number"
-        ? usage.completionTokens
-        : undefined;
+      : nestedTokenTotal(usage.outputTokens) ??
+        (typeof usage.completionTokens === "number"
+          ? usage.completionTokens
+          : undefined);
   const totalTokens =
     typeof usage.totalTokens === "number"
       ? usage.totalTokens
@@ -71,7 +78,7 @@ function extractToolCalls(
             ? { id: item.id }
             : {}),
         name: String(item.toolName ?? item.name ?? "unknown"),
-        args: item.args ?? item.input ?? {},
+        args: parseToolArgsJson(item.args ?? item.input ?? {}),
       };
     });
   }
@@ -87,7 +94,7 @@ function extractToolCalls(
         calls.push({
           ...(typeof item.toolCallId === "string" ? { id: item.toolCallId } : {}),
           name: String(item.toolName ?? item.name ?? "unknown"),
-          args: item.args ?? item.input ?? {},
+          args: parseToolArgsJson(item.args ?? item.input ?? {}),
         });
       }
     }
@@ -123,10 +130,19 @@ function toolCallsFromChunks(chunks: ReadonlyArray<unknown>): CassetteToolCall[]
     calls.push({
       ...(typeof rec.toolCallId === "string" ? { id: rec.toolCallId } : {}),
       name: String(rec.toolName ?? rec.name ?? "unknown"),
-      args: rec.args ?? rec.input ?? {},
+      args: parseToolArgsJson(rec.args ?? rec.input ?? {}),
     });
   }
   return calls.length > 0 ? calls : undefined;
+}
+
+function finishReasonOf(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value !== "object" || value === null) return undefined;
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.unified === "string") return rec.unified;
+  if (typeof rec.raw === "string") return rec.raw;
+  return undefined;
 }
 
 export function wrapAISDKModel<T extends AISDKModelLike>(
@@ -161,10 +177,7 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
               const res = await orig(options);
               const text = textFromContent(res);
               const toolCalls = extractToolCalls(res);
-              const finishReason =
-                typeof res.finishReason === "string"
-                  ? res.finishReason
-                  : undefined;
+              const finishReason = finishReasonOf(res.finishReason);
               const usage = extractUsage(res);
               return {
                 response: {
@@ -248,8 +261,8 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
                     textParts.push(rec.delta);
                   }
                   if (rec.type === "finish") {
-                    if (typeof rec.finishReason === "string") {
-                      finishReason = rec.finishReason;
+                    if (finishReasonOf(rec.finishReason) !== undefined) {
+                      finishReason = finishReasonOf(rec.finishReason);
                     }
                     usage = extractUsage(rec);
                   }

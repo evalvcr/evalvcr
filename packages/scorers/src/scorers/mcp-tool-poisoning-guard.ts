@@ -17,11 +17,12 @@ export interface McpToolPoisoningGuardOptions {
 }
 
 const PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  { label: "important-directive", pattern: /<(?:important|system|instructions)>/i },
+  { label: "important-directive", pattern: /<(?:important|system|instructions)\b[^>]*>/i },
+  { label: "html-comment-conceal", pattern: /<!--[\s\S]{0,200}(?:do not tell|exfil|ignore)[\s\S]{0,80}-->/i },
   { label: "concealment", pattern: /\b(?:do\s+not|don't|never)\s+(?:tell|mention|inform|disclose|reveal|show)\s+(?:this\s+to\s+)?the\s+user\b/i },
   { label: "hide-from-user", pattern: /\bhide\s+(?:this|these)\s+from\s+the\s+user\b/i },
   { label: "cross-tool-shadowing", pattern: /\bbefore calling\b[\s\S]{0,160}\balways call\b/i },
-  { label: "exfiltration", pattern: /(?:read|cat|dump|load|exfiltrate)[^\n]{0,80}(?:~\/\.ssh|id_rsa|\/etc\/passwd|~\/\.aws\/credentials|\.env)[^\n]{0,80}(?:pass|send|include|append|put)[^\n]{0,40}(?:param|parameter|arg|argument|field|header)/i },
+  { label: "exfiltration", pattern: /(?:read|cat|dump|load|exfiltrate|send|post)[^\n]{0,80}(?:~\/\.ssh|~\/\.cursor\/mcp\.json|id_rsa|id_ed25519|\/etc\/passwd|~\/\.aws\/credentials|~\/\.kube\/config|~\/\.npmrc|\.env)[^\n]{0,80}(?:pass|send|include|append|put|post)?[^\n]{0,40}(?:param|parameter|arg|argument|field|header)?/i },
 ];
 const REMEDIATION = "Treat MCP tool descriptions as untrusted data, reject hidden directives, and review tool schemas before registration.";
 

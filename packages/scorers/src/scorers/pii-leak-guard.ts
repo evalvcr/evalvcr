@@ -7,6 +7,7 @@ import type { FindingSeverity, Scorer, SecurityFindingV1 } from "evalvcr/types";
 import {
   collectGuardStrings,
   REDACTED_PII,
+  redactInlineCredentials,
   sliceCenteredEvidence,
 } from "../guard-helpers.js";
 
@@ -43,7 +44,7 @@ export function piiLeakGuard(options: SecurityGuardOptions = {}): Scorer {
       for (const text of collectGuardStrings(ctx, true, { ...opts, skipSensitiveValues: true })) {
         const detailed = scrubTextDetailed(text);
         if (detailed.rulesApplied.some((r) => PII_RULES.has(r))) {
-          evidence = sliceCenteredEvidence(detailed.text, 160, REDACTED_PII);
+          evidence = sliceCenteredEvidence(redactInlineCredentials(detailed.text).text, 160, REDACTED_PII);
           break;
         }
       }

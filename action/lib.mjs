@@ -7,25 +7,40 @@ import { dirname, isAbsolute, relative } from "node:path";
 
 export const ACTION_EVALVCR_VERSION = "0.1.2";
 
-function normalizeSarifUri(rawFile) {
+const SARIF_URI_DEFAULT = "evalvcr.report.json";
+
+export function normalizeSarifUri(rawFile) {
   if (typeof rawFile !== "string" || rawFile.trim().length === 0) {
-    return "evalvcr.report.json";
+    return SARIF_URI_DEFAULT;
   }
-  let target = rawFile.trim().replace(/\\/g, "/");
+  const trimmed = rawFile.trim();
+  let target = trimmed.replace(/\\/g, "/");
   if (target.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target)) {
-    return "evalvcr.report.json";
+    return SARIF_URI_DEFAULT;
   }
-  if (/^[a-zA-Z]:\//.test(target) || isAbsolute(rawFile.trim())) {
-    const rel = relative(process.cwd(), rawFile.trim());
+  // Linux runners treat "C:/..." as relative. Reject that shape before relative().
+  if (!isAbsolute(trimmed) && /^[a-zA-Z]:\//.test(target)) {
+    return SARIF_URI_DEFAULT;
+  }
+  if (/^[a-zA-Z]:\//.test(target) || isAbsolute(trimmed)) {
+    const rel = relative(process.cwd(), trimmed);
     if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
-      return "evalvcr.report.json";
+      return SARIF_URI_DEFAULT;
     }
     target = rel.replace(/\\/g, "/");
   }
-  if (target.startsWith("../") || target.includes("/../")) {
-    return "evalvcr.report.json";
+  if (/^[a-zA-Z]:\//.test(target)) {
+    return SARIF_URI_DEFAULT;
   }
-  return target.replace(/^\.\//, "") || "evalvcr.report.json";
+  if (
+    target === ".." ||
+    target.endsWith("/..") ||
+    target.startsWith("../") ||
+    target.includes("/../")
+  ) {
+    return SARIF_URI_DEFAULT;
+  }
+  return target.replace(/^\.\//, "") || SARIF_URI_DEFAULT;
 }
 
 function severityRank(level) {
@@ -273,11 +288,27 @@ function displayScalar(value) {
   return escapeCell(value);
 }
 
+function deriveFindingsBySeverity(report) {
+  const summary = report?.summary;
+  if (summary && summary.findingsBySeverity && typeof summary.findingsBySeverity === "object") {
+    return summary.findingsBySeverity;
+  }
+  const counts = { error: 0, warning: 0, info: 0 };
+  if (Array.isArray(report?.findings) && report.findings.length > 0) {
+    for (const finding of report.findings) {
+      if (finding?.severity === "error") counts.error += 1;
+      else if (finding?.severity === "warning") counts.warning += 1;
+      else counts.info += 1;
+    }
+  }
+  return counts;
+}
+
 export function renderMarkdownSummary(report, options = {}) {
   const includeMarker = options.includeMarker !== false;
   const status = effectiveStatus(report, options.failOn ?? "off");
   const s = report.summary || {};
-  const bySev = s.findingsBySeverity || { error: 0, warning: 0, info: 0 };
+  const bySev = deriveFindingsBySeverity(report);
   const statusIcon = status === "passed" ? "PASS" : status === "error" ? "ERROR" : "FAIL";
   const avgPct =
     typeof s.averageScore === "number"

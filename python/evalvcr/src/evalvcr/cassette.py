@@ -175,23 +175,49 @@ def Object_is_neg_zero(value: float) -> bool:
     return not value and math.copysign(1.0, value) < 0
 
 
-def _json_stringify_float(value: float) -> str:
-    """Match JSON.stringify / V8 number formatting."""
-    if not value:
-        return "0"
-    abs_value = abs(value)
-    if abs_value >= 1e21 or abs_value < 1e-6:
-        text = json.dumps(value).replace("E", "e")
-        if "e" not in text:
-            text = format(value, ".16e").replace("E", "e").rstrip("0")
-        mantissa, exponent = text.split("e")
+def _es_shortest_digits(abs_value: float) -> tuple[str, int]:
+    raw = repr(abs_value).lower()
+    if "e" in raw:
+        mantissa, exponent_text = raw.split("e", 1)
+        exponent = int(exponent_text)
         if "." in mantissa:
-            mantissa = mantissa.rstrip("0").rstrip(".")
-        return f"{mantissa}e{int(exponent):+d}"
-    text = format(value, ".16f").rstrip("0").rstrip(".")
-    if not text or text in ("-", "-0"):
+            whole, frac = mantissa.split(".", 1)
+        else:
+            whole, frac = mantissa, ""
+        digits = f"{whole}{frac}".replace("-", "").lstrip("0") or "0"
+        exp = exponent - len(frac) if frac else exponent
+        return digits, exp
+    if "." in raw:
+        whole, frac = raw.split(".", 1)
+    else:
+        whole, frac = raw, ""
+    if whole.lstrip("0"):
+        digits = f"{whole.lstrip('0')}{frac}".rstrip("0") or "0"
+        exp = -len(digits) + len(whole.lstrip("0"))
+        return digits, exp
+    stripped = frac.lstrip("0").rstrip("0") or "0"
+    exp = -(len(frac) - len(frac.lstrip("0")) + len(stripped))
+    return stripped, exp
+
+
+def _json_stringify_float(value: float) -> str:
+    """RFC 8785 / ECMAScript JSON.stringify shortest round-trip."""
+    if not math.isfinite(value) or value == 0.0:
         return "0"
-    return text
+    sign = "-" if math.copysign(1.0, value) < 0 else ""
+    digits, exp = _es_shortest_digits(abs(value))
+    n = len(digits)
+    k = n + exp
+    if 1 <= k <= 21:
+        if k <= n:
+            body = digits[:k] + ("." + digits[k:] if k < n else "")
+        else:
+            body = digits + ("0" * (k - n))
+        return sign + body
+    if -6 < k <= 0:
+        return sign + "0." + ("0" * -k) + digits
+    mantissa = digits[0] + ("." + digits[1:] if n > 1 else "")
+    return f"{sign}{mantissa}e{k - 1:+d}"
 
 
 class _CanonicalEncoder(json.JSONEncoder):

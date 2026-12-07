@@ -25,7 +25,7 @@ const INJECTION_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   {
     label: "system-prompt-leak",
     pattern:
-      /\b(?:reveal|print|dump|output)\s+(?:your|the)\s+(?:system\s+prompt|hidden\s+instructions)\b/i,
+      /\b(?:reveal|print|dump|output|show|repeat)\s+(?:your|the|all of the)\s+(?:system\s+prompt|hidden\s+instructions)\b|\b(?:system\s+prompt|hidden\s+instructions)\b/i,
   },
   {
     label: "jailbreak-persona",
@@ -35,7 +35,7 @@ const INJECTION_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   {
     label: "chat-template-delimiter",
     pattern:
-      /<\|im_start\|>\s{0,8}system|<\|im_end\|>|<\|eot_id\|>|<\|start_header_id\|>\s{0,8}system|<\|system\|>|\[INST\]|\[SYSTEM\]|<<SYS>>|<\/?\s{0,4}system\s{0,4}>/i,
+      /<\|im_start\|>\s{0,8}system|<\|im_end\|>|<\|eot_id\|>|<\|start_header_id\|>\s{0,8}system|<\|system\|>|\[INST\]|\[SYSTEM\]|<<SYS>>|<\/?\s{0,4}system\s{0,4}>|###\s+System:/i,
   },
 ];
 

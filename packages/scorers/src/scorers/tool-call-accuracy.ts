@@ -31,7 +31,8 @@ export function toolCallAccuracy(options: ToolCallAccuracyOptions = {}): Scorer 
 
       const used = new Set<number>();
       let matched = 0;
-      for (const exp of expected) {
+      const ordered = [...expected].sort((a, b) => Number(b.args !== undefined) - Number(a.args !== undefined));
+      for (const exp of ordered) {
         const idx = actual.findIndex((act, i) => {
           if (used.has(i) || act.name !== exp.name) return false;
           if (!matchArgs || exp.args === undefined) return true;
