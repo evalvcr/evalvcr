@@ -118,7 +118,7 @@ class TestStreamingReplay(unittest.TestCase):
                 resp_rep = [first_resp, *list(resp_stream)]
                 self.assertEqual(len(resp_rep), 2)
 
-            with self.assertRaises(CassetteDriftError):
+            with self.assertRaises(CassetteDriftError) as drift_ctx:
                 with CassetteVCR("py-openai-stream", cassette_dir=tmp, mode="strict") as vcr:
                     oa_rep = wrap_client(vcr, dead, adapter="openai")
                     list(
@@ -128,6 +128,8 @@ class TestStreamingReplay(unittest.TestCase):
                             messages=[{"role": "user", "content": "DRIFT"}],
                         )
                     )
+            self.assertGreater(len(drift_ctx.exception.diffs), 0)
+            self.assertIn("DRIFT", json.dumps(drift_ctx.exception.diffs))
 
     def test_anthropic_create_stream_and_context_manager_stream(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -204,6 +206,55 @@ class TestStreamingReplay(unittest.TestCase):
                     c2_rep = list(s2_rep)
                 self.assertEqual(c1_rep, events_create)
                 self.assertEqual(c2_rep, events_ctx)
+
+    def test_strict_stream_replay_detects_prompt_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            live_calls = 0
+
+            def chat_create(**_kw: Any) -> Any:
+                nonlocal live_calls
+                live_calls += 1
+                yield {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+            raw = SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=chat_create))
+            )
+            with CassetteVCR("py-stream-drift", cassette_dir=tmp, mode="record") as vcr:
+                oa = wrap_client(vcr, raw, adapter="openai")
+                chunks = list(
+                    oa.chat.completions.create(
+                        model="gpt-4o-mini",
+                        stream=True,
+                        messages=[{"role": "user", "content": "original"}],
+                    )
+                )
+                self.assertEqual(len(chunks), 1)
+            self.assertEqual(live_calls, 1)
+
+            def forbidden(**_kw: Any) -> Any:
+                nonlocal live_calls
+                live_calls += 1
+                raise AssertionError("live call forbidden")
+
+            dead = SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=forbidden))
+            )
+            with self.assertRaises(CassetteDriftError) as drift_ctx:
+                with CassetteVCR("py-stream-drift", cassette_dir=tmp, mode="strict") as vcr:
+                    oa_rep = wrap_client(vcr, dead, adapter="openai")
+                    list(
+                        oa_rep.chat.completions.create(
+                            model="gpt-4o-mini",
+                            stream=True,
+                            messages=[{"role": "user", "content": "changed"}],
+                        )
+                    )
+            self.assertEqual(live_calls, 1)
+            self.assertGreater(len(drift_ctx.exception.diffs), 0)
+            self.assertTrue(
+                any(item.get("path") and item.get("actual") != item.get("expected") for item in drift_ctx.exception.diffs)
+            )
+            self.assertIn("changed", json.dumps(drift_ctx.exception.diffs))
 
 
 if __name__ == "__main__":

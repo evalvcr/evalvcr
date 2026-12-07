@@ -1,6 +1,6 @@
 ---
 title: "MCP & SDK Interceptors"
-description: "Wrap MCP stdio/HTTP servers, Vercel AI SDK, Anthropic/Claude Agent SDK, OpenAI, and fetch()."
+description: "Wrap MCP stdio/HTTP, Vercel AI SDK, Anthropic, Claude Agent, OpenAI, Google Gemini, and fetch(), including streaming replay."
 ---
 
 Import interceptors from `evalvcr` or `evalvcr/interceptors`:
@@ -34,17 +34,32 @@ const model = wrapAISDKModel(rawLanguageModel, ctx.vcr);
 ```ts
 import { wrapAnthropic, wrapClaudeAgent } from "evalvcr/interceptors";
 
-const anthropic = wrapAnthropic(client, ctx.vcr); // wraps client.messages.create
-const agent = wrapClaudeAgent(runner, ctx.vcr);   // wraps query() async iterable turns
+const anthropic = wrapAnthropic(client, ctx.vcr);
+// messages.create, including { stream: true }, and messages.stream()
+const agent = wrapClaudeAgent(runner, ctx.vcr); // query() async iterable turns
 ```
+
+Streaming responses are recorded as one interaction: chunk text is concatenated, finish reason and usage are stored, and strict replay yields the same chunks without calling the live client.
 
 ## OpenAI & Responses API
 
 ```ts
 import { wrapOpenAI } from "evalvcr/interceptors";
 
-const openai = wrapOpenAI(client, ctx.vcr); // wraps chat.completions.create & responses.create
+const openai = wrapOpenAI(client, ctx.vcr);
+// chat.completions.create and responses.create, including { stream: true }
 ```
+
+## Google Gemini (`@google/genai`)
+
+```ts
+import { wrapGoogleGenAI } from "evalvcr/interceptors";
+
+const genai = wrapGoogleGenAI(rawClient, ctx.vcr);
+// models.generateContent and models.generateContentStream
+```
+
+`usageMetadata` is mapped onto the cassette `usage` field. TypeScript and Python (`wrap_google_genai`) share the same fingerprint, so a stream recorded in one language replays in the other with an identical SHA-256.
 
 ## Generic HTTP `fetch()`
 

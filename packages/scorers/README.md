@@ -1,9 +1,9 @@
 # @evalvcr/scorers
 
-14 atomic scorers for `evalvcr` (13 deterministic + cached `llmJudge`) with zero third-party runtime dependencies:
+22 atomic scorers for `evalvcr` (21 deterministic + cached `llmJudge`) with zero third-party runtime dependencies:
 
-- **Quality, Tooling & Budgets:** `exactMatch`, `contains`, `jsonSchema`, `toolCallAccuracy`, `toolCallOrder`, `latencyBudget`, `tokenCostBudget`, `levenshteinSimilarity`
-- **Security & Integrity Guards (SARIF 2.1.0 ready):** `piiLeakGuard`, `promptInjectionGuard`, `sqlDestructiveGuard`, `secretLeakGuard`, `testIntegrityGuard`
+- **Quality, Tooling & Budgets:** `exactMatch`, `contains`, `regexMatch`, `jsonSchema`, `jsonPathEquals`, `toolCallAccuracy`, `toolCallOrder`, `noDuplicateToolCalls`, `toolCallCountBudget`, `latencyBudget`, `tokenCostBudget`, `levenshteinSimilarity`
+- **Security & Integrity Guards (SARIF 2.1.0 ready):** `piiLeakGuard`, `promptInjectionGuard`, `sqlDestructiveGuard`, `secretLeakGuard`, `shellInjectionGuard`, `pathTraversalGuard`, `mcpToolPoisoningGuard`, `ssrfUrlGuard`, `testIntegrityGuard`
 - **Cached LLM Judge:** `llmJudge` (SHA-256 content-keyed cache around your judge function)
 
 ## Install

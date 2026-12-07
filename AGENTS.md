@@ -17,10 +17,11 @@ runtime dependencies without explicit maintainer approval.
 
 - `packages/core` (`evalvcr`): VCR Cassette v1 engine, 7-step secret/PII scrubber,
   JCS canonical JSON & SHA-256 fingerprinting, `defineEval` runner,
-  `evalvcr/evalite-compat`, MCP/AI-SDK/Anthropic/OpenAI/`fetch` interceptors,
+  `evalvcr/evalite-compat`, MCP/AI-SDK/Anthropic/OpenAI/Gemini/`fetch` interceptors,
+  streaming replay, `evalvcr diff`, `evalvcr init`, `evalvcr scrub --check`,
   SQLite/JSON storage, local Web UI (`evalvcr serve`), and CLI.
-- `packages/scorers` (`@evalvcr/scorers`): 14 atomic scorers (13 deterministic
-  quality, tool, budget, and security/integrity scorers plus cached `llmJudge`).
+- `packages/scorers` (`@evalvcr/scorers`): 22 atomic scorers (12 deterministic
+  quality, tool, and budget scorers, 9 security/integrity guards, plus cached `llmJudge`).
 - `packages/storage-neon` (`@evalvcr/storage-neon`): optional Neon Postgres
   PR-branch history adapter.
 - `python/evalvcr` (`evalvcr` on PyPI): pure-Python stdlib companion + guarded

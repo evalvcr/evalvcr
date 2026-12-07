@@ -23,6 +23,30 @@ evalvcr run [paths...] [options]
 | `--watch` | `false` | Watch eval files and re-run with cache-busting |
 | `--output <file>` | stdout | Write formatted output to a file |
 
+## `evalvcr init`
+
+Scaffold a local eval project. Does not publish anything and does not call a model.
+
+```bash
+evalvcr init [dir] [--ci] [--force] [--json]
+```
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--ci` | `false` | Also write a GitHub Actions workflow snippet |
+| `--force` | `false` | Overwrite files that already exist |
+| `--json` | `false` | Print `{ rootDir, created, updated, skipped, nextSteps }` |
+
+## `evalvcr diff`
+
+Compare two `evalvcr.cassette.v1` files. Output schema is `evalvcr.diff.v1`. Exit `0` when they match, `1` when `hasDrift` is true, `2` on invalid usage or a malformed cassette.
+
+```bash
+evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
+```
+
+`--ignore-response` compares requests only. This is an offline file diff. Strict replay drift during `evalvcr run` is a separate `CassetteDriftError` and also exits `1`.
+
 ## `evalvcr migrate-evalite`
 
 Scan and migrate `evalite` suites to `evalvcr/evalite-compat` (or native `evalvcr` imports with `--native`).
@@ -54,8 +78,10 @@ evalvcr inspect <file.json> [--format pretty|json] [--json]
 Re-run the 7-step secret & PII scrubber over an existing cassette.
 
 ```bash
-evalvcr scrub <cassette.json> [--write]
+evalvcr scrub <cassette.json> [--check] [--write] [--json]
 ```
+
+`--check` exits `1` if secrets or stale fingerprints remain. `--write` rewrites the cassette only after a clean scrub.
 
 ## `evalvcr export`
 
@@ -77,5 +103,5 @@ evalvcr --help      # Print command reference (-h)
 | Code | Meaning |
 | :--- | :--- |
 | `0` | All suites passed threshold and `--fail-on` policy |
-| `1` | Threshold missed, strict drift/cassette miss, unhandled trial exception, or `--fail-on` breached |
+| `1` | Threshold missed, strict drift/cassette miss, `evalvcr diff` drift, unhandled trial exception, or `--fail-on` breached |
 | `2` | Invalid CLI usage, missing file/path, or malformed JSON/schema (concise `stderr`, no stack trace) |

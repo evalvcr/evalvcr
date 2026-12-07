@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { withVCR } from "../src/cassette.js";
+import { CassetteDriftError, withVCR } from "../src/cassette.js";
 import { wrapAnthropic, wrapOpenAI } from "../src/interceptors/index.js";
 import { validateCassetteV1 } from "../src/schemas.js";
 
@@ -330,6 +330,90 @@ describe("OpenAI & Anthropic streaming VCR replay", () => {
     const chunks = JSON.parse(proc.stdout) as Array<{ choices: Array<{ delta: { content: string } }> }>;
     expect(chunks.map((c) => c.choices[0]!.delta.content).join("")).toBe("cross-lang");
   }, 15_000);
+
+  it("throws CassetteDriftError on strict stream replay when the user prompt changes", async () => {
+    const dir = makeTempDir();
+    let liveCount = 0;
+
+    await withVCR({ name: "openai-stream-drift", cassetteDir: dir, mode: "record" }, async (vcr) => {
+      const openai = wrapOpenAI(
+        {
+          chat: {
+            completions: {
+              async create() {
+                liveCount += 1;
+                return (async function* () {
+                  yield { choices: [{ delta: { content: "recorded" }, finish_reason: "stop" }] };
+                })();
+              },
+            },
+          },
+        },
+        vcr
+      );
+      await collectAsync(
+        (await openai.chat!.completions.create({
+          model: "gpt-4o-mini",
+          stream: true,
+          messages: [{ role: "user", content: "original prompt" }],
+        })) as AsyncIterable<Record<string, unknown>>
+      );
+    });
+    expect(liveCount).toBe(1);
+
+    await withVCR({ name: "openai-stream-drift", cassetteDir: dir, mode: "strict" }, async (vcr) => {
+      const dead = wrapOpenAI(
+        {
+          chat: {
+            completions: {
+              async create() {
+                liveCount += 1;
+                throw new Error("live call forbidden");
+              },
+            },
+          },
+        },
+        vcr
+      );
+      await expect(
+        dead.chat!.completions.create({
+          model: "gpt-4o-mini",
+          stream: true,
+          messages: [{ role: "user", content: "changed prompt" }],
+        })
+      ).rejects.toBeInstanceOf(CassetteDriftError);
+    });
+    expect(liveCount).toBe(1);
+
+    try {
+      await withVCR({ name: "openai-stream-drift", cassetteDir: dir, mode: "strict" }, async (vcr) => {
+        const dead = wrapOpenAI(
+          {
+            chat: {
+              completions: {
+                async create() {
+                  throw new Error("live call forbidden");
+                },
+              },
+            },
+          },
+          vcr
+        );
+        await dead.chat!.completions.create({
+          model: "gpt-4o-mini",
+          stream: true,
+          messages: [{ role: "user", content: "changed prompt" }],
+        });
+      });
+      expect.fail("expected CassetteDriftError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(CassetteDriftError);
+      const drift = err as CassetteDriftError;
+      expect(drift.diffs.length).toBeGreaterThan(0);
+      expect(drift.diffs.some((item) => item.path.length > 0 && item.actual !== item.expected)).toBe(true);
+      expect(JSON.stringify(drift.diffs)).toContain("changed prompt");
+    }
+  });
 
   it("runs reproducible offline benchmark script in JSON mode with zero network calls", () => {
     const proc = spawnSync(

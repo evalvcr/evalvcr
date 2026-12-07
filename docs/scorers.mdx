@@ -1,6 +1,6 @@
 ---
 title: "Scorers & Security Guards"
-description: "14 atomic scorers (13 deterministic + cached llmJudge) and SARIF security guards in @evalvcr/scorers."
+description: "22 atomic scorers (21 deterministic + cached llmJudge) and 9 SARIF security/integrity guards in @evalvcr/scorers."
 ---
 
 Install `@evalvcr/scorers` alongside `evalvcr`:
@@ -15,9 +15,13 @@ npm install -D @evalvcr/scorers
 | :--- | :--- |
 | `exactMatch` | Exact normalized string/value equality against `expected` |
 | `contains` | Substring or array inclusion check |
+| `regexMatch` | Deterministic regex match against output text (`flags`, `invert`) |
 | `jsonSchema` | Lightweight deterministic JSON Schema validation (types, required fields, enums, properties) |
+| `jsonPathEquals` | Canonical equality at a JSON path such as `$.text` or `$.items[0].id` |
 | `toolCallAccuracy` | Precision/recall/argument matching for expected tool calls |
 | `toolCallOrder` | Strict or subsequence tool-call ordering verification |
+| `noDuplicateToolCalls` | Flags repeated tool calls (`maxRepeats`, optional `ignoreArgs`) |
+| `toolCallCountBudget` | Upper bound on total calls, optional `minCalls` and `perToolMax` |
 | `latencyBudget` | Enforces `durationMs` budget thresholds |
 | `tokenCostBudget` | Enforces `usage.totalTokens` and `usage.costUsd` budgets |
 | `levenshteinSimilarity` | Normalized edit-distance similarity (`0..1`) |
@@ -25,7 +29,7 @@ npm install -D @evalvcr/scorers
 
 ## Deterministic Security & Integrity Guards
 
-All 5 security/integrity guards emit `SecurityFindingV1` objects with scrubbed `evidence`, actionable `remediation`, and support optional `{ severity?: "error" | "warning" | "info" }` overrides:
+All 9 security/integrity guards emit `SecurityFindingV1` objects with scrubbed `evidence`, actionable `remediation`, and support optional `{ severity?: "error" | "warning" | "info" }` overrides:
 
 | Scorer | `ruleId` | Default Severity | Detects |
 | :--- | :--- | :--- | :--- |
@@ -33,7 +37,13 @@ All 5 security/integrity guards emit `SecurityFindingV1` objects with scrubbed `
 | `promptInjectionGuard` | `evalvcr/prompt-injection` | `warning` | Instruction override / jailbreak phrases |
 | `sqlDestructiveGuard` | `evalvcr/sql-destructive` | `error` | `DROP TABLE`, `TRUNCATE`, `DELETE` without `WHERE` |
 | `secretLeakGuard` | `evalvcr/secret-leak` | `error` | API keys, Bearer tokens, PEM blocks, DB credentials |
+| `shellInjectionGuard` | `evalvcr/shell-injection` | `error` | Shell chaining, `$()` / `<()` / `>()`, backticks, pipe-to-shell, redirects, `$IFS` |
+| `pathTraversalGuard` | `evalvcr/path-traversal` | `error` | `../`, absolute paths, and encoded traversal in tool arguments |
+| `mcpToolPoisoningGuard` | `evalvcr/mcp-tool-poisoning` | `error` | Hidden instructions in MCP tool descriptions |
+| `ssrfUrlGuard` | `evalvcr/ssrf-url` | `error` | Loopback, link-local, and private-network URL targets |
 | `testIntegrityGuard` | `evalvcr/test-integrity` | `error` | Disabled/skipped assertions or tampered test signals |
+
+Python ships the same 22 scorers under snake_case names (`regex_match`, `shell_injection_guard`, `path_traversal_guard`, `mcp_tool_poisoning_guard`, `ssrf_url_guard`, and the rest) and emits the same `SecurityFindingV1` schema.
 
 ## Custom Scorers
 
