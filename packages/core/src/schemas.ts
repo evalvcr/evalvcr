@@ -88,12 +88,11 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(normalizeCanonical(value));
 }
 
-export function buildFingerprintEnvelope(
+export function buildFingerprintEnvelopeFromScrubbed(
   kind: InteractionKind,
   provider: string,
-  request: CassetteInteractionRequestV1
+  scrubbedReq: CassetteInteractionRequestV1
 ): Record<string, unknown> {
-  const scrubbedReq = scrubValue(request);
   return {
     kind,
     provider,
@@ -116,6 +115,23 @@ export function buildFingerprintEnvelope(
         }
       : null,
   };
+}
+
+export function buildFingerprintEnvelope(
+  kind: InteractionKind,
+  provider: string,
+  request: CassetteInteractionRequestV1
+): Record<string, unknown> {
+  return buildFingerprintEnvelopeFromScrubbed(kind, provider, scrubValue(request));
+}
+
+export function computeFingerprintFromScrubbed(
+  kind: InteractionKind,
+  provider: string,
+  scrubbedReq: CassetteInteractionRequestV1
+): string {
+  const envelope = buildFingerprintEnvelopeFromScrubbed(kind, provider, scrubbedReq);
+  return createHash("sha256").update(canonicalJson(envelope), "utf8").digest("hex");
 }
 
 export function computeFingerprint(

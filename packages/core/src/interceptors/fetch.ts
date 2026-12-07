@@ -69,8 +69,14 @@ export function createVCRFetch(
     if (init?.body !== undefined && init.body !== null) {
       if (typeof init.body === "string") {
         reqBody = parseBodyMaybeJson(init.body);
+      } else if (init.body instanceof URLSearchParams) {
+        reqBody = parseBodyMaybeJson(init.body.toString());
+      } else if (init.body instanceof ArrayBuffer) {
+        reqBody = parseBodyMaybeJson(Buffer.from(init.body).toString("utf8"));
       } else if (init.body instanceof Uint8Array) {
         reqBody = parseBodyMaybeJson(Buffer.from(init.body).toString("utf8"));
+      } else if (typeof Blob !== "undefined" && init.body instanceof Blob) {
+        reqBody = parseBodyMaybeJson(await init.body.text());
       } else {
         reqBody = String(init.body);
       }
@@ -107,6 +113,10 @@ export function createVCRFetch(
         const resp = await baseFetch(input, init);
         const respHeaders: Record<string, string> = {};
         resp.headers.forEach((v, k) => {
+          const lower = k.toLowerCase();
+          if (lower === "content-encoding" || lower === "content-length") {
+            return;
+          }
           respHeaders[k] = v;
         });
         const text = await resp.text();
@@ -122,14 +132,28 @@ export function createVCRFetch(
     });
 
     const status = interaction.response.status ?? 200;
-    const respHeaders = interaction.response.headers ?? {};
+    const respHeaders = { ...(interaction.response.headers ?? {}) };
+    delete respHeaders["content-encoding"];
+    delete respHeaders["content-length"];
+    delete respHeaders["Content-Encoding"];
+    delete respHeaders["Content-Length"];
+    if (status === 101 || status === 204 || status === 205 || status === 304) {
+      return new Response(null, { status, headers: respHeaders });
+    }
     const bodyVal = interaction.response.body;
+    const contentType = Object.entries(respHeaders).find(
+      ([k]) => k.toLowerCase() === "content-type"
+    )?.[1];
     const payload =
       bodyVal === undefined
         ? ""
-        : typeof bodyVal === "string"
-          ? bodyVal
-          : JSON.stringify(bodyVal);
+        : typeof bodyVal === "string" &&
+            contentType !== undefined &&
+            contentType.toLowerCase().includes("json")
+          ? JSON.stringify(bodyVal)
+          : typeof bodyVal === "string"
+            ? bodyVal
+            : JSON.stringify(bodyVal);
 
     return new Response(payload, {
       status,

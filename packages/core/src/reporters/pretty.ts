@@ -50,8 +50,15 @@ export function formatPretty(
         `    ${tcIcon} ${tc.name} — score ${(tc.averageScore * 100).toFixed(1)}% (${tc.durationMs}ms)`
       );
       for (const trial of tc.trials) {
+        if (!tc.passed) {
+          for (const score of trial.scores) {
+            lines.push(`      - ${score.name}: ${score.score}`);
+          }
+        }
         if (trial.error) {
-          lines.push(`      ${c.red}trial #${trial.trialIndex} error:${c.reset} ${trial.error}`);
+          const shown =
+            trial.error.length > 200 ? `${trial.error.slice(0, 200)}…` : trial.error;
+          lines.push(`      ${c.red}trial #${trial.trialIndex} error:${c.reset} ${shown}`);
         }
       }
       if (tc.columns && tc.columns.length > 0) {

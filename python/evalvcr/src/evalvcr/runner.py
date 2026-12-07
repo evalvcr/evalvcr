@@ -3,8 +3,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
+import fnmatch
 import importlib.util
+import inspect
+import os
 import sys
 import time
 import uuid
@@ -27,6 +31,24 @@ _active_traces_var: contextvars.ContextVar[list[dict[str, Any]] | None] = (
 )
 
 _registered_suites: list[dict[str, Any]] = []
+
+_EVAL_GLOBS: tuple[str, ...] = ("*_eval.py", "eval_*.py", "*.eval.py")
+_PRUNE_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        ".venv",
+        "venv",
+        ".git",
+        "__pycache__",
+        "node_modules",
+        "dist",
+        "build",
+        ".evalvcr",
+        ".tox",
+        ".mypy_cache",
+        ".pytest_cache",
+        "site-packages",
+    }
+)
 
 
 def report_trace(span: dict[str, Any]) -> None:
@@ -100,6 +122,10 @@ def define_eval(
     return suite_def
 
 
+def _matches_eval_name(name: str) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in _EVAL_GLOBS)
+
+
 def _discover_eval_files(paths: list[str | Path]) -> list[Path]:
     targets: list[Path] = []
     search_roots = [Path(p) for p in paths] if paths else [Path(".")]
@@ -108,12 +134,97 @@ def _discover_eval_files(paths: list[str | Path]) -> list[Path]:
             raise FileNotFoundError(f"Path does not exist: {root}")
         if root.is_file():
             targets.append(root)
-        elif root.is_dir():
-            for pattern in ("*_eval.py", "eval_*.py", "*.eval.py"):
-                for match in sorted(root.rglob(pattern)):
-                    if match not in targets:
-                        targets.append(match)
+            continue
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(
+                name for name in dirnames if name not in _PRUNE_DIR_NAMES
+            )
+            for filename in sorted(filenames):
+                if not _matches_eval_name(filename):
+                    continue
+                match = Path(dirpath) / filename
+                if match not in targets:
+                    targets.append(match)
     return targets
+
+
+def _trace_kind(interaction_kind: str) -> str:
+    if interaction_kind.startswith("llm."):
+        return "llm"
+    if interaction_kind.startswith("mcp."):
+        return "mcp"
+    if interaction_kind.startswith("http."):
+        return "http"
+    return "tool"
+
+
+def _auto_trace_span(interaction: dict[str, Any]) -> dict[str, Any]:
+    kind = str(interaction.get("kind") or "")
+    request = interaction.get("request") if isinstance(interaction.get("request"), dict) else {}
+    sdk = request.get("sdk") if isinstance(request.get("sdk"), dict) else {}
+    mcp = request.get("mcp") if isinstance(request.get("mcp"), dict) else {}
+    body = request.get("body") if isinstance(request.get("body"), dict) else {}
+    usage = interaction.get("usage") if isinstance(interaction.get("usage"), dict) else {}
+    attributes: dict[str, Any] = {
+        "provider": interaction.get("provider"),
+        "target": request.get("target"),
+    }
+    model = sdk.get("model") or body.get("model")
+    if model is not None:
+        attributes["model"] = model
+    tool_name = mcp.get("method") or body.get("name") or body.get("tool")
+    if tool_name is not None:
+        attributes["toolName"] = tool_name
+    arguments = mcp.get("params")
+    if arguments is None and "arguments" in body:
+        arguments = body.get("arguments")
+    if arguments is not None:
+        attributes["arguments"] = arguments
+    if usage:
+        attributes["tokens"] = {
+            key: usage.get(key)
+            for key in ("inputTokens", "outputTokens", "totalTokens")
+            if key in usage
+        }
+    return {
+        "name": kind or "interaction",
+        "kind": _trace_kind(kind),
+        "startMs": 0,
+        "durationMs": interaction.get("durationMs", 0),
+        "status": "ok",
+        "attributes": attributes,
+    }
+
+
+def _trial_interactions(vcr: CassetteVCR) -> list[dict[str, Any]]:
+    if vcr.is_recording_effective_mode():
+        return [item for item in vcr._captured if isinstance(item, dict)]
+    return [
+        vcr._recorded[idx]
+        for idx in sorted(vcr._consumed_indices)
+        if idx < len(vcr._recorded)
+    ]
+
+
+def _sum_trial_usage(vcr: CassetteVCR) -> tuple[dict[str, Any], bool]:
+    usage_totals = {
+        "inputTokens": 0,
+        "outputTokens": 0,
+        "totalTokens": 0,
+        "costUsd": 0.0,
+    }
+    has_usage = False
+    for interaction in _trial_interactions(vcr):
+        usage = interaction.get("usage")
+        if isinstance(usage, dict):
+            has_usage = True
+            usage_totals["inputTokens"] += int(usage.get("inputTokens", 0))
+            usage_totals["outputTokens"] += int(usage.get("outputTokens", 0))
+            usage_totals["totalTokens"] += int(usage.get("totalTokens", 0))
+            usage_totals["costUsd"] += float(usage.get("costUsd", 0.0))
+    return usage_totals, has_usage
 
 
 def load_eval_files(paths: list[str | Path]) -> list[Path]:
@@ -140,7 +251,8 @@ def _run_case(
     *,
     effective_mode: str,
     cassette_dir: str,
-) -> dict[str, Any]:
+    case_count: int = 1,
+) -> tuple[dict[str, Any], bool, bool]:
     opts = suite_def["options"]
     case_name = str(case_data.get("name") or f"case-{case_index + 1}")
     trial_count = int(opts["trialCount"])
@@ -148,11 +260,14 @@ def _run_case(
     suite_threshold = float(opts["scoreThreshold"])
     resolved_cassette_dir = str(opts.get("cassetteDir") or cassette_dir)
 
-    base_cassette_name = (
-        case_data.get("cassette")
-        or opts.get("cassette")
-        or f"{suite_def['name']}--{case_name}"
-    )
+    if case_data.get("cassette"):
+        base_cassette_name = case_data["cassette"]
+    elif opts.get("cassette"):
+        base_cassette_name = str(opts["cassette"])
+        if case_count > 1:
+            base_cassette_name = f"{base_cassette_name}--{case_name}"
+    else:
+        base_cassette_name = f"{suite_def['name']}--{case_name}"
 
     trials: list[dict[str, Any]] = []
     case_start = time.perf_counter()
@@ -181,44 +296,40 @@ def _run_case(
         error_msg: str | None = None
 
         try:
-            output = opts["task"](case_data.get("input"), ctx)
+            consumed_before = len(vcr._consumed_indices)
+            captured_before = len(vcr._captured)
+            task = opts["task"]
+            if inspect.iscoroutinefunction(task):
+                output = asyncio.run(task(case_data.get("input"), ctx))
+            else:
+                output = task(case_data.get("input"), ctx)
+                if inspect.iscoroutine(output):
+                    output = asyncio.run(output)
+            if vcr.is_recording_effective_mode():
+                new_interactions = [
+                    item for item in vcr._captured[captured_before:] if isinstance(item, dict)
+                ]
+            else:
+                new_interactions = [
+                    vcr._recorded[idx]
+                    for idx in sorted(vcr._consumed_indices)
+                    if idx >= consumed_before and idx < len(vcr._recorded)
+                ]
+            for interaction in new_interactions:
+                traces.append(_auto_trace_span(interaction))
             vcr.save_if_dirty()
             vcr.verify_complete()
         except (CassetteDriftError, CassetteMissError) as exc:
             has_cassette_fail = True
             error_msg = scrub_text(str(exc))
-            try:
-                vcr.save_if_dirty()
-            except Exception:
-                pass
         except Exception as exc:
             has_unhandled = True
             error_msg = scrub_text(f"{type(exc).__name__}: {exc}")
-            try:
-                vcr.save_if_dirty()
-            except Exception:
-                pass
         finally:
             _active_traces_var.reset(token)
 
         trial_duration = round((time.perf_counter() - trial_start) * 1000.0, 2)
-
-        cassette_data = vcr.get_cassette()
-        usage_totals = {
-            "inputTokens": 0,
-            "outputTokens": 0,
-            "totalTokens": 0,
-            "costUsd": 0.0,
-        }
-        has_usage = False
-        for interaction in cassette_data.get("interactions", []):
-            usage = interaction.get("usage")
-            if isinstance(usage, dict):
-                has_usage = True
-                usage_totals["inputTokens"] += int(usage.get("inputTokens", 0))
-                usage_totals["outputTokens"] += int(usage.get("outputTokens", 0))
-                usage_totals["totalTokens"] += int(usage.get("totalTokens", 0))
-                usage_totals["costUsd"] += float(usage.get("costUsd", 0.0))
+        usage_totals, has_usage = _sum_trial_usage(vcr)
 
         scorer_results: list[dict[str, Any]] = []
         if error_msg is not None:
@@ -241,12 +352,29 @@ def _run_case(
                     suite=suite_def["name"],
                     case_name=case_name,
                 )
-                scorer_results.append(scorer.score(scorer_ctx))
-            trial_score = round(
-                sum(float(s["score"]) for s in scorer_results) / len(scorer_results),
-                4,
-            )
-            trial_passed = trial_score >= suite_threshold
+                try:
+                    scorer_results.append(scorer.score(scorer_ctx))
+                except Exception as exc:
+                    error_msg = scrub_text(f"{type(exc).__name__}: {exc}")
+                    scorer_results.append(
+                        {
+                            "name": getattr(scorer, "name", type(scorer).__name__),
+                            "score": 0.0,
+                            "passed": False,
+                            "error": error_msg,
+                        }
+                    )
+                    has_unhandled = True
+                    break
+            if error_msg is not None:
+                trial_score = 0.0
+                trial_passed = False
+            else:
+                trial_score = round(
+                    sum(float(s["score"]) for s in scorer_results) / len(scorer_results),
+                    4,
+                )
+                trial_passed = trial_score >= suite_threshold
 
         trial_entry: dict[str, Any] = {
             "trialIndex": trial_idx,
@@ -291,14 +419,24 @@ def _run_case(
         case_entry["cassettePath"] = last_cassette_path
     if opts.get("columns") is not None and trials:
         last_scores = trials[-1]["scores"]
-        case_entry["columns"] = opts["columns"](
-            {
-                "input": case_data.get("input"),
-                "output": trials[-1]["output"],
-                "expected": case_data.get("expected"),
-                "scores": last_scores,
-            }
-        )
+        try:
+            case_entry["columns"] = opts["columns"](
+                {
+                    "input": case_data.get("input"),
+                    "output": trials[-1]["output"],
+                    "expected": case_data.get("expected"),
+                    "scores": last_scores,
+                }
+            )
+        except Exception as exc:
+            case_entry["columnsError"] = scrub_text(f"{type(exc).__name__}: {exc}")
+            if trials and "error" not in trials[-1]:
+                trials[-1]["error"] = case_entry["columnsError"]
+                trials[-1]["passed"] = False
+                trials[-1]["score"] = 0.0
+            case_entry["passed"] = False
+            case_entry["averageScore"] = 0.0
+            has_unhandled = True
     return case_entry, has_unhandled, has_cassette_fail
 
 
@@ -310,15 +448,24 @@ def run_evals(
     fail_on: str = "error",
     cassette_dir: str = ".evalvcr/cassettes",
     run_id: str | None = None,
+    mode_explicit: bool = False,
+    cassette_dir_explicit: bool = False,
+    filter_pattern: str | None = None,
 ) -> dict[str, Any]:
     run_start = time.perf_counter()
     target_suites = list(suites if suites is not None else _registered_suites)
+    if filter_pattern:
+        target_suites = [
+            suite
+            for suite in target_suites
+            if fnmatch.fnmatch(str(suite.get("name", "")), filter_pattern)
+            or fnmatch.fnmatch(str(suite.get("file", "")), filter_pattern)
+        ]
 
-    has_only = any(s["options"].get("only") for s in target_suites)
+    eligible_suites = [s for s in target_suites if not s["options"].get("skip")]
+    has_only = any(s["options"].get("only") for s in eligible_suites)
     selected_suites = [
-        s
-        for s in target_suites
-        if not s["options"].get("skip") and (not has_only or s["options"].get("only"))
+        s for s in eligible_suites if not has_only or s["options"].get("only")
     ]
 
     report_suites: list[dict[str, Any]] = []
@@ -328,7 +475,12 @@ def run_evals(
 
     for suite_def in selected_suites:
         opts = suite_def["options"]
-        suite_mode = opts.get("mode") or mode
+        suite_mode = mode if mode_explicit else (opts.get("mode") or mode)
+        resolved_dir = (
+            cassette_dir
+            if cassette_dir_explicit
+            else str(opts.get("cassetteDir") or cassette_dir)
+        )
         suite_threshold = (
             float(threshold)
             if threshold is not None
@@ -339,16 +491,14 @@ def run_evals(
         cases_data: list[dict[str, Any]] = (
             raw_data() if callable(raw_data) else list(raw_data)
         )
-        case_has_only = any(c.get("only") for c in cases_data)
+        eligible_cases = [c for c in cases_data if not c.get("skip")]
+        case_has_only = any(c.get("only") for c in eligible_cases)
         selected_cases = [
-            c
-            for c in cases_data
-            if not c.get("skip") and (not case_has_only or c.get("only"))
+            c for c in eligible_cases if not case_has_only or c.get("only")
         ]
 
         suite_start = time.perf_counter()
         report_cases: list[dict[str, Any]] = []
-        # Ensure per-suite threshold override is honored
         suite_copy = dict(suite_def)
         suite_copy["options"] = dict(opts, scoreThreshold=suite_threshold)
 
@@ -358,7 +508,8 @@ def run_evals(
                 case_data,
                 idx,
                 effective_mode=suite_mode,
-                cassette_dir=cassette_dir,
+                cassette_dir=resolved_dir,
+                case_count=len(selected_cases),
             )
             if case_unhandled:
                 has_unhandled_exception = True

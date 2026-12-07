@@ -1,0 +1,246 @@
+// packages/core/test/hardening-round3.test.ts
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { CassetteMissError, VCREngine, withVCR } from "../src/cassette.js";
+import { createVCRFetch } from "../src/interceptors/fetch.js";
+import {
+  computeFingerprint,
+  computeFingerprintFromScrubbed,
+} from "../src/schemas.js";
+import { scrubValue } from "../src/scrub.js";
+import type { CassetteInteractionRequestV1, CassetteV1 } from "../src/types.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const cliPath = resolve(here, "../dist/cli.js");
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-hard3-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("hardening round 3", () => {
+  it("does not wipe an existing cassette when withVCR throws in record mode unless saveOnError", async () => {
+    const dir = makeTempDir();
+    await withVCR({ name: "keep-me", cassetteDir: dir, mode: "record" }, async (vcr) => {
+      await vcr.interact({
+        kind: "http.fetch",
+        provider: "api",
+        request: { method: "GET", target: "https://api.test/keep", body: { n: 1 } },
+        execute: () => ({ response: { status: 200, body: { kept: true } } }),
+      });
+    });
+    const cassettePath = join(dir, "keep-me.evalvcr.json");
+    const before = readFileSync(cassettePath, "utf8");
+
+    await expect(
+      withVCR({ name: "keep-me", cassetteDir: dir, mode: "record" }, async (vcr) => {
+        await vcr.interact({
+          kind: "http.fetch",
+          provider: "api",
+          request: { method: "GET", target: "https://api.test/keep", body: { n: 2 } },
+          execute: () => ({ response: { status: 200, body: { kept: false } } }),
+        });
+        throw new Error("boom");
+      })
+    ).rejects.toThrow("boom");
+    expect(readFileSync(cassettePath, "utf8")).toBe(before);
+    expect(before).toContain('"kept": true');
+
+    await expect(
+      withVCR(
+        { name: "keep-me", cassetteDir: dir, mode: "record", saveOnError: true },
+        async (vcr) => {
+          await vcr.interact({
+            kind: "http.fetch",
+            provider: "api",
+            request: { method: "GET", target: "https://api.test/keep", body: { n: 3 } },
+            execute: () => ({ response: { status: 200, body: { saved: true } } }),
+          });
+          throw new Error("still boom");
+        }
+      )
+    ).rejects.toThrow("still boom");
+    const after = readFileSync(cassettePath, "utf8");
+    expect(after).toContain('"saved": true');
+    expect(after).not.toBe(before);
+  });
+
+  it("records parallel interact() calls in invocation order and replays that order", async () => {
+    const dir = makeTempDir();
+    const vcr = new VCREngine({ name: "parallel", cassetteDir: dir, mode: "record" });
+    let releaseSecond: () => void = () => undefined;
+    const secondGate = new Promise<void>((resolveGate) => {
+      releaseSecond = resolveGate;
+    });
+    const first = vcr.interact({
+      kind: "http.fetch",
+      provider: "api",
+      request: { method: "POST", target: "https://api.test/step", body: { n: 1 } },
+      execute: async () => {
+        await secondGate;
+        return { response: { status: 200, body: { order: "first" } } };
+      },
+    });
+    const second = vcr.interact({
+      kind: "http.fetch",
+      provider: "api",
+      request: { method: "POST", target: "https://api.test/step", body: { n: 2 } },
+      execute: async () => {
+        releaseSecond();
+        return { response: { status: 200, body: { order: "second" } } };
+      },
+    });
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.response.body).toEqual({ order: "first" });
+    expect(b.response.body).toEqual({ order: "second" });
+    await vcr.save();
+
+    const replay = new VCREngine({ name: "parallel", cassetteDir: dir, mode: "replay" });
+    const r1 = await replay.interact({
+      kind: "http.fetch",
+      provider: "api",
+      request: { method: "POST", target: "https://api.test/step", body: { n: 1 } },
+      execute: () => {
+        throw new Error("live forbidden");
+      },
+    });
+    const r2 = await replay.interact({
+      kind: "http.fetch",
+      provider: "api",
+      request: { method: "POST", target: "https://api.test/step", body: { n: 2 } },
+      execute: () => {
+        throw new Error("live forbidden");
+      },
+    });
+    expect(r1.response.body).toEqual({ order: "first" });
+    expect(r2.response.body).toEqual({ order: "second" });
+    expect(r1.seq).toBe(0);
+    expect(r2.seq).toBe(1);
+  });
+
+  it("computeFingerprintFromScrubbed equals computeFingerprint for the same request", () => {
+    const request: CassetteInteractionRequestV1 = {
+      method: "POST",
+      target: "https://api.test/chat",
+      headers: { authorization: "Bearer abcdefghijklmnop" },
+      body: { prompt: "hello", api_key: "secret-value" },
+      sdk: { adapter: "openai", model: "gpt-test", operation: "chat" },
+    };
+    expect(
+      computeFingerprintFromScrubbed("llm.chat", "openai", scrubValue(request))
+    ).toBe(computeFingerprint("llm.chat", "openai", request));
+  });
+
+  it("replay miss error message contains a field diff", async () => {
+    const dir = makeTempDir();
+    const vcr = new VCREngine({ name: "miss-diff", cassetteDir: dir, mode: "record" });
+    await vcr.interact({
+      kind: "llm.chat",
+      provider: "openai",
+      request: {
+        method: "POST",
+        target: "https://api.openai.com/v1/chat/completions",
+        body: { prompt: "hi" },
+      },
+      execute: () => ({ response: { sdk: { text: "hello" } } }),
+    });
+    await vcr.save();
+
+    const replay = new VCREngine({ name: "miss-diff", cassetteDir: dir, mode: "replay" });
+    await expect(
+      replay.interact({
+        kind: "llm.chat",
+        provider: "openai",
+        request: {
+          method: "POST",
+          target: "https://api.openai.com/v1/chat/completions",
+          body: { prompt: "changed" },
+        },
+        execute: () => ({ response: {} }),
+      })
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(CassetteMissError);
+      expect((err as Error).message).toContain("body.prompt");
+      expect((err as Error).message).toContain("expected=");
+      expect((err as Error).message).toContain("actual=");
+      return true;
+    });
+  });
+
+  it("createVCRFetch replays status 204 without throwing and strips content-encoding", async () => {
+    const dir = makeTempDir();
+    const recorded = new VCREngine({ name: "fetch-204", cassetteDir: dir, mode: "record" });
+    const liveFetch = (async () =>
+      new Response(null, {
+        status: 204,
+        headers: {
+          "content-encoding": "gzip",
+          "content-length": "0",
+          "x-trace": "1",
+        },
+      })) as typeof fetch;
+    const recordingFetch = createVCRFetch(recorded, liveFetch);
+    const liveResp = await recordingFetch("https://api.test/empty", { method: "DELETE" });
+    expect(liveResp.status).toBe(204);
+    await recorded.save();
+
+    const replay = new VCREngine({ name: "fetch-204", cassetteDir: dir, mode: "replay" });
+    const replayFetch = createVCRFetch(replay, (async () => {
+      throw new Error("live fetch forbidden");
+    }) as typeof fetch);
+    const resp = await replayFetch("https://api.test/empty", { method: "DELETE" });
+    expect(resp.status).toBe(204);
+    expect(resp.headers.get("content-encoding")).toBeNull();
+    expect(resp.headers.get("x-trace")).toBe("1");
+    await expect(resp.text()).resolves.toBe("");
+  });
+
+  it("evalvcr scrub --check exits 1 when a cassette contains an unredacted glpat- token", () => {
+    const dir = makeTempDir();
+    const token = ["glpat-", "abcdefghijklmnopqrst"].join("");
+    const cassette: CassetteV1 = {
+      schemaVersion: "evalvcr.cassette.v1",
+      id: "cas-glpat",
+      name: "glpat-check",
+      createdAt: "2026-12-06T00:00:00.000Z",
+      updatedAt: "2026-12-06T00:00:00.000Z",
+      runtime: { language: "typescript", sdkVersion: "0.1.2" },
+      scrubbing: { enabled: true, redactedCount: 0, rulesApplied: [] },
+      interactions: [
+        {
+          seq: 0,
+          kind: "http.fetch",
+          provider: "gitlab",
+          fingerprint: "b".repeat(64),
+          timestamp: "2026-12-06T00:00:00.000Z",
+          durationMs: 1,
+          request: { target: "https://gitlab.example/api", body: { note: token } },
+          response: { status: 200, body: { ok: true } },
+        },
+      ],
+    };
+    const file = join(dir, "leak.evalvcr.json");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, `${JSON.stringify(cassette, null, 2)}\n`, "utf8");
+    expect(existsSync(file)).toBe(true);
+
+    const res = spawnSync(process.execPath, [cliPath, "scrub", dir, "--check"], {
+      encoding: "utf8",
+    });
+    expect(res.status).toBe(1);
+    expect(`${res.stdout}\n${res.stderr}`).toContain("leak.evalvcr.json");
+  });
+});

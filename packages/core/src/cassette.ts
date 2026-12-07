@@ -2,12 +2,14 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic VCR cassette engine
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   buildFingerprintEnvelope,
+  buildFingerprintEnvelopeFromScrubbed,
   canonicalJson,
   computeFingerprint,
+  computeFingerprintFromScrubbed,
   validateCassetteV1,
 } from "./schemas.js";
 import { scrubValue, scrubValueDetailed } from "./scrub.js";
@@ -28,6 +30,7 @@ export interface VCREngineOptions {
   cassetteDir?: string;
   mode?: VCRMode;
   scrub?: boolean;
+  saveOnError?: boolean;
   allowFallbackMatch?: boolean;
   sdkVersion?: string;
   metadata?: Record<string, unknown>;
@@ -39,6 +42,7 @@ export class CassetteMissError extends Error {
   readonly provider: string;
   readonly target: string;
   readonly fingerprint: string;
+  readonly diffs?: DriftDiffItem[];
 
   constructor(params: {
     cassetteName: string;
@@ -46,11 +50,19 @@ export class CassetteMissError extends Error {
     provider: string;
     target: string;
     fingerprint: string;
+    diffs?: DriftDiffItem[];
     message?: string;
   }) {
+    const diffSummary = (params.diffs ?? [])
+      .slice(0, 3)
+      .map(
+        (d) =>
+          `${d.path}: expected=${JSON.stringify(d.expected)} actual=${JSON.stringify(d.actual)}`
+      )
+      .join("; ");
     super(
       params.message ??
-        `Cassette miss in "${params.cassetteName}" for ${params.kind} (${params.provider}) target "${params.target}" [fingerprint=${params.fingerprint}]`
+        `Cassette miss in "${params.cassetteName}" for ${params.kind} (${params.provider}) target "${params.target}" [fingerprint=${params.fingerprint}]${diffSummary ? `: ${diffSummary}` : ""}`
     );
     this.name = "CassetteMissError";
     this.cassetteName = params.cassetteName;
@@ -58,6 +70,9 @@ export class CassetteMissError extends Error {
     this.provider = params.provider;
     this.target = params.target;
     this.fingerprint = params.fingerprint;
+    if (params.diffs !== undefined) {
+      this.diffs = params.diffs;
+    }
   }
 }
 
@@ -183,11 +198,13 @@ export class VCREngine implements VCRController {
   readonly mode: VCRMode;
   readonly cassettePath: string;
   private readonly scrubEnabled: boolean;
+  private readonly saveOnError: boolean;
   private readonly allowFallbackMatch: boolean;
   private readonly sdkVersion: string;
   private readonly metadata?: Record<string, unknown>;
 
   private fileExistedOnLoad = false;
+  private hadExistingFileOnDisk = false;
   private loadedCassette: CassetteV1 | null = null;
   private recorded: CassetteInteractionV1[] = [];
   private captured: CassetteInteractionV1[] = [];
@@ -201,6 +218,7 @@ export class VCREngine implements VCRController {
     this.name = options.name;
     this.mode = options.mode ?? "replay";
     this.scrubEnabled = options.scrub ?? true;
+    this.saveOnError = options.saveOnError ?? false;
     this.allowFallbackMatch = options.allowFallbackMatch ?? false;
     this.sdkVersion = options.sdkVersion ?? EVALVCR_VERSION;
     this.metadata = options.metadata;
@@ -221,8 +239,9 @@ export class VCREngine implements VCRController {
     }
 
     if (this.mode === "record") {
-      // record mode overwrites existing cassette cleanly
+      // record mode overwrites existing cassette cleanly, but only after a successful run
       this.fileExistedOnLoad = false;
+      this.hadExistingFileOnDisk = true;
       this.recorded = [];
       return;
     }
@@ -270,15 +289,25 @@ export class VCREngine implements VCRController {
           rulesApplied: [] as string[],
           scrubbedFields: [] as string[],
         };
-    const fingerprint = computeFingerprint(
-      input.kind,
-      input.provider,
-      input.request
-    );
+    const fingerprint = this.scrubEnabled
+      ? computeFingerprintFromScrubbed(
+          input.kind,
+          input.provider,
+          scrubbedReq.value
+        )
+      : computeFingerprint(input.kind, input.provider, input.request);
 
     if (this.isRecordingEffectiveMode()) {
       const start = performance.now();
-      const result = await input.execute();
+      const slotIndex = this.captured.length;
+      this.captured.push(undefined as unknown as CassetteInteractionV1);
+      let result: Awaited<ReturnType<VCRInteractionInput["execute"]>>;
+      try {
+        result = await input.execute();
+      } catch (err) {
+        this.captured.splice(slotIndex, 1);
+        throw err;
+      }
       const durationMs = Math.max(
         0,
         Math.round((performance.now() - start) * 100) / 100
@@ -309,7 +338,7 @@ export class VCREngine implements VCRController {
       );
 
       const interaction: CassetteInteractionV1 = {
-        seq: this.captured.length,
+        seq: slotIndex,
         kind: input.kind,
         provider: input.provider,
         fingerprint,
@@ -321,7 +350,7 @@ export class VCREngine implements VCRController {
         ...(scrubbedFields.length > 0 ? { scrubbedFields } : {}),
       };
 
-      this.captured.push(interaction);
+      this.captured[slotIndex] = interaction;
       this.dirty = true;
       return interaction;
     }
@@ -405,12 +434,58 @@ export class VCREngine implements VCRController {
     }
 
     if (matchedIndex === -1) {
+      const actualEnv = this.scrubEnabled
+        ? buildFingerprintEnvelopeFromScrubbed(
+            input.kind,
+            input.provider,
+            scrubbedReq.value
+          )
+        : buildFingerprintEnvelope(input.kind, input.provider, input.request);
+      let bestIndex = -1;
+      let bestRank = 0;
+      for (let i = 0; i < this.recorded.length; i += 1) {
+        if (this.consumedIndices.has(i)) {
+          continue;
+        }
+        const item = this.recorded[i];
+        let rank = 0;
+        if (item.kind === input.kind) {
+          rank = 1;
+          if (item.provider === input.provider) {
+            rank = item.request.target === scrubbedReq.value.target ? 3 : 2;
+          }
+        }
+        if (rank > bestRank) {
+          bestRank = rank;
+          bestIndex = i;
+        }
+      }
+      const diffs =
+        bestIndex >= 0
+          ? diffValues(
+              buildFingerprintEnvelope(
+                this.recorded[bestIndex].kind,
+                this.recorded[bestIndex].provider,
+                this.recorded[bestIndex].request
+              ),
+              actualEnv
+            )
+          : [];
+      const diffSummary = diffs
+        .slice(0, 3)
+        .map(
+          (d) =>
+            `${d.path}: expected=${JSON.stringify(d.expected)} actual=${JSON.stringify(d.actual)}`
+        )
+        .join("; ");
       throw new CassetteMissError({
         cassetteName: this.name,
         kind: input.kind,
         provider: input.provider,
         target: scrubbedReq.value.target,
         fingerprint,
+        diffs,
+        message: `Cassette miss in "${this.name}" for ${input.kind} (${input.provider}) target "${scrubbedReq.value.target}" [fingerprint=${fingerprint}]${diffSummary ? `: ${diffSummary}` : ""}`,
       });
     }
 
@@ -450,6 +525,8 @@ export class VCREngine implements VCRController {
     const now = new Date().toISOString();
     const interactions = this.isRecordingEffectiveMode()
       ? this.captured
+          .filter((item): item is CassetteInteractionV1 => item !== undefined)
+          .map((item, index) => ({ ...item, seq: index }))
       : this.recorded;
 
     return {
@@ -489,23 +566,36 @@ export class VCREngine implements VCRController {
     };
   }
 
+  /** Package-visible: whether a failed `withVCR` callback should still persist. */
+  shouldSaveOnError(): boolean {
+    return this.saveOnError;
+  }
+
   async save(): Promise<string> {
     const cassette = this.getCassette();
     mkdirSync(dirname(this.cassettePath), { recursive: true });
-    writeFileSync(
-      this.cassettePath,
-      `${JSON.stringify(cassette, null, 2)}\n`,
-      "utf8"
-    );
+    const tmpPath = `${this.cassettePath}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      writeFileSync(tmpPath, `${JSON.stringify(cassette, null, 2)}\n`, "utf8");
+      renameSync(tmpPath, this.cassettePath);
+    } catch (err) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Temp file may not exist if the write itself failed.
+      }
+      throw err;
+    }
     this.loadedCassette = cassette;
     this.recorded = cassette.interactions;
     this.fileExistedOnLoad = true;
+    this.hadExistingFileOnDisk = true;
     this.dirty = false;
     return this.cassettePath;
   }
 
   async saveIfDirty(): Promise<void> {
-    if (this.dirty || (this.mode === "record" && !this.fileExistedOnLoad)) {
+    if (this.dirty || (this.mode === "record" && !this.hadExistingFileOnDisk)) {
       await this.save();
     }
   }
@@ -528,7 +618,9 @@ export async function withVCR<T>(
     fnError = err;
     throw err;
   } finally {
-    await vcr.saveIfDirty();
+    if (fnError === undefined || vcr.shouldSaveOnError()) {
+      await vcr.saveIfDirty();
+    }
     if (fnError === undefined) {
       vcr.verifyComplete();
     }

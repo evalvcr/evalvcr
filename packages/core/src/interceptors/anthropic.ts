@@ -315,7 +315,10 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
         return (
           params: Record<string, unknown>,
           options?: unknown
-        ): AsyncIterable<Record<string, unknown>> & { finalText: () => Promise<string> } => {
+        ): AsyncIterable<Record<string, unknown>> & {
+          finalText: () => Promise<string>;
+          finalMessage: () => Promise<Record<string, unknown>>;
+        } => {
           const snapshot = cloneReplayValue(params);
           const forwardParams = { ...snapshot };
           if (forwardParams.stream === false) {
@@ -358,6 +361,41 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
             async finalText(): Promise<string> {
               const interaction = await ensureInteraction();
               return interaction.response.sdk?.text ?? "";
+            },
+            async finalMessage(): Promise<Record<string, unknown>> {
+              const interaction = await ensureInteraction();
+              const recordedBody = interaction.response.body;
+              if (
+                recordedBody &&
+                typeof recordedBody === "object" &&
+                !Array.isArray(recordedBody) &&
+                (recordedBody as { type?: unknown }).type === "message"
+              ) {
+                return cloneReplayValue(recordedBody as Record<string, unknown>);
+              }
+              const usage = interaction.usage;
+              return {
+                id:
+                  recordedBody &&
+                  typeof recordedBody === "object" &&
+                  !Array.isArray(recordedBody) &&
+                  typeof (recordedBody as { id?: unknown }).id === "string"
+                    ? (recordedBody as { id: string }).id
+                    : "msg_replay",
+                type: "message",
+                role: "assistant",
+                content: [
+                  {
+                    type: "text",
+                    text: interaction.response.sdk?.text ?? "",
+                  },
+                ],
+                stop_reason: interaction.response.sdk?.finishReason ?? "end_turn",
+                usage: {
+                  input_tokens: usage?.inputTokens ?? 0,
+                  output_tokens: usage?.outputTokens ?? 0,
+                },
+              };
             },
           };
         };

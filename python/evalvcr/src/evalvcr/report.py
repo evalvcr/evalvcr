@@ -323,6 +323,21 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
             lines.append(
                 f"      * [{cmark}] {case.get('name', '')}: score={case.get('averageScore', 0)}"
             )
+            if case.get("passed"):
+                continue
+            seen_error = False
+            for trial in case.get("trials", []):
+                for score_entry in trial.get("scores") or []:
+                    scorer_name = score_entry.get("name", "scorer")
+                    lines.append(
+                        f"          - {scorer_name}: {score_entry.get('score', 0)}"
+                    )
+                if trial.get("error") and not seen_error:
+                    summary = scrub_text(str(trial["error"])).replace("\n", " ")
+                    if len(summary) > 180:
+                        summary = summary[:177] + "..."
+                    lines.append(f"          error: {summary}")
+                    seen_error = True
     return "\n".join(lines) + "\n"
 
 

@@ -38,6 +38,7 @@ export class SqliteStorage implements EvalStorage {
       DatabaseSync: new (path: string) => SqliteDatabase;
     };
     this.db = new sqliteMod.DatabaseSync(this.dbPath);
+    this.db.exec(`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;`);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS eval_runs (
         run_id TEXT PRIMARY KEY,

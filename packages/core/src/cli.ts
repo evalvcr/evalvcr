@@ -2,8 +2,8 @@
 // packages/core/src/cli.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | evalvcr CLI entrypoint
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   diffCassettes,
@@ -39,6 +39,7 @@ Usage:
   evalvcr inspect <file.json> [--format pretty|json] [--json]
   evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
   evalvcr scrub <cassette.json> [--write]
+  evalvcr scrub <path...> [--check] [--format pretty|json]
   evalvcr export <report.json> --format sarif|markdown|json [--json] [--output <file>]
 
 Options:
@@ -48,7 +49,9 @@ Options:
   --threshold <num>     Score threshold 0..1 (default: 0.7)
   --fail-on <level>     Finding failure level: error | warning | off (default: error)
   --cassette-dir <dir>  Cassette directory (default: .evalvcr/cassettes)
-  --storage-dir <dir>   Storage directory (default: .evalvcr)
+  --storage-dir <dir>   Storage directory (default: .evalvcr, or EVALVCR_STORAGE_DIR)
+  --filter <pattern>    Run suites/cases whose name contains pattern (case-insensitive)
+  --no-persist          Do not write the run to local storage
   --watch               Watch eval files and re-run on change
   --output <file>       Write formatted output to file
   --ci                  Also generate .github/workflows/evalvcr.yml (init)
@@ -81,6 +84,8 @@ const ALL_BOOLEAN_FLAGS = new Set([
   "ci",
   "force",
   "ignore-response",
+  "no-persist",
+  "check",
 ]);
 
 const ALL_VALUE_FLAGS = new Set([
@@ -94,6 +99,7 @@ const ALL_VALUE_FLAGS = new Set([
   "host",
   "port",
   "dir",
+  "filter",
 ]);
 
 const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
@@ -109,6 +115,8 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
     "storage-dir",
     "watch",
     "output",
+    "filter",
+    "no-persist",
   ]),
   "migrate-evalite": new Set([
     "help",
@@ -128,7 +136,7 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
   ]),
   inspect: new Set(["help", "version", "format"]),
   diff: new Set(["help", "version", "format", "ignore-response", "output"]),
-  scrub: new Set(["help", "version", "write"]),
+  scrub: new Set(["help", "version", "write", "format", "check"]),
   export: new Set(["help", "version", "format", "output"]),
 };
 
@@ -294,20 +302,32 @@ async function handleRun(
   }
 
   const cassetteDir = getStringFlag(flags, "cassette-dir");
-  const storageDir = getStringFlag(flags, "storage-dir");
+  const storageDir =
+    getStringFlag(flags, "storage-dir") ??
+    process.env.EVALVCR_STORAGE_DIR ??
+    ".evalvcr";
   const outputPath = getStringFlag(flags, "output");
+  const filter = getStringFlag(flags, "filter");
   const isWatch = flags.get("watch") === true;
+  const persist = flags.get("no-persist") !== true;
+  const runOptions = {
+    mode,
+    modeExplicit: flags.has("mode"),
+    ...(threshold !== undefined ? { threshold } : {}),
+    failOn,
+    ...(cassetteDir !== undefined ? { cassetteDir } : {}),
+    cassetteDirExplicit: flags.has("cassette-dir"),
+    storageDir,
+    persist,
+    noPersist: !persist,
+    ...(filter !== undefined && filter.length > 0 ? { filter } : {}),
+  };
 
   if (isWatch) {
     let lastCode = 0;
     const handle = startEvalWatch({
       paths: positionals.length > 0 ? positionals : ["."],
-      mode,
-      ...(threshold !== undefined ? { threshold } : {}),
-      failOn,
-      ...(cassetteDir !== undefined ? { cassetteDir } : {}),
-      ...(storageDir !== undefined ? { storageDir } : {}),
-      persist: true,
+      ...runOptions,
       onReport(report) {
         lastCode = report.exitCode;
         writeOutput(formatReport(report, format), outputPath);
@@ -324,12 +344,7 @@ async function handleRun(
 
   const report = await runEvals({
     ...(positionals.length > 0 ? { paths: positionals } : {}),
-    mode,
-    ...(threshold !== undefined ? { threshold } : {}),
-    failOn,
-    ...(cassetteDir !== undefined ? { cassetteDir } : {}),
-    ...(storageDir !== undefined ? { storageDir } : {}),
-    persist: true,
+    ...runOptions,
   });
 
   writeOutput(formatReport(report, format), outputPath);
@@ -514,29 +529,129 @@ function handleDiff(
   return diffReport.hasDrift ? 1 : 0;
 }
 
+function collectCassetteFiles(rawPath: string): string[] {
+  const abs = resolve(rawPath);
+  if (!existsSync(abs)) {
+    throw new EvalVCRInputError(`Path not found: ${rawPath}`);
+  }
+  const st = statSync(abs);
+  if (st.isFile()) {
+    return [abs];
+  }
+  if (!st.isDirectory()) {
+    throw new EvalVCRInputError(`Unsupported path type: ${rawPath}`);
+  }
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    )) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name.endsWith(".evalvcr.json")) {
+        out.push(full);
+      }
+    }
+  };
+  walk(abs);
+  return out;
+}
+
 function handleScrub(
   positionals: string[],
   flags: Map<string, string | boolean>
 ): number {
-  const target = positionals[0];
-  if (!target) {
+  if (positionals.length === 0) {
     throw new EvalVCRInputError(
-      "Missing cassette file argument. Usage: evalvcr scrub <cassette.json> [--write]"
+      "Missing cassette path. Usage: evalvcr scrub <cassette.json> [--write] | evalvcr scrub <path...> [--check]"
     );
   }
-  const parsed = readJsonFileStrict(target);
-  const validated = validateCassetteV1(parsed);
-  if (!validated.valid) {
+  const check = flags.get("check") === true;
+  const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
+  if (fmtRaw !== "pretty" && fmtRaw !== "json") {
     throw new EvalVCRInputError(
-      `Invalid Cassette v1 file "${target}": ${validated.errors.join("; ")}`
+      `Invalid --format "${fmtRaw}" for scrub. Expected pretty|json.`
     );
   }
-  const scrubbed = scrubCassette(validated.data);
-  const serialized = `${JSON.stringify(scrubbed, null, 2)}\n`;
-  if (flags.get("write") === true) {
-    writeFileSync(resolve(target), serialized, "utf8");
+
+  if (!check && positionals.length === 1) {
+    const target = positionals[0];
+    const parsed = readJsonFileStrict(target);
+    const validated = validateCassetteV1(parsed);
+    if (!validated.valid) {
+      throw new EvalVCRInputError(
+        `Invalid Cassette v1 file "${target}": ${validated.errors.join("; ")}`
+      );
+    }
+    const scrubbed = scrubCassette(validated.data);
+    const serialized = `${JSON.stringify(scrubbed, null, 2)}\n`;
+    if (flags.get("write") === true) {
+      writeFileSync(resolve(target), serialized, "utf8");
+    }
+    writeOutput(serialized);
+    return 0;
   }
-  writeOutput(serialized);
+
+  const files = positionals.flatMap((p) => collectCassetteFiles(p));
+  const dirty: string[] = [];
+  const results: Array<{ file: string; changed: boolean; redactedCount: number }> = [];
+  for (const file of files) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    } catch (err) {
+      throw new EvalVCRInputError(
+        `Malformed JSON in "${file}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    const validated = validateCassetteV1(parsed);
+    if (!validated.valid) {
+      throw new EvalVCRInputError(
+        `Invalid Cassette v1 file "${file}": ${validated.errors.join("; ")}`
+      );
+    }
+    const original = `${JSON.stringify(validated.data, null, 2)}\n`;
+    const scrubbed = scrubCassette(validated.data);
+    const serialized = `${JSON.stringify(scrubbed, null, 2)}\n`;
+    const changed = serialized !== original;
+    if (changed) {
+      dirty.push(relative(process.cwd(), file).replace(/\\/g, "/") || file);
+    }
+    results.push({
+      file,
+      changed,
+      redactedCount: scrubbed.scrubbing.redactedCount,
+    });
+    if (!check && flags.get("write") === true && changed) {
+      writeFileSync(file, serialized, "utf8");
+    }
+  }
+
+  if (check) {
+    if (fmtRaw === "json") {
+      writeOutput(JSON.stringify({ changed: dirty, files: results }, null, 2));
+    } else if (dirty.length === 0) {
+      writeOutput(`evalvcr scrub --check: ${files.length} cassette(s) already scrubbed.`);
+    } else {
+      const lines = [
+        `evalvcr scrub --check: ${dirty.length} cassette(s) still contain redactions:`,
+        ...dirty.map((f) => `  ${f}`),
+      ];
+      writeOutput(lines.join("\n"));
+    }
+    return dirty.length === 0 ? 0 : 1;
+  }
+
+  if (fmtRaw === "json") {
+    writeOutput(JSON.stringify({ files: results }, null, 2));
+  } else {
+    writeOutput(
+      results
+        .map((r) => `${r.changed ? "changed" : "clean"}  ${r.file}`)
+        .join("\n")
+    );
+  }
   return 0;
 }
 

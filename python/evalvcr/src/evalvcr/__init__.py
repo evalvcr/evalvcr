@@ -12,6 +12,7 @@ from evalvcr.cassette import (
     build_fingerprint_envelope,
     canonical_json,
     compute_fingerprint,
+    fingerprint_from_scrubbed,
     diff_values,
     sanitize_cassette_name,
     validate_cassette_v1,
@@ -20,6 +21,7 @@ from evalvcr.cassette import (
 )
 from evalvcr.interceptors import (
     GeminiReplayResponse,
+    _ReplayObject,
     wrap_client,
     wrap_google_genai,
     wrap_http_call,
@@ -109,6 +111,7 @@ __all__ = [
     "canonical_json",
     "build_fingerprint_envelope",
     "compute_fingerprint",
+    "fingerprint_from_scrubbed",
     "sanitize_cassette_name",
     "diff_values",
     "validate_cassette_v1",

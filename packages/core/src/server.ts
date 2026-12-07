@@ -1,9 +1,9 @@
 // packages/core/src/server.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | hardened local zero-dependency Web UI & JSON API server
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { validateCassetteV1 } from "./schemas.js";
 import { createLocalStorage } from "./storage/index.js";
 import type { CassetteV1, EvalStorage } from "./types.js";
@@ -223,6 +223,9 @@ const DASHBOARD_HTML = `<!doctype html>
     }
     .span-list { margin-top: 8px; padding-left: 12px; border-left: 1px solid var(--border-strong); }
     .span-line { font-family: var(--mono); font-size: 11.5px; color: var(--secondary); margin: 3px 0; }
+    details.ix { margin-top: 6px; }
+    details.ix summary { cursor: pointer; color: var(--secondary); font-size: 12px; }
+    .trunc { white-space: pre-wrap; word-break: break-word; }
     .error-msg {
       padding: 10px 12px; border-radius: 8px;
       border: 1px solid var(--fail); color: var(--fail);
@@ -331,6 +334,12 @@ const DASHBOARD_HTML = `<!doctype html>
       return res.json();
     }
 
+    function trunc(value, limit) {
+      const text = typeof value === "string" ? value : JSON.stringify(value);
+      const raw = text == null ? "" : String(text);
+      return raw.length > limit ? raw.slice(0, limit) + "…" : raw;
+    }
+
     function renderDetail() {
       syncTabs();
       if (!currentData) {
@@ -375,6 +384,15 @@ const DASHBOARD_HTML = `<!doctype html>
             html += '<div class="card-row" style="border-left:2px solid ' + (tc.passed ? 'var(--pass)' : 'var(--fail)') + '">';
             html += '<div>' + esc(tc.name) + ' — <span class="meta">' + esc(((tc.averageScore || 0) * 100).toFixed(1)) + '%</span></div>';
             html += '<div class="meta">' + esc((tc.trials || []).length) + ' trial(s) · ' + esc(Math.round(tc.durationMs || 0)) + ' ms</div>';
+            if (tc.input !== undefined) html += '<div class="trunc"><span class="meta">input</span> ' + esc(trunc(tc.input, 400)) + '</div>';
+            if (tc.expected !== undefined) html += '<div class="trunc"><span class="meta">expected</span> ' + esc(trunc(tc.expected, 400)) + '</div>';
+            if (tc.output !== undefined) html += '<div class="trunc"><span class="meta">output</span> ' + esc(trunc(tc.output, 400)) + '</div>';
+            for (const trial of tc.trials || []) {
+              if (trial.error) html += '<div class="error-msg">' + esc(trial.error) + '</div>';
+              for (const sc of trial.scores || []) {
+                html += '<div class="meta">- ' + esc(sc.name) + ': ' + esc(sc.score) + (sc.passed === false ? ' (failed)' : sc.passed === true ? ' (passed)' : '') + '</div>';
+              }
+            }
             const traces = (tc.trials || []).flatMap((t) => Array.isArray(t.traces) ? t.traces : []);
             if (traces.length > 0) {
               html += '<div class="span-list">';
@@ -396,6 +414,11 @@ const DASHBOARD_HTML = `<!doctype html>
           html += '<div><strong>#' + esc(ix.seq) + ' ' + esc(ix.kind) + '</strong> <span class="meta">(' + esc(ix.provider) + ') · ' + esc(Math.round(ix.durationMs || 0)) + ' ms</span></div>';
           html += '<div class="meta">Target: ' + esc(ix.request?.target || '') + '</div>';
           html += '<div class="meta">SHA-256: ' + esc(ix.fingerprint) + '</div>';
+          html += '<details class="ix"><summary>request / response</summary>';
+          html += '<pre>' + esc(trunc(ix.request, 2000)) + '</pre>';
+          html += '<pre>' + esc(trunc(ix.response, 2000)) + '</pre>';
+          if (ix.scrubbedFields) html += '<div class="meta">scrubbed: ' + esc(trunc(ix.scrubbedFields, 500)) + '</div>';
+          html += '</details>';
           html += '</div>';
         }
         detailPane.innerHTML = html;
@@ -462,11 +485,24 @@ const DASHBOARD_HTML = `<!doctype html>
       }
     }
 
+    async function refreshActive() {
+      if (!activeKey) return;
+      const btn = document.querySelector('button.item-btn[data-key="' + CSS.escape(activeKey) + '"]');
+      if (btn) btn.click();
+    }
+
+    async function boot() {
+      await loadAll();
+      if (activeKey) return;
+      const first = runsList.querySelector("button.item-btn");
+      if (first) first.click();
+    }
+
     initTheme();
-    document.getElementById("refreshBtn").onclick = loadAll;
+    document.getElementById("refreshBtn").onclick = async () => { await loadAll(); await refreshActive(); };
     viewPrettyBtn.onclick = () => { viewMode = "pretty"; renderDetail(); };
     viewRawBtn.onclick = () => { viewMode = "raw"; renderDetail(); };
-    loadAll();
+    boot();
   </script>
 </body>
 </html>
@@ -503,8 +539,8 @@ function isAllowedHostHeader(
   hostHeader: string | undefined,
   boundHost: string
 ): boolean {
-  if (!hostHeader) {
-    return true;
+  if (!hostHeader || hostHeader.trim().length === 0) {
+    return false;
   }
   const normalized = hostHeader.trim().toLowerCase();
   const hostname = normalized.startsWith("[")
@@ -528,37 +564,72 @@ interface CassetteSummary {
   updatedAt: string;
 }
 
+function toPosixRelative(fromDir: string, fullPath: string): string {
+  return relative(fromDir, fullPath).split(sep).join("/");
+}
+
+function isInsideDir(baseDir: string, fullPath: string): boolean {
+  const rel = relative(baseDir, fullPath);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
 function listCassettes(cassetteDir: string): CassetteSummary[] {
   if (!existsSync(cassetteDir)) {
     return [];
   }
-  const entries = readdirSync(cassetteDir, { withFileTypes: true }).sort((a, b) =>
-    a.name.localeCompare(b.name)
-  );
-  const out: CassetteSummary[] = [];
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".json")) {
-      continue;
-    }
-    try {
-      const raw = JSON.parse(
-        readFileSync(join(cassetteDir, entry.name), "utf8")
-      ) as unknown;
-      const validated = validateCassetteV1(raw);
-      if (validated.valid) {
-        const c = validated.data;
-        out.push({
-          file: entry.name,
-          name: c.name,
-          interactionCount: c.interactions.length,
-          redactedCount: c.scrubbing.redactedCount,
-          updatedAt: c.updatedAt,
-        });
-      }
-    } catch {
-      // Skip unreadable/invalid cassette files
-    }
+  let baseDir: string;
+  try {
+    baseDir = realpathSync(resolve(cassetteDir));
+  } catch {
+    return [];
   }
+  const out: CassetteSummary[] = [];
+  const walk = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      let realFull: string;
+      try {
+        realFull = realpathSync(full);
+      } catch {
+        continue;
+      }
+      if (!isInsideDir(baseDir, realFull) && realFull !== baseDir) {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".json")) {
+        continue;
+      }
+      try {
+        const raw = JSON.parse(readFileSync(realFull, "utf8")) as unknown;
+        const validated = validateCassetteV1(raw);
+        if (validated.valid) {
+          const c = validated.data;
+          out.push({
+            file: toPosixRelative(baseDir, realFull),
+            name: c.name,
+            interactionCount: c.interactions.length,
+            redactedCount: c.scrubbing.redactedCount,
+            updatedAt: c.updatedAt,
+          });
+        }
+      } catch {
+        // Skip unreadable/invalid cassette files
+      }
+    }
+  };
+  walk(baseDir);
   return out;
 }
 
@@ -569,15 +640,23 @@ function readCassetteByName(
   if (!existsSync(cassetteDir)) {
     return null;
   }
-  const safeName = basename(decodedName);
-  if (!safeName || safeName === "." || safeName === "..") {
+  if (!decodedName || decodedName === "." || decodedName === "..") {
     return null;
   }
-  const candidates = safeName.endsWith(".json")
-    ? [safeName]
-    : [`${safeName}.evalvcr.json`, `${safeName}.json`, safeName];
+  const normalized = decodedName.replace(/\\/g, "/");
+  if (normalized.split("/").some((part) => part === ".." || part === "")) {
+    return null;
+  }
+  let baseDir: string;
+  try {
+    baseDir = realpathSync(resolve(cassetteDir));
+  } catch {
+    return null;
+  }
+  const candidates = normalized.endsWith(".json")
+    ? [normalized]
+    : [`${normalized}.evalvcr.json`, `${normalized}.json`, normalized];
 
-  const baseDir = resolve(cassetteDir);
   for (const cand of candidates) {
     const full = resolve(baseDir, cand);
     const rel = relative(baseDir, full);
@@ -585,10 +664,14 @@ function readCassetteByName(
       continue;
     }
     try {
-      if (!statSync(full).isFile()) {
+      const realFull = realpathSync(full);
+      if (!isInsideDir(baseDir, realFull)) {
         continue;
       }
-      const parsed = JSON.parse(readFileSync(full, "utf8")) as unknown;
+      if (!statSync(realFull).isFile()) {
+        continue;
+      }
+      const parsed = JSON.parse(readFileSync(realFull, "utf8")) as unknown;
       const validated = validateCassetteV1(parsed);
       if (validated.valid) {
         return validated.data;
@@ -609,6 +692,14 @@ export async function startServer(
   const cassetteDir = options.cassetteDir ?? join(storageDir, "cassettes");
 
   const storage: EvalStorage = await createLocalStorage(storageDir);
+  let storageClosed = false;
+  const closeStorage = async (): Promise<void> => {
+    if (storageClosed) {
+      return;
+    }
+    storageClosed = true;
+    await storage.close();
+  };
 
   const server = createServer(
     async (req: IncomingMessage, res: ServerResponse) => {
@@ -619,7 +710,8 @@ export async function startServer(
         }
 
         const method = (req.method ?? "GET").toUpperCase();
-        const urlObj = new URL(req.url ?? "/", `http://${host}`);
+        const hostForUrl = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+        const urlObj = new URL(req.url ?? "/", `http://${hostForUrl}`);
         const pathname = urlObj.pathname;
 
         if (method === "GET" && pathname === "/") {
@@ -701,28 +793,38 @@ export async function startServer(
     }
   );
 
-  await new Promise<void>((resolveListen, rejectListen) => {
-    const onError = (err: Error) => {
-      server.off("listening", onListening);
-      rejectListen(err);
-    };
-    const onListening = () => {
-      server.off("error", onError);
-      resolveListen();
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(port, host);
-  });
+  try {
+    await new Promise<void>((resolveListen, rejectListen) => {
+      const onError = (err: Error) => {
+        server.off("listening", onListening);
+        rejectListen(err);
+      };
+      const onListening = () => {
+        server.off("error", onError);
+        resolveListen();
+      };
+      server.once("error", onError);
+      server.once("listening", onListening);
+      server.listen(port, host);
+    });
+  } catch (err) {
+    await closeStorage();
+    throw err;
+  }
 
   const addr = server.address();
   const actualPort =
     typeof addr === "object" && addr !== null ? addr.port : port;
-  const actualHost =
+  const rawHost =
     typeof addr === "object" && addr !== null && addr.address !== "::"
       ? addr.address
       : host;
-  const url = `http://${actualHost}:${actualPort}`;
+  const actualHost = rawHost;
+  const displayHost =
+    actualHost.includes(":") && !actualHost.startsWith("[")
+      ? `[${actualHost}]`
+      : actualHost;
+  const url = `http://${displayHost}:${actualPort}`;
 
   const close = async (): Promise<void> => {
     server.closeAllConnections?.();
@@ -735,7 +837,7 @@ export async function startServer(
         }
       });
     });
-    await storage.close();
+    await closeStorage();
   };
 
   return {

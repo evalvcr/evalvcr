@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable
 
@@ -76,7 +77,7 @@ def wrap_http_call(
     vcr: CassetteVCR,
     transport: Callable[..., dict[str, Any]] | None = None,
     *,
-    provider: str = "http",
+    provider: str | None = None,
 ) -> Callable[..., dict[str, Any]]:
     sender = transport or _default_http_transport
 
@@ -93,6 +94,7 @@ def wrap_http_call(
             req_payload["headers"] = dict(headers)
         if body is not None:
             req_payload["body"] = body
+        eff_provider = provider or (urllib.parse.urlparse(url).hostname or "http")
 
         def _execute() -> dict[str, Any]:
             res = sender(method.upper(), url, headers=headers, body=body, **kwargs)
@@ -104,7 +106,7 @@ def wrap_http_call(
                 }
             }
 
-        interaction = vcr.interact("http.fetch", provider, req_payload, _execute)
+        interaction = vcr.interact("http.fetch", eff_provider, req_payload, _execute)
         return _safe_deepcopy(dict(interaction["response"]))
 
     return _call
@@ -249,17 +251,51 @@ def _extract_usage(resp: Any) -> dict[str, Any] | None:
     return out
 
 
+class _ReplayObject(dict):
+    """Dict that also supports nested attribute access for replayed SDK bodies."""
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            value = self[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+        return _as_replay_object(value)
+
+    def __getitem__(self, key: Any) -> Any:
+        return _as_replay_object(dict.__getitem__(self, key))
+
+
+def _as_replay_object(value: Any) -> Any:
+    if isinstance(value, _ReplayObject):
+        return value
+    if isinstance(value, dict):
+        return _ReplayObject(value)
+    if isinstance(value, list):
+        return [_as_replay_object(item) for item in value]
+    return value
+
+
 class _WrappedNamespace:
-    def __init__(self, attrs: dict[str, Any], target: Any = None) -> None:
+    def __init__(
+        self,
+        attrs: dict[str, Any],
+        target: Any = None,
+        *,
+        passthrough: bool = False,
+    ) -> None:
         self._evalvcr_target = target
+        self._evalvcr_passthrough = passthrough
         for k, v in attrs.items():
             setattr(self, k, v)
 
     def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
         target = object.__getattribute__(self, "_evalvcr_target")
-        if target is not None:
-            return getattr(target, name)
-        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        passthrough = object.__getattribute__(self, "_evalvcr_passthrough")
+        if target is None or target is self or not passthrough:
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        return getattr(target, name)
 
 
 class _ReplayStream:
@@ -298,6 +334,23 @@ class _ReplayStream:
 
     def get_final_text(self) -> str:
         return self._final_text
+
+    def get_final_message(self) -> dict[str, Any]:
+        text = self._final_text
+        tool_calls: list[dict[str, Any]] = []
+        finish_reason: str | None = None
+        if self._chunks:
+            extracted, calls, finish, _usage = _extract_stream_meta(self._chunks)
+            if not text and isinstance(extracted, str):
+                text = extracted
+            tool_calls = calls
+            finish_reason = finish
+        message: dict[str, Any] = {"role": "assistant", "content": text}
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+        if finish_reason is not None:
+            message["finish_reason"] = finish_reason
+        return message
 
     def close(self) -> None:
         self._iter = iter(())
@@ -632,7 +685,9 @@ def wrap_client(
             sdk_block = interaction["response"].get("sdk")
             final_text = sdk_block.get("text", "") if isinstance(sdk_block, dict) else ""
             return _ReplayStream(recorded, final_text=final_text if isinstance(final_text, str) else "")
-        return _safe_deepcopy(interaction["response"].get("body"))
+        body = interaction["response"].get("body")
+        copied = _safe_deepcopy(body)
+        return _as_replay_object(copied) if isinstance(copied, dict) else copied
 
     models_ns = getattr(client, "models", None)
     has_gemini_models = models_ns is not None and (
@@ -686,7 +741,7 @@ def wrap_client(
                 default_model="claude",
                 force_stream=True,
             )
-        attrs["messages"] = _WrappedNamespace(msg_attrs)
+        attrs["messages"] = _WrappedNamespace(msg_attrs, target=client.messages)
 
     if hasattr(client, "chat") and hasattr(client.chat, "completions") and hasattr(
         client.chat.completions, "create"
@@ -705,9 +760,11 @@ def wrap_client(
                             default_adapter="openai",
                             default_model="gpt",
                         )
-                    }
+                    },
+                    target=client.chat.completions,
                 )
-            }
+            },
+            target=client.chat,
         )
 
     if hasattr(client, "responses") and hasattr(client.responses, "create"):
@@ -723,7 +780,8 @@ def wrap_client(
                     default_adapter="openai",
                     default_model="gpt",
                 )
-            }
+            },
+            target=client.responses,
         )
 
     if hasattr(client, "models") and (
@@ -1036,6 +1094,7 @@ def wrap_google_genai(vcr: CassetteVCR, client: Any) -> Any:
         model_attrs["generate_content_stream"] = _generate_content_stream
 
     return _WrappedNamespace(
-        {"models": _WrappedNamespace(model_attrs, target=models_obj)},
+        {"models": _WrappedNamespace(model_attrs, target=models_obj, passthrough=True)},
         target=client,
+        passthrough=True,
     )

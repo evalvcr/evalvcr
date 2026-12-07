@@ -8,8 +8,10 @@ import hashlib
 import inspect
 import json
 import math
+import os
 import platform
 import re
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -44,6 +46,17 @@ class InvalidCassetteError(ValueError):
     """Raised when a cassette file fails JSON or schema validation."""
 
 
+def _format_miss_diff(diff: dict[str, Any]) -> str:
+    path = diff.get("path") or "<root>"
+    expected = json.dumps(diff.get("expected"), ensure_ascii=False)
+    actual = json.dumps(diff.get("actual"), ensure_ascii=False)
+    if len(expected) > 80:
+        expected = expected[:77] + "..."
+    if len(actual) > 80:
+        actual = actual[:77] + "..."
+    return f"{path}: expected={expected} actual={actual}"
+
+
 class CassetteMissError(RuntimeError):
     def __init__(
         self,
@@ -53,12 +66,17 @@ class CassetteMissError(RuntimeError):
         provider: str,
         target: str,
         fingerprint: str,
+        diffs: list[dict[str, Any]] | None = None,
         message: str | None = None,
     ) -> None:
+        self.diffs = list(diffs or [])
+        diff_summary = "; ".join(_format_miss_diff(d) for d in self.diffs[:3])
         msg = message or (
             f'Cassette miss in "{cassette_name}" for {kind} ({provider}) '
             f'target "{target}" [fingerprint={fingerprint}]'
         )
+        if diff_summary and (message is None or diff_summary not in msg):
+            msg = f"{msg}: {diff_summary}"
         super().__init__(msg)
         self.cassette_name = cassette_name
         self.kind = kind
@@ -198,6 +216,47 @@ def compute_fingerprint(
     envelope = build_fingerprint_envelope(kind, provider, request)
     serialized = canonical_json(envelope)
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def fingerprint_from_scrubbed(
+    kind: str,
+    provider: str,
+    scrubbed_request: dict[str, Any],
+) -> str:
+    """SHA-256 of an already-scrubbed request. Must match ``compute_fingerprint``."""
+    method_val = scrubbed_request.get("method")
+    body_val = scrubbed_request.get("body")
+    mcp_val = scrubbed_request.get("mcp")
+    sdk_val = scrubbed_request.get("sdk")
+    envelope = {
+        "kind": kind,
+        "provider": provider,
+        "method": method_val if method_val is not None else "",
+        "target": scrubbed_request["target"],
+        "body": body_val if body_val is not None else None,
+        "mcp": (
+            {
+                "jsonrpc": "2.0",
+                "method": mcp_val["method"],
+                "params": mcp_val["params"] if mcp_val.get("params") is not None else None,
+                "transport": mcp_val["transport"],
+            }
+            if mcp_val is not None
+            else None
+        ),
+        "sdk": (
+            {
+                "adapter": sdk_val["adapter"],
+                "model": sdk_val["model"] if sdk_val.get("model") is not None else None,
+                "operation": (
+                    sdk_val["operation"] if sdk_val.get("operation") is not None else None
+                ),
+            }
+            if sdk_val is not None
+            else None
+        ),
+    }
+    return hashlib.sha256(canonical_json(envelope).encode("utf-8")).hexdigest()
 
 
 def sanitize_cassette_name(name: str) -> str:
@@ -431,6 +490,7 @@ class CassetteVCR:
         mode: str = "replay",
         scrub: bool = True,
         allow_fallback_match: bool = False,
+        save_on_error: bool = False,
         sdk_version: str = __version__,
         metadata: dict[str, Any] | None = None,
     ) -> None:
@@ -440,6 +500,7 @@ class CassetteVCR:
         self.mode = mode
         self.scrub_enabled = scrub
         self.allow_fallback_match = allow_fallback_match
+        self.save_on_error = save_on_error
         self.sdk_version = sdk_version
         self.metadata = metadata
 
@@ -459,6 +520,7 @@ class CassetteVCR:
             self.cassette_path = candidate
 
         self._file_existed_on_load = False
+        self.had_existing_file = False
         self._loaded_cassette: dict[str, Any] | None = None
         self._recorded: list[dict[str, Any]] = []
         self._captured: list[dict[str, Any]] = []
@@ -471,13 +533,16 @@ class CassetteVCR:
         self._load_from_disk()
 
     def _load_from_disk(self) -> None:
-        if not self.cassette_path.exists():
+        self.had_existing_file = self.cassette_path.is_file()
+        if not self.had_existing_file:
             self._file_existed_on_load = False
             self._recorded = []
             return
 
         if self.mode == "record":
-            self._file_existed_on_load = False
+            # Record mode starts a fresh capture, but still remembers the file
+            # existed so an aborted interact() cannot wipe it via save_if_dirty().
+            self._file_existed_on_load = True
             self._recorded = []
             return
 
@@ -523,7 +588,10 @@ class CassetteVCR:
                 except Exception:
                     snap = request
             scrubbed_req = snap
-        fingerprint = compute_fingerprint(kind, provider, request)
+        if self.scrub_enabled and hasattr(scrubbed_req, "value"):
+            fingerprint = fingerprint_from_scrubbed(kind, provider, scrubbed_req.value)
+        else:
+            fingerprint = compute_fingerprint(kind, provider, request)
         return scrubbed_req, fingerprint
 
     def _record_interaction(
@@ -571,7 +639,7 @@ class CassetteVCR:
                 scrubbed_fields.append(field)
 
         interaction: dict[str, Any] = {
-            "seq": len(self._captured),
+            "seq": 0,
             "kind": kind,
             "provider": provider,
             "fingerprint": fingerprint,
@@ -585,9 +653,86 @@ class CassetteVCR:
         if scrubbed_fields:
             interaction["scrubbedFields"] = scrubbed_fields
 
-        self._captured.append(interaction)
         self._dirty = True
         return interaction
+
+    def _scrubbed_target(
+        self,
+        request: dict[str, Any],
+        scrubbed_req: Any,
+    ) -> str:
+        if self.scrub_enabled and hasattr(scrubbed_req, "value"):
+            return str(scrubbed_req.value.get("target", request.get("target", "")))
+        if isinstance(scrubbed_req, dict) and "target" in scrubbed_req:
+            return str(scrubbed_req["target"])
+        return str(request.get("target", ""))
+
+    def _closest_unconsumed(
+        self,
+        kind: str,
+        provider: str,
+        target: str,
+    ) -> tuple[int, dict[str, Any]] | None:
+        """Rank unused recordings: kind+provider+target, then kind+provider, then kind."""
+        ranked: list[tuple[int, int, dict[str, Any]]] = []
+        for idx, item in enumerate(self._recorded):
+            if idx in self._consumed_indices:
+                continue
+            item_target = ""
+            req = item.get("request")
+            if isinstance(req, dict):
+                item_target = str(req.get("target", ""))
+            if item.get("kind") == kind and item.get("provider") == provider and item_target == target:
+                rank = 0
+            elif item.get("kind") == kind and item.get("provider") == provider:
+                rank = 1
+            elif item.get("kind") == kind:
+                rank = 2
+            else:
+                continue
+            ranked.append((rank, idx, item))
+        if not ranked:
+            return None
+        ranked.sort(key=lambda row: (row[0], row[1]))
+        _rank, idx, item = ranked[0]
+        return idx, item
+
+    def _raise_replay_miss(
+        self,
+        kind: str,
+        provider: str,
+        request: dict[str, Any],
+        scrubbed_req: Any,
+        fingerprint: str,
+    ) -> None:
+        target = self._scrubbed_target(request, scrubbed_req)
+        diffs: list[dict[str, Any]] = []
+        closest = self._closest_unconsumed(kind, provider, target)
+        if closest is not None:
+            _idx, recorded_item = closest
+            expected_env = build_fingerprint_envelope(
+                recorded_item["kind"],
+                recorded_item["provider"],
+                recorded_item["request"],
+            )
+            actual_env = build_fingerprint_envelope(kind, provider, request)
+            diffs = diff_values(expected_env, actual_env)
+            if not diffs:
+                diffs.append(
+                    {
+                        "path": "fingerprint",
+                        "expected": recorded_item.get("fingerprint"),
+                        "actual": fingerprint,
+                    }
+                )
+        raise CassetteMissError(
+            cassette_name=self.name,
+            kind=kind,
+            provider=provider,
+            target=target,
+            fingerprint=fingerprint,
+            diffs=diffs,
+        )
 
     def _replay_interaction(
         self,
@@ -664,19 +809,7 @@ class CassetteVCR:
                     break
 
         if matched_index == -1:
-            if self.scrub_enabled and hasattr(scrubbed_req, "value"):
-                target = scrubbed_req.value["target"]
-            elif isinstance(scrubbed_req, dict) and "target" in scrubbed_req:
-                target = scrubbed_req["target"]
-            else:
-                target = request["target"]
-            raise CassetteMissError(
-                cassette_name=self.name,
-                kind=kind,
-                provider=provider,
-                target=target,
-                fingerprint=fingerprint,
-            )
+            self._raise_replay_miss(kind, provider, request, scrubbed_req, fingerprint)
 
         self._consumed_indices.add(matched_index)
         return self._recorded[matched_index]
@@ -692,16 +825,26 @@ class CassetteVCR:
             kind, provider, request
         )
         if self.is_recording_effective_mode():
+            slot = len(self._captured)
+            self._captured.append(None)  # type: ignore[arg-type]
             start = time.perf_counter()
-            result = execute()
-            if inspect.isawaitable(result):
-                raise TypeError(
-                    "interact() received an awaitable; use ainteract() for async execute callbacks"
-                )
+            try:
+                result = execute()
+                if inspect.isawaitable(result):
+                    self._captured.pop()
+                    raise TypeError(
+                        "interact() received an awaitable; use ainteract() for async execute callbacks"
+                    )
+            except BaseException:
+                if slot < len(self._captured) and self._captured[slot] is None:
+                    self._captured.pop(slot)
+                raise
             duration_ms = max(0.0, round((time.perf_counter() - start) * 1000.0, 2))
-            return self._record_interaction(
+            interaction = self._record_interaction(
                 kind, provider, request, scrubbed_req, fingerprint, result, duration_ms
             )
+            self._captured[slot] = interaction
+            return interaction
         return self._replay_interaction(
             kind, provider, request, scrubbed_req, fingerprint
         )
@@ -717,14 +860,23 @@ class CassetteVCR:
             kind, provider, request
         )
         if self.is_recording_effective_mode():
+            slot = len(self._captured)
+            self._captured.append(None)  # type: ignore[arg-type]
             start = time.perf_counter()
-            result = execute()
-            if inspect.isawaitable(result):
-                result = await result
+            try:
+                result = execute()
+                if inspect.isawaitable(result):
+                    result = await result
+            except BaseException:
+                if slot < len(self._captured) and self._captured[slot] is None:
+                    self._captured.pop(slot)
+                raise
             duration_ms = max(0.0, round((time.perf_counter() - start) * 1000.0, 2))
-            return self._record_interaction(
+            interaction = self._record_interaction(
                 kind, provider, request, scrubbed_req, fingerprint, result, duration_ms
             )
+            self._captured[slot] = interaction
+            return interaction
         return self._replay_interaction(
             kind, provider, request, scrubbed_req, fingerprint
         )
@@ -759,9 +911,12 @@ class CassetteVCR:
 
     def get_cassette(self) -> dict[str, Any]:
         now = _utc_now_iso()
-        interactions = (
+        raw_interactions = (
             self._captured if self.is_recording_effective_mode() else self._recorded
         )
+        interactions = [item for item in raw_interactions if isinstance(item, dict)]
+        for seq, item in enumerate(interactions):
+            item["seq"] = seq
         cassette: dict[str, Any] = {
             "schemaVersion": "evalvcr.cassette.v1",
             "id": (
@@ -804,18 +959,34 @@ class CassetteVCR:
     def save(self) -> str:
         cassette = self.get_cassette()
         self.cassette_path.parent.mkdir(parents=True, exist_ok=True)
-        self.cassette_path.write_text(
-            json.dumps(cassette, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
+        payload = json.dumps(cassette, indent=2, ensure_ascii=False) + "\n"
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self.cassette_path.name}.",
+            suffix=".tmp",
+            dir=str(self.cassette_path.parent),
         )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, self.cassette_path)
+        except Exception:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            raise
         self._loaded_cassette = cassette
         self._recorded = list(cassette["interactions"])
         self._file_existed_on_load = True
+        self.had_existing_file = True
         self._dirty = False
         return str(self.cassette_path)
 
     def save_if_dirty(self) -> None:
-        if self._dirty or (self.mode == "record" and not self._file_existed_on_load):
+        if self._dirty or (self.mode == "record" and not self.had_existing_file):
             self.save()
 
     def close(self) -> None:
@@ -825,8 +996,18 @@ class CassetteVCR:
     def __enter__(self) -> CassetteVCR:
         return self
 
+    async def __aenter__(self) -> CassetteVCR:
+        return self
+
     def __exit__(self, exc_type: Any, _exc_val: Any, _exc_tb: Any) -> None:
-        self.save_if_dirty()
+        if exc_type is None or self.save_on_error:
+            self.save_if_dirty()
+        if exc_type is None:
+            self.verify_complete()
+
+    async def __aexit__(self, exc_type: Any, _exc_val: Any, _exc_tb: Any) -> None:
+        if exc_type is None or self.save_on_error:
+            self.save_if_dirty()
         if exc_type is None:
             self.verify_complete()
 

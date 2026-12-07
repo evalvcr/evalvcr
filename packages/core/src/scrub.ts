@@ -402,7 +402,7 @@ function redactUrlCredentials(
 }
 
 const URL_QUERY_SECRET_RE =
-  /([?&#](?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n"'<>]+)/gi;
+  /((?:^|[?&#])(?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n"'<>]+)/gi;
 
 const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
   /\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{16,}/gi,
@@ -420,6 +420,11 @@ const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
   /(?<![A-Za-z0-9_])(?:hf|gsk|npm)_[A-Za-z0-9]{20,}/g,
   /(?<![A-Za-z0-9_])(?:pplx|xai|pypi)-[A-Za-z0-9_-]{20,}/g,
+  /(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}/g,
+  /(?<![A-Za-z0-9_])lin_api_[A-Za-z0-9]{20,}/g,
+  /(?<![A-Za-z0-9_])sbp_[A-Za-z0-9]{20,}/g,
+  /(?<![A-Za-z0-9_])npg_[A-Za-z0-9]{20,}/g,
+  /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{22,}\.[A-Za-z0-9_-]{22,}/g,
 ];
 
 const US_SSN_RE = /(?<![0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])/g;
@@ -662,6 +667,9 @@ function redactSensitiveValue(
   depth: number
 ): { value: unknown; changed: boolean } {
   if (typeof val === "string") {
+    if (val.length === 0) {
+      return { value: val, changed: false };
+    }
     return { value: REDACTED_SECRET, changed: val !== REDACTED_SECRET };
   }
   if (typeof val === "number" || typeof val === "bigint") {
@@ -844,7 +852,24 @@ export function scrubValueDetailed<T>(
       if (res.redactedCount > 0) mergeMeta(res.redactedCount, res.rulesApplied, [path || "<root>"]);
       return { handled: true, value: res.text };
     }
-    if (node instanceof Date || ArrayBuffer.isView(node)) return { handled: true, value: node };
+    if (node instanceof Date) return { handled: true, value: node };
+    if (ArrayBuffer.isView(node)) {
+      const view = node as ArrayBufferView;
+      const bytes = Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+      const asText = bytes.toString("utf8");
+      const roundTrip = Buffer.from(asText, "utf8");
+      if (
+        roundTrip.length === bytes.length &&
+        roundTrip.equals(bytes)
+      ) {
+        const res = scrubTextDetailed(asText);
+        if (res.redactedCount > 0) {
+          mergeMeta(res.redactedCount, res.rulesApplied, [path || "<root>"]);
+          return { handled: true, value: Buffer.from(res.text, "utf8") };
+        }
+      }
+      return { handled: true, value: node };
+    }
     if (node instanceof Error) {
       const res = scrubTextDetailed(node.message);
       if (res.redactedCount > 0) mergeMeta(res.redactedCount, res.rulesApplied, [path || "<root>"]);

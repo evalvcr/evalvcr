@@ -273,7 +273,7 @@ def _redact_url_credentials(text: str) -> tuple[str, int, int]:
 
 
 _URL_QUERY_SECRET_RE = re.compile(
-    r"([?&#](?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n\"'<>]+)",
+    r"((?:^|[?&#])(?:key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&# \t\r\n\"'<>]+)",
     re.I | re.ASCII,
 )
 
@@ -286,6 +286,11 @@ _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<![A-Za-z0-9_])whsec_[A-Za-z0-9]{16,}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{20,}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}", re.ASCII),
+    re.compile(r"(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{16,}", re.ASCII),
+    re.compile(r"(?<![A-Za-z0-9_])lin_api_[A-Za-z0-9]{16,}", re.ASCII),
+    re.compile(r"(?<![A-Za-z0-9_])sbp_[A-Za-z0-9]{16,}", re.ASCII),
+    re.compile(r"(?<![A-Za-z0-9_])npg_[A-Za-z0-9]{16,}", re.ASCII),
+    re.compile(r"(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{22,}\.[A-Za-z0-9_-]{22,}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}", re.ASCII),
     re.compile(r"(?<![A-Za-z0-9_])ya29\.[0-9A-Za-z._-]{16,}", re.ASCII),
@@ -549,7 +554,9 @@ def _redact_sensitive_value(
     depth: int,
 ) -> tuple[Any, bool]:
     if isinstance(val, str):
-        return REDACTED_SECRET, (val != REDACTED_SECRET)
+        if val == "" or val == REDACTED_SECRET:
+            return REDACTED_SECRET, False
+        return REDACTED_SECRET, True
     if isinstance(val, (int, float)) and not isinstance(val, bool):
         return REDACTED_SECRET, True
     if isinstance(val, (list, tuple)):
@@ -605,7 +612,7 @@ def scrub_headers_detailed(
                     scrubbed_fields.append(field_path)
                 out[key] = [REDACTED_SECRET for _ in val]
             else:
-                if val != REDACTED_SECRET:
+                if val not in ("", REDACTED_SECRET):
                     redacted_count += 1
                     _record_rule(rules_applied, "sensitive-header")
                     scrubbed_fields.append(field_path)
@@ -707,6 +714,17 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
             if res.redacted_count > 0:
                 merge_meta(res.redacted_count, res.rules_applied, [path or "<root>"])
             return res.text
+        if isinstance(node, (bytes, bytearray)):
+            try:
+                decoded = bytes(node).decode("utf-8")
+            except UnicodeDecodeError:
+                return node
+            res = scrub_text_detailed(decoded)
+            if res.redacted_count == 0 or res.text == decoded:
+                return node
+            merge_meta(res.redacted_count, res.rules_applied, [path or "<root>"])
+            scrubbed_bytes = res.text.encode("utf-8")
+            return bytearray(scrubbed_bytes) if isinstance(node, bytearray) else scrubbed_bytes
         if node is None or isinstance(node, (bool, int, float)):
             return node
         if isinstance(node, BaseException):

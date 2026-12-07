@@ -4,8 +4,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { register as registerModule } from "node:module";
 import { dirname, extname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   CassetteDriftError,
   CassetteMissError,
@@ -67,6 +68,25 @@ if (!g[REGISTRY_KEY]) {
 }
 const registryState = g[REGISTRY_KEY]!;
 const traceStorage = registryState.traceStorage;
+let resolveHookRegistered = false;
+
+function ensureResolveHook(): void {
+  if (resolveHookRegistered) {
+    return;
+  }
+  resolveHookRegistered = true;
+  if (typeof registerModule !== "function") {
+    return;
+  }
+  try {
+    registerModule(
+      new URL("./resolve-hook.mjs", import.meta.url),
+      import.meta.url
+    );
+  } catch {
+    // Hook registration is best-effort; dynamic import still proceeds.
+  }
+}
 
 function round4(n: number): number {
   if (!Number.isFinite(n)) {
@@ -266,6 +286,7 @@ async function importEvalFile(absPath: string, seq: number): Promise<void> {
   }
   const url = `${pathToFileURL(absPath).href}?t=${seq}_${Date.now()}`;
   registryState.currentLoadingFile = absPath;
+  ensureResolveHook();
   try {
     await import(url);
   } catch (err) {
@@ -276,6 +297,7 @@ async function importEvalFile(absPath: string, seq: number): Promise<void> {
     if (
       (ext === ".ts" || ext === ".mts") &&
       (code === "ERR_UNKNOWN_FILE_EXTENSION" ||
+        code === "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX" ||
         (err instanceof Error &&
           err.message.includes("Unknown file extension")))
     ) {
@@ -300,6 +322,31 @@ async function importEvalFile(absPath: string, seq: number): Promise<void> {
   } finally {
     registryState.currentLoadingFile = undefined;
   }
+}
+
+function spanKindForInteraction(kind: string): TraceSpanV1["kind"] {
+  if (kind.startsWith("mcp.")) {
+    return "mcp";
+  }
+  if (kind.startsWith("llm.")) {
+    return "llm";
+  }
+  if (kind.startsWith("tool.")) {
+    return "tool";
+  }
+  return "custom";
+}
+
+function definedAttributes(
+  entries: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(entries)) {
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function wrapVcrWithUsage(
@@ -333,6 +380,45 @@ function wrapVcrWithUsage(
           u.totalTokens ?? (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
         totals.costUsd += u.costUsd ?? 0;
       }
+      const activeTrace = traceStorage.getStore();
+      if (activeTrace) {
+        const mcpParams =
+          interaction.request.mcp?.params &&
+          typeof interaction.request.mcp.params === "object" &&
+          !Array.isArray(interaction.request.mcp.params)
+            ? (interaction.request.mcp.params as Record<string, unknown>)
+            : undefined;
+        const isToolCall = interaction.request.mcp?.method === "tools/call";
+        const attributes = definedAttributes({
+          provider: interaction.provider,
+          target: interaction.request.target,
+          vcrSeq: interaction.seq,
+          model: interaction.request.sdk?.model,
+          finishReason: interaction.response.sdk?.finishReason,
+          ...(isToolCall
+            ? {
+                toolName:
+                  typeof mcpParams?.name === "string" ? mcpParams.name : undefined,
+                arguments: mcpParams?.arguments,
+              }
+            : {}),
+          mcpMethod: interaction.request.mcp?.method,
+          totalTokens: u?.totalTokens,
+          costUsd: u?.costUsd,
+          streamChunkCount: Array.isArray(interaction.response.sdk?.chunks)
+            ? interaction.response.sdk.chunks.length
+            : undefined,
+        });
+        activeTrace.spans.push({
+          spanId: randomUUID(),
+          name: `${interaction.kind} ${interaction.provider}`,
+          kind: spanKindForInteraction(interaction.kind),
+          startMs: Math.max(0, performance.now() - activeTrace.startMs),
+          durationMs: interaction.durationMs,
+          status: "ok",
+          ...(attributes ? { attributes } : {}),
+        });
+      }
       return interaction;
     },
     verifyComplete() {
@@ -364,11 +450,15 @@ export interface RunEvalsOptions {
   paths?: string[];
   suites?: RegisteredEvalSuite[];
   mode?: VCRMode;
+  modeExplicit?: boolean;
   threshold?: number;
   failOn?: FailOnLevel;
   cassetteDir?: string;
+  cassetteDirExplicit?: boolean;
   storageDir?: string;
   persist?: boolean;
+  noPersist?: boolean;
+  filter?: string;
   signal?: AbortSignal;
 }
 
@@ -379,6 +469,8 @@ export async function runEvals(
   const defaultThreshold = options.threshold ?? 0.7;
   const failOn: FailOnLevel = options.failOn ?? "error";
   const cassetteDir = options.cassetteDir ?? ".evalvcr/cassettes";
+  const filter = options.filter?.trim().toLowerCase() ?? "";
+  const persist = options.noPersist === true ? false : options.persist;
 
   let suitesToRun: RegisteredEvalSuite[];
   if (options.suites) {
@@ -419,9 +511,28 @@ export async function runEvals(
   const runStart = performance.now();
   const nonSkippedSuites = suitesToRun.filter((s) => !s.options.skip);
   const hasOnlySuite = nonSkippedSuites.some((s) => s.options.only === true);
-  const selectedSuites = hasOnlySuite
+  const onlySuites = hasOnlySuite
     ? nonSkippedSuites.filter((s) => s.options.only === true)
     : nonSkippedSuites;
+  const loadedCases = new Map<string, Array<EvalCaseData<unknown, unknown>>>();
+  const selectedSuites: RegisteredEvalSuite[] = [];
+  for (const suite of onlySuites) {
+    const rawCases =
+      typeof suite.options.data === "function"
+        ? await suite.options.data()
+        : suite.options.data;
+    loadedCases.set(suite.id, rawCases);
+    if (!filter) {
+      selectedSuites.push(suite);
+      continue;
+    }
+    if (
+      suite.name.toLowerCase().includes(filter) ||
+      rawCases.some((c) => (c.name ?? "").toLowerCase().includes(filter))
+    ) {
+      selectedSuites.push(suite);
+    }
+  }
 
   const reportSuites: ReportSuiteV1[] = [];
   const allFindings: SecurityFindingV1[] = [];
@@ -435,21 +546,27 @@ export async function runEvals(
     const suiteStart = performance.now();
     const suiteThreshold =
       options.threshold ?? suite.options.scoreThreshold ?? defaultThreshold;
-    const suiteMode = suite.options.mode ?? mode;
-    const suiteCassetteDir = suite.options.cassetteDir ?? cassetteDir;
+    const suiteMode = options.modeExplicit ? mode : (suite.options.mode ?? mode);
+    const suiteCassetteDir = options.cassetteDirExplicit
+      ? cassetteDir
+      : (suite.options.cassetteDir ?? cassetteDir);
     const trialCount = Math.max(1, Math.floor(suite.options.trialCount ?? 1));
     const suiteFile = suite.file ?? "inline";
 
-    const rawCases =
-      typeof suite.options.data === "function"
-        ? await suite.options.data()
-        : suite.options.data;
+    const rawCases = loadedCases.get(suite.id) ?? [];
 
     const nonSkippedCases = rawCases.filter((c) => !c.skip);
     const hasOnlyCase = nonSkippedCases.some((c) => c.only === true);
-    const selectedCases = hasOnlyCase
+    const onlyCases = hasOnlyCase
       ? nonSkippedCases.filter((c) => c.only === true)
       : nonSkippedCases;
+    const selectedCases = filter
+      ? onlyCases.filter(
+          (c) =>
+            suite.name.toLowerCase().includes(filter) ||
+            (c.name ?? "").toLowerCase().includes(filter)
+        )
+      : onlyCases;
 
     const reportCases: ReportCaseV1[] = [];
 
@@ -464,8 +581,22 @@ export async function runEvals(
       for (let trialIndex = 0; trialIndex < trialCount; trialIndex += 1) {
         trialsTotal += 1;
         const trialStart = performance.now();
+        const caseNamePart = sanitizeCassetteName(caseName);
+        let cassetteBase =
+          tc.cassette ??
+          suite.options.cassette ??
+          `${suite.name}--${caseName}`;
+        if (
+          !tc.cassette &&
+          suite.options.cassette &&
+          selectedCases.length > 1
+        ) {
+          cassetteBase = `${suite.options.cassette}--${caseNamePart}`;
+        }
         const cassetteName =
-          tc.cassette ?? suite.options.cassette ?? `${suite.name}--${caseName}`;
+          trialCount > 1
+            ? `${cassetteBase}-trial-${trialIndex + 1}`
+            : cassetteBase;
         const vcr = new VCREngine({
           name: cassetteName,
           cassetteDir: suiteCassetteDir,
@@ -493,25 +624,63 @@ export async function runEvals(
         const scorerResults: ScorerResultV1[] = [];
 
         try {
+          const timeoutMs = suite.options.timeoutMs;
+          const hasTimeout =
+            typeof timeoutMs === "number" &&
+            Number.isFinite(timeoutMs) &&
+            timeoutMs > 0;
           output = await traceStorage.run(activeTrace, async () => {
-            const evalCtx: EvalContext = {
-              vcr: wrappedVcr,
-              reportTrace: (span) => {
-                spans.push({
-                  ...span,
-                  spanId: span.spanId ?? randomUUID(),
-                });
-              },
-              trialIndex,
-              ...(options.signal ? { signal: options.signal } : {}),
-            };
-            const result = await suite.options.task(tc.input, evalCtx);
-            await vcr.saveIfDirty();
-            vcr.verifyComplete();
-            return result;
+            const abortController = new AbortController();
+            const onAbort = () => abortController.abort(options.signal?.reason);
+            if (options.signal) {
+              if (options.signal.aborted) {
+                abortController.abort(options.signal.reason);
+              } else {
+                options.signal.addEventListener("abort", onAbort, { once: true });
+              }
+            }
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const timeoutError = () =>
+              new Error(`Eval trial timed out after ${timeoutMs}ms`);
+            try {
+              const taskPromise = Promise.resolve(
+                suite.options.task(tc.input, {
+                  vcr: wrappedVcr,
+                  reportTrace: (span) => {
+                    spans.push({
+                      ...span,
+                      spanId: span.spanId ?? randomUUID(),
+                    });
+                  },
+                  trialIndex,
+                  ...((hasTimeout || options.signal)
+                    ? { signal: abortController.signal }
+                    : {}),
+                })
+              );
+              const result = hasTimeout
+                ? await Promise.race([
+                    taskPromise,
+                    new Promise<never>((_resolve, reject) => {
+                      timer = setTimeout(() => {
+                        const err = timeoutError();
+                        abortController.abort(err);
+                        reject(err);
+                      }, timeoutMs);
+                    }),
+                  ])
+                : await taskPromise;
+              await vcr.saveIfDirty();
+              vcr.verifyComplete();
+              return result;
+            } finally {
+              if (timer) {
+                clearTimeout(timer);
+              }
+              options.signal?.removeEventListener("abort", onAbort);
+            }
           });
         } catch (err) {
-          await vcr.saveIfDirty().catch(() => undefined);
           if (
             err instanceof CassetteMissError ||
             err instanceof CassetteDriftError
@@ -762,7 +931,7 @@ export async function runEvals(
     findings: allFindings,
   };
 
-  if (options.persist) {
+  if (persist) {
     const storage = await createLocalStorage(options.storageDir ?? ".evalvcr");
     try {
       await storage.saveRun(report);

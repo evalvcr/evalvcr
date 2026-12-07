@@ -75,6 +75,21 @@ function normalizeMcpError(err: unknown): {
   return { code: -32603, message: String(err) };
 }
 
+function cloneRecordedResult(value: unknown): unknown {
+  if (value === undefined) {
+    return value;
+  }
+  try {
+    return structuredClone(value);
+  } catch {
+    try {
+      return JSON.parse(JSON.stringify(value)) as unknown;
+    } catch {
+      return value;
+    }
+  }
+}
+
 export function wrapMCPClient<T extends MCPClientLike>(
   client: T,
   vcr: VCRController,
@@ -136,7 +151,7 @@ export function wrapMCPClient<T extends MCPClientLike>(
       error.data = mcp.error.data;
       throw error;
     }
-    return mcp?.result ?? interaction.response.body;
+    return cloneRecordedResult(mcp?.result ?? interaction.response.body);
   };
 
   return new Proxy(client, {
@@ -157,8 +172,8 @@ export function wrapMCPClient<T extends MCPClientLike>(
       }
       if (prop === "listTools" && typeof targetObj.listTools === "function") {
         const orig = targetObj.listTools.bind(targetObj);
-        return (...rest: unknown[]) =>
-          invokeRpc("tools/list", {}, () => orig(...rest));
+        return (params: unknown = {}, ...rest: unknown[]) =>
+          invokeRpc("tools/list", params ?? {}, () => orig(params, ...rest));
       }
       if (
         prop === "readResource" &&
@@ -173,8 +188,8 @@ export function wrapMCPClient<T extends MCPClientLike>(
         typeof targetObj.listResources === "function"
       ) {
         const orig = targetObj.listResources.bind(targetObj);
-        return (...rest: unknown[]) =>
-          invokeRpc("resources/list", {}, () => orig(...rest));
+        return (params: unknown = {}, ...rest: unknown[]) =>
+          invokeRpc("resources/list", params ?? {}, () => orig(params, ...rest));
       }
       if (prop === "getPrompt" && typeof targetObj.getPrompt === "function") {
         const orig = targetObj.getPrompt.bind(targetObj);
@@ -188,8 +203,8 @@ export function wrapMCPClient<T extends MCPClientLike>(
         typeof targetObj.listPrompts === "function"
       ) {
         const orig = targetObj.listPrompts.bind(targetObj);
-        return (...rest: unknown[]) =>
-          invokeRpc("prompts/list", {}, () => orig(...rest));
+        return (params: unknown = {}, ...rest: unknown[]) =>
+          invokeRpc("prompts/list", params ?? {}, () => orig(params, ...rest));
       }
       const value = Reflect.get(targetObj, prop, receiver);
       return typeof value === "function" ? value.bind(targetObj) : value;
@@ -251,14 +266,18 @@ export function createMCPServerProxy(options: MCPServerProxyOptions): {
         return {
           jsonrpc: "2.0",
           id: req.id ?? recorded.id ?? null,
-          ...(recorded.result !== undefined ? { result: recorded.result } : {}),
-          ...(recorded.error !== undefined ? { error: recorded.error } : {}),
+          ...(recorded.result !== undefined
+            ? { result: cloneRecordedResult(recorded.result) }
+            : {}),
+          ...(recorded.error !== undefined
+            ? { error: cloneRecordedResult(recorded.error) as JSONRPCResponse["error"] }
+            : {}),
         };
       }
       return {
         jsonrpc: "2.0",
         id: req.id ?? null,
-        result: interaction.response.body,
+        result: cloneRecordedResult(interaction.response.body),
       };
     },
   };
@@ -423,6 +442,14 @@ export function createStreamableHTTPHandler(options: {
     });
 
     const rpcResp = await proxy.handleRequest(rpcReq);
+    if (rpcReq.id === undefined && !rpcResp.error) {
+      return new Response(null, {
+        status: 202,
+        headers: {
+          "x-evalvcr-transport": "streamable-http",
+        },
+      });
+    }
     return new Response(JSON.stringify(rpcResp), {
       status: 200,
       headers: {
