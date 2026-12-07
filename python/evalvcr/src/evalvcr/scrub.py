@@ -554,7 +554,9 @@ def _redact_sensitive_value(
     depth: int,
 ) -> tuple[Any, bool]:
     if isinstance(val, str):
-        if val == "" or val == REDACTED_SECRET:
+        if val == "":
+            return val, False
+        if val == REDACTED_SECRET:
             return REDACTED_SECRET, False
         return REDACTED_SECRET, True
     if isinstance(val, (int, float)) and not isinstance(val, bool):

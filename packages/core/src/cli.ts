@@ -330,7 +330,7 @@ async function handleRun(
       ...runOptions,
       onReport(report) {
         lastCode = report.exitCode;
-        writeOutput(formatReport(report, format), outputPath);
+        writeOutput(formatReport(report, format, { color: outputPath ? false : undefined }), outputPath);
       },
       onError(err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -347,7 +347,7 @@ async function handleRun(
     ...runOptions,
   });
 
-  writeOutput(formatReport(report, format), outputPath);
+  writeOutput(formatReport(report, format, { color: outputPath ? false : undefined }), outputPath);
   return report.exitCode;
 }
 
@@ -398,6 +398,12 @@ function handleMigrateEvalite(
   const dir = positionals[0] ?? ".";
   const write = flags.get("write") === true && flags.get("dry-run") !== true;
   const native = flags.get("native") === true;
+  const fmtRaw = getStringFlag(flags, "format");
+  if (fmtRaw !== undefined && fmtRaw !== "json" && fmtRaw !== "pretty") {
+    throw new EvalVCRInputError(
+      `Invalid --format "${fmtRaw}" for migrate-evalite. Expected pretty|json.`
+    );
+  }
   const result = migrateEvalite(dir, { write, native });
 
   if (getStringFlag(flags, "format") === "json") {
@@ -428,11 +434,15 @@ async function handleServe(flags: Map<string, string | boolean>): Promise<number
     );
   }
   const dir = getStringFlag(flags, "dir") ?? ".evalvcr";
+  const storageDir =
+    getStringFlag(flags, "storage-dir") ??
+    process.env.EVALVCR_STORAGE_DIR ??
+    dir;
   const handle = await startServer({
     host,
     port,
-    storageDir: dir,
-    cassetteDir: getStringFlag(flags, "cassette-dir") ?? `${dir}/cassettes`,
+    storageDir,
+    cassetteDir: getStringFlag(flags, "cassette-dir") ?? join(dir, "cassettes"),
   });
   process.stdout.write(`evalvcr web UI listening at ${handle.url}\n`);
 
@@ -480,8 +490,11 @@ function handleInspect(
 
   const reportCheck = validateReportV1(parsed);
   if (reportCheck.valid) {
-    const output = formatReport(reportCheck.data, fmtRaw);
-    writeOutput(output);
+    const outputPath = getStringFlag(flags, "output");
+    const output = formatReport(reportCheck.data, fmtRaw, {
+      color: outputPath ? false : undefined,
+    });
+    writeOutput(output, outputPath);
     return 0;
   }
 
@@ -568,6 +581,10 @@ function handleScrub(
     );
   }
   const check = flags.get("check") === true;
+  const write = flags.get("write") === true;
+  if (check && write) {
+    throw new EvalVCRInputError("Cannot combine --check with --write.");
+  }
   const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
   if (fmtRaw !== "pretty" && fmtRaw !== "json") {
     throw new EvalVCRInputError(
@@ -586,7 +603,7 @@ function handleScrub(
     }
     const scrubbed = scrubCassette(validated.data);
     const serialized = `${JSON.stringify(scrubbed, null, 2)}\n`;
-    if (flags.get("write") === true) {
+    if (write) {
       writeFileSync(resolve(target), serialized, "utf8");
     }
     writeOutput(serialized);
@@ -623,7 +640,7 @@ function handleScrub(
       changed,
       redactedCount: scrubbed.scrubbing.redactedCount,
     });
-    if (!check && flags.get("write") === true && changed) {
+    if (!check && write && changed) {
       writeFileSync(file, serialized, "utf8");
     }
   }
@@ -679,7 +696,9 @@ function handleExport(
     );
   }
   const report: ReportV1 = validated.data;
-  const out = formatReport(report, fmtRaw);
+  const out = formatReport(report, fmtRaw, {
+    color: getStringFlag(flags, "output") ? false : undefined,
+  });
   writeOutput(out, getStringFlag(flags, "output"));
   return 0;
 }

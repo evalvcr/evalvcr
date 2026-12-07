@@ -132,5 +132,14 @@ class TestScrub(unittest.TestCase):
         self.assertEqual(res.text, text)
 
 
+class TestEmptySensitive(unittest.TestCase):
+    def test_empty_sensitive_string_is_not_counted(self) -> None:
+        from evalvcr.scrub import scrub_value_detailed
+
+        res = scrub_value_detailed({"api_key": ""})
+        self.assertEqual(res.redacted_count, 0)
+        self.assertEqual(res.value["api_key"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

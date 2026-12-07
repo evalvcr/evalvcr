@@ -220,10 +220,10 @@ def _sum_trial_usage(vcr: CassetteVCR) -> tuple[dict[str, Any], bool]:
         usage = interaction.get("usage")
         if isinstance(usage, dict):
             has_usage = True
-            usage_totals["inputTokens"] += int(usage.get("inputTokens", 0))
-            usage_totals["outputTokens"] += int(usage.get("outputTokens", 0))
-            usage_totals["totalTokens"] += int(usage.get("totalTokens", 0))
-            usage_totals["costUsd"] += float(usage.get("costUsd", 0.0))
+            usage_totals["inputTokens"] += int(usage.get("inputTokens") or 0)
+            usage_totals["outputTokens"] += int(usage.get("outputTokens") or 0)
+            usage_totals["totalTokens"] += int(usage.get("totalTokens") or 0)
+            usage_totals["costUsd"] += float(usage.get("costUsd") or 0.0)
     return usage_totals, has_usage
 
 
@@ -235,6 +235,9 @@ def load_eval_files(paths: list[str | Path]) -> list[Path]:
         if spec is None or spec.loader is None:
             raise RuntimeError(f"Unable to load eval file: {file_path}")
         module = importlib.util.module_from_spec(spec)
+        parent = str(file_path.parent)
+        if parent not in sys.path:
+            sys.path.insert(0, parent)
         sys.modules[module_name] = module
         before_count = len(_registered_suites)
         spec.loader.exec_module(module)
@@ -455,11 +458,12 @@ def run_evals(
     run_start = time.perf_counter()
     target_suites = list(suites if suites is not None else _registered_suites)
     if filter_pattern:
+        needle = filter_pattern.lower()
         target_suites = [
             suite
             for suite in target_suites
-            if fnmatch.fnmatch(str(suite.get("name", "")), filter_pattern)
-            or fnmatch.fnmatch(str(suite.get("file", "")), filter_pattern)
+            if needle in str(suite.get("name", "")).lower()
+            or needle in str(suite.get("file", "")).lower()
         ]
 
     eligible_suites = [s for s in target_suites if not s["options"].get("skip")]
@@ -503,13 +507,14 @@ def run_evals(
         suite_copy["options"] = dict(opts, scoreThreshold=suite_threshold)
 
         for idx, case_data in enumerate(selected_cases):
+            raw_index = cases_data.index(case_data) if case_data in cases_data else idx
             case_entry, case_unhandled, case_cassette_fail = _run_case(
                 suite_copy,
                 case_data,
-                idx,
+                raw_index,
                 effective_mode=suite_mode,
                 cassette_dir=resolved_dir,
-                case_count=len(selected_cases),
+                case_count=len(cases_data),
             )
             if case_unhandled:
                 has_unhandled_exception = True

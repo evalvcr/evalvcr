@@ -300,4 +300,20 @@ describe("hardening round 3", () => {
     expect(parsed.realisticTrace.liveNetworkCalls).toBe(0);
     expect("speedupVsSimulatedLive" in parsed).toBe(false);
   }, 30_000);
+
+  it("keeps the reserved capture slot when execute throws", async () => {
+    const dir = makeTempDir();
+    const vcr = new VCREngine({ name: "tombstone", cassetteDir: dir, mode: "record" });
+    await expect(
+      vcr.interact({
+        kind: "http.fetch",
+        provider: "api",
+        request: { method: "GET", target: "https://example.test/fail" },
+        execute: async () => {
+          throw new Error("boom");
+        },
+      })
+    ).rejects.toThrow("boom");
+    expect(vcr.getStats().capturedCount).toBe(0);
+  });
 });

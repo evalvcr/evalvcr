@@ -305,7 +305,7 @@ export class VCREngine implements VCRController {
       try {
         result = await input.execute();
       } catch (err) {
-        this.captured.splice(slotIndex, 1);
+        // Leave the reserved undefined tombstone so concurrent captures keep their slots.
         throw err;
       }
       const durationMs = Math.max(
@@ -353,6 +353,17 @@ export class VCREngine implements VCRController {
       this.captured[slotIndex] = interaction;
       this.dirty = true;
       return interaction;
+    }
+
+    if (!this.fileExistedOnLoad) {
+      throw new CassetteMissError({
+        cassetteName: this.name,
+        kind: input.kind,
+        provider: input.provider,
+        target: scrubbedReq.value.target,
+        fingerprint,
+        message: `Cassette file not found on disk: ${this.cassettePath}. Use --mode auto or --mode record to create it.`,
+      });
     }
 
     if (this.mode === "strict") {
@@ -559,7 +570,7 @@ export class VCREngine implements VCRController {
   } {
     return {
       recordedCount: this.recorded.length,
-      capturedCount: this.captured.length,
+      capturedCount: this.captured.filter((item) => item !== undefined).length,
       consumedCount: this.consumedIndices.size,
       cursor: this.cursor,
       dirty: this.dirty,

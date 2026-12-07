@@ -4,6 +4,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { diffCassettes } from "./diff.js";
 import { validateCassetteV1 } from "./schemas.js";
 import { createLocalStorage } from "./storage/index.js";
 import type { CassetteV1, EvalStorage } from "./types.js";
@@ -30,7 +31,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "no-referrer",
   "permissions-policy": "camera=(), microphone=(), geolocation=()",
   "content-security-policy":
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'",
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'",
 };
 
 const DASHBOARD_HTML = `<!doctype html>
@@ -284,7 +285,12 @@ const DASHBOARD_HTML = `<!doctype html>
       <div id="detailPane"><p class="meta">Select a run or cassette to inspect.</p></div>
     </section>
   </main>
-  <script>
+  <script src="/app.js"></script>
+</body>
+</html>
+`;
+
+const DASHBOARD_SCRIPT = `
     let currentData = null;
     let viewMode = "pretty";
     let activeKey = "";
@@ -314,6 +320,17 @@ const DASHBOARD_HTML = `<!doctype html>
       return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
 
+    function fmtMs(ms) {
+      const n = Number(ms) || 0;
+      return (n < 10 ? Math.round(n * 100) / 100 : Math.round(n * 10) / 10) + " ms";
+    }
+    function prettyJson(value) {
+      return JSON.stringify(value, null, 2);
+    }
+    function chunkSummary(chunks) {
+      if (!Array.isArray(chunks)) return "";
+      return chunks.length + " chunk(s)";
+    }
     function syncTabs() {
       viewPrettyBtn.classList.toggle("active", viewMode === "pretty");
       viewRawBtn.classList.toggle("active", viewMode === "raw");
@@ -347,7 +364,7 @@ const DASHBOARD_HTML = `<!doctype html>
         return;
       }
       if (viewMode === "raw") {
-        detailPane.innerHTML = "<pre>" + esc(JSON.stringify(currentData, null, 2)) + "</pre>";
+        detailPane.innerHTML = "<pre>" + esc(prettyJson(currentData)) + "</pre>";
         return;
       }
       if (currentData.schemaVersion === "evalvcr.report.v1") {
@@ -383,7 +400,7 @@ const DASHBOARD_HTML = `<!doctype html>
           for (const tc of suite.cases || []) {
             html += '<div class="card-row" style="border-left:2px solid ' + (tc.passed ? 'var(--pass)' : 'var(--fail)') + '">';
             html += '<div>' + esc(tc.name) + ' — <span class="meta">' + esc(((tc.averageScore || 0) * 100).toFixed(1)) + '%</span></div>';
-            html += '<div class="meta">' + esc((tc.trials || []).length) + ' trial(s) · ' + esc(Math.round(tc.durationMs || 0)) + ' ms</div>';
+            html += '<div class="meta">' + esc((tc.trials || []).length) + ' trial(s) · ' + esc(fmtMs(tc.durationMs)) + '</div>';
             if (tc.input !== undefined) html += '<div class="trunc"><span class="meta">input</span> ' + esc(trunc(tc.input, 400)) + '</div>';
             if (tc.expected !== undefined) html += '<div class="trunc"><span class="meta">expected</span> ' + esc(trunc(tc.expected, 400)) + '</div>';
             if (tc.output !== undefined) html += '<div class="trunc"><span class="meta">output</span> ' + esc(trunc(tc.output, 400)) + '</div>';
@@ -397,7 +414,7 @@ const DASHBOARD_HTML = `<!doctype html>
             if (traces.length > 0) {
               html += '<div class="span-list">';
               for (const sp of traces) {
-                html += '<div class="span-line">[' + esc(sp.kind) + '] ' + esc(sp.name) + ' · ' + esc(Math.round(sp.durationMs || 0)) + ' ms (' + esc(sp.status) + ')</div>';
+                html += '<div class="span-line">[' + esc(sp.kind) + '] ' + esc(sp.name) + ' · ' + esc(fmtMs(sp.durationMs)) + ' (' + esc(sp.status) + ')</div>';
               }
               html += '</div>';
             }
@@ -411,12 +428,15 @@ const DASHBOARD_HTML = `<!doctype html>
         html += '<p class="meta">Interactions: ' + esc((currentData.interactions || []).length) + ' · Redacted: ' + esc(currentData.scrubbing?.redactedCount || 0) + '</p>';
         for (const ix of currentData.interactions || []) {
           html += '<div class="card-row">';
-          html += '<div><strong>#' + esc(ix.seq) + ' ' + esc(ix.kind) + '</strong> <span class="meta">(' + esc(ix.provider) + ') · ' + esc(Math.round(ix.durationMs || 0)) + ' ms</span></div>';
+          html += '<div><strong>#' + esc(ix.seq) + ' ' + esc(ix.kind) + '</strong> <span class="meta">(' + esc(ix.provider) + ') · ' + esc(fmtMs(ix.durationMs)) + '</span></div>';
           html += '<div class="meta">Target: ' + esc(ix.request?.target || '') + '</div>';
           html += '<div class="meta">SHA-256: ' + esc(ix.fingerprint) + '</div>';
           html += '<details class="ix"><summary>request / response</summary>';
-          html += '<pre>' + esc(trunc(ix.request, 2000)) + '</pre>';
-          html += '<pre>' + esc(trunc(ix.response, 2000)) + '</pre>';
+          html += '<pre>' + esc(prettyJson(ix.request)) + '</pre>';
+          html += '<pre>' + esc(prettyJson(ix.response)) + '</pre>';
+          if (ix.response && Array.isArray(ix.response.sdk && ix.response.sdk.chunks)) {
+            html += '<div class="meta">' + esc(chunkSummary(ix.response.sdk.chunks)) + '</div>';
+          }
           if (ix.scrubbedFields) html += '<div class="meta">scrubbed: ' + esc(trunc(ix.scrubbedFields, 500)) + '</div>';
           html += '</details>';
           html += '</div>';
@@ -434,9 +454,12 @@ const DASHBOARD_HTML = `<!doctype html>
       });
     }
 
+    let sidebarSeq = 0;
     async function loadAll() {
+      const seq = ++sidebarSeq;
       try {
         const [runsData, casData] = await Promise.all([fetchJson("/api/runs"), fetchJson("/api/cassettes")]);
+        if (seq !== sidebarSeq) return;
         const runs = runsData.runs || [];
         const cassettes = casData.cassettes || [];
         runsList.innerHTML = runs.length ? "" : '<li class="meta">No eval runs recorded yet.</li>';
@@ -448,8 +471,10 @@ const DASHBOARD_HTML = `<!doctype html>
           btn.dataset.key = "run:" + r.runId;
           btn.innerHTML = '<div><span class="badge ' + esc(r.status) + '">' + esc(r.status) + '</span> <strong style="font-family:var(--mono)">' + esc(((r.averageScore || 0) * 100).toFixed(1)) + '%</strong></div><div class="meta">' + esc(r.createdAt) + '</div>';
           btn.onclick = async () => {
+            const clickSeq = ++sidebarSeq;
             markActive(btn.dataset.key);
             try {
+              if (clickSeq !== sidebarSeq) return;
               currentData = await fetchJson("/api/runs/" + encodeURIComponent(r.runId));
               renderDetail();
             } catch (err) {
@@ -468,8 +493,10 @@ const DASHBOARD_HTML = `<!doctype html>
           btn.dataset.key = "cas:" + c.file;
           btn.innerHTML = '<div><strong>' + esc(c.name) + '</strong></div><div class="meta">' + esc(c.interactionCount) + ' interaction(s)</div>';
           btn.onclick = async () => {
+            const clickSeq = ++sidebarSeq;
             markActive(btn.dataset.key);
             try {
+              if (clickSeq !== sidebarSeq) return;
               currentData = await fetchJson("/api/cassettes/" + encodeURIComponent(c.file));
               renderDetail();
             } catch (err) {
@@ -494,7 +521,8 @@ const DASHBOARD_HTML = `<!doctype html>
     async function boot() {
       await loadAll();
       if (activeKey) return;
-      const first = runsList.querySelector("button.item-btn");
+      const firstRun = runsList.querySelector("button.item-btn");
+      const first = firstRun || cassettesList.querySelector("button.item-btn");
       if (first) first.click();
     }
 
@@ -710,12 +738,28 @@ export async function startServer(
         }
 
         const method = (req.method ?? "GET").toUpperCase();
-        const hostForUrl = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-        const urlObj = new URL(req.url ?? "/", `http://${hostForUrl}`);
+        let urlObj: URL;
+        try {
+          const hostForUrl = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+          urlObj = new URL(req.url ?? "/", `http://${hostForUrl}`);
+        } catch {
+          sendJson(res, 400, { error: "Malformed URL" });
+          return;
+        }
         const pathname = urlObj.pathname;
 
         if (method === "GET" && pathname === "/") {
           sendHtml(res, 200, DASHBOARD_HTML);
+          return;
+        }
+
+        if (method === "GET" && pathname === "/app.js") {
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            "content-type": "text/javascript; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          res.end(DASHBOARD_SCRIPT);
           return;
         }
 
@@ -726,6 +770,25 @@ export async function startServer(
             version: EVALVCR_VERSION,
             timestamp: new Date().toISOString(),
           });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/diff") {
+          const leftName = urlObj.searchParams.get("left") ?? urlObj.searchParams.get("baseline");
+          const rightName = urlObj.searchParams.get("right") ?? urlObj.searchParams.get("actual");
+          if (!leftName || !rightName) {
+            sendJson(res, 400, { error: "Missing left and right cassette names" });
+            return;
+          }
+          const left = readCassetteByName(cassetteDir, leftName);
+          const right = readCassetteByName(cassetteDir, rightName);
+          if (!left || !right) {
+            sendJson(res, 404, { error: "Cassette not found" });
+            return;
+          }
+          sendJson(res, 200, diffCassettes(left, right, {
+            ignoreResponse: urlObj.searchParams.get("ignore-response") === "true",
+          }));
           return;
         }
 
@@ -786,9 +849,7 @@ export async function startServer(
 
         sendJson(res, 404, { error: "Not found" });
       } catch (err) {
-        sendJson(res, 500, {
-          error: err instanceof Error ? err.message : String(err),
-        });
+        sendJson(res, 500, { error: "Internal server error" });
       }
     }
   );

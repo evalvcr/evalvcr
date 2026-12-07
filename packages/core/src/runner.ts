@@ -370,6 +370,7 @@ function wrapVcrWithUsage(
       return vcr.cassettePath;
     },
     async interact(input: VCRInteractionInput) {
+      const spanStart = performance.now();
       const interaction = await vcr.interact(input);
       const u: CassetteInteractionUsageV1 | undefined = interaction.usage;
       if (u) {
@@ -409,13 +410,20 @@ function wrapVcrWithUsage(
             ? interaction.response.sdk.chunks.length
             : undefined,
         });
+        const httpStatus = interaction.response.status;
+        const spanStatus =
+          interaction.response.error ||
+          interaction.response.mcp?.error ||
+          (typeof httpStatus === "number" && httpStatus >= 400)
+            ? "error"
+            : "ok";
         activeTrace.spans.push({
           spanId: randomUUID(),
           name: `${interaction.kind} ${interaction.provider}`,
           kind: spanKindForInteraction(interaction.kind),
-          startMs: Math.max(0, performance.now() - activeTrace.startMs),
+          startMs: Math.max(0, spanStart - activeTrace.startMs),
           durationMs: interaction.durationMs,
-          status: "ok",
+          status: spanStatus,
           ...(attributes ? { attributes } : {}),
         });
       }
@@ -572,8 +580,9 @@ export async function runEvals(
 
     for (let caseIdx = 0; caseIdx < selectedCases.length; caseIdx += 1) {
       const tc = selectedCases[caseIdx];
-      const caseName = tc.name ?? `case-${caseIdx + 1}`;
-      const caseId = sanitizeCassetteName(`${suite.id}-${caseName}-${caseIdx + 1}`);
+      const rawIndex = rawCases.indexOf(tc);
+      const caseName = tc.name ?? `case-${rawIndex + 1}`;
+      const caseId = sanitizeCassetteName(`${suite.id}-${caseName}-${rawIndex + 1}`);
       const caseStart = performance.now();
       const trials: ReportTrialV1[] = [];
       let caseCassettePath: string | undefined;
@@ -588,8 +597,14 @@ export async function runEvals(
           `${suite.name}--${caseName}`;
         if (
           !tc.cassette &&
+          !suite.options.cassette &&
+          rawCases.length > 1
+        ) {
+          cassetteBase = `${suite.name}--${caseNamePart}`;
+        } else if (
+          !tc.cassette &&
           suite.options.cassette &&
-          selectedCases.length > 1
+          rawCases.length > 1
         ) {
           cassetteBase = `${suite.options.cassette}--${caseNamePart}`;
         }
@@ -908,6 +923,10 @@ export async function runEvals(
     runtime: {
       language: "typescript",
       version: process.version,
+      ...(!process.env.EVALVCR_BRANCH && (process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME)
+        ? { branch: process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME }
+        : {}),
+      ...(process.env.GITHUB_SHA ? { gitSha: process.env.GITHUB_SHA } : {}),
     },
     threshold: defaultThreshold,
     status,
@@ -1053,7 +1072,10 @@ export function startEvalWatch(
           normalized.includes(".evalvcr/") ||
           normalized.includes("node_modules/") ||
           normalized.includes("dist/") ||
-          normalized.includes(".git/")
+          normalized.includes(".git/") ||
+          normalized.split("/").some((part) =>
+            part === "cassettes" || part === "storage" || part === "output"
+          )
         ) {
           return;
         }

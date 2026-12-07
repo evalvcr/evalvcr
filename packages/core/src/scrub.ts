@@ -1,6 +1,7 @@
 // packages/core/src/scrub.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic 7-step ASCII scrubber
 
+import { canonicalJson, computeFingerprintFromScrubbed } from "./schemas.js";
 import type { CassetteV1 } from "./types.js";
 
 export const REDACTED_SECRET = "[REDACTED:SECRET]";
@@ -413,6 +414,11 @@ const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
   /(?<![A-Za-z0-9_])whsec_[A-Za-z0-9]{16,}/g,
   /(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{20,}/g,
   /(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}/g,
+  /(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{16,}/g,
+  /(?<![A-Za-z0-9_])lin_api_[A-Za-z0-9]{16,}/g,
+  /(?<![A-Za-z0-9_])sbp_[A-Za-z0-9]{16,}/g,
+  /(?<![A-Za-z0-9_])npg_[A-Za-z0-9]{16,}/g,
+  /(?<![A-Za-z0-9_])SG\.[A-Za-z0-9_-]{22,}\.[A-Za-z0-9_-]{22,}/g,
   /(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/g,
   /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}/g,
   /(?<![A-Za-z0-9_])ya29\.[0-9A-Za-z._-]{16,}/g,
@@ -420,11 +426,6 @@ const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
   /(?<![A-Za-z0-9_])(?:hf|gsk|npm)_[A-Za-z0-9]{20,}/g,
   /(?<![A-Za-z0-9_])(?:pplx|xai|pypi)-[A-Za-z0-9_-]{20,}/g,
-  /(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}/g,
-  /(?<![A-Za-z0-9_])lin_api_[A-Za-z0-9]{20,}/g,
-  /(?<![A-Za-z0-9_])sbp_[A-Za-z0-9]{20,}/g,
-  /(?<![A-Za-z0-9_])npg_[A-Za-z0-9]{20,}/g,
-  /(?<![A-Za-z0-9])SG\.[A-Za-z0-9_-]{22,}\.[A-Za-z0-9_-]{22,}/g,
 ];
 
 const US_SSN_RE = /(?<![0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])/g;
@@ -987,9 +988,14 @@ export function scrubCassette(cassette: CassetteV1): CassetteV1 {
     const mergedFields = Array.from(
       new Set([...existingFields, ...reqRes.scrubbedFields, ...respRes.scrubbedFields])
     );
+    const requestChanged = canonicalJson(interaction.request) !== canonicalJson(reqRes.value);
+    const fingerprint = requestChanged
+      ? computeFingerprintFromScrubbed(interaction.kind, interaction.provider, reqRes.value)
+      : interaction.fingerprint;
 
     return {
       ...interaction,
+      fingerprint,
       request: reqRes.value,
       response: respRes.value,
       ...(mergedFields.length > 0 ? { scrubbedFields: mergedFields } : {}),

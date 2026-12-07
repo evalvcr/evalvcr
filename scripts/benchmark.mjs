@@ -187,7 +187,7 @@ async function measure(name, runs, trace) {
       p50Ms: Number(percentile(sorted, 50).toFixed(3)),
       p95Ms: Number(percentile(sorted, 95).toFixed(3)),
       p99Ms: Number(percentile(sorted, 99).toFixed(3)),
-      tracesPerSec: Number(((runs / totalMs) * 1000).toFixed(1)),
+      tracesPerSec: Number(((runs / Math.max(totalMs, 0.001)) * 1000).toFixed(1)),
       liveNetworkCalls: 0,
     };
   } finally {

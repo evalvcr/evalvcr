@@ -95,6 +95,17 @@ function extractOpenAIStreamChunk(
       fallbackText = rec.output_text;
     }
   }
+  if (evType === "response.output_item.done" || evType === "response.function_call_arguments.done") {
+    const item = (rec.item ?? rec) as Record<string, unknown>;
+    if (item && (item.type === "function_call" || typeof item.arguments === "string")) {
+      const idx = toolAcc.size;
+      const entry = toolAcc.get(idx) ?? { name: "", argsParts: [] };
+      if (typeof item.id === "string") entry.id = item.id;
+      if (typeof item.name === "string") entry.name = item.name;
+      if (typeof item.arguments === "string") entry.argsParts.push(item.arguments);
+      toolAcc.set(idx, entry);
+    }
+  }
   if (typeof rec.status === "string") finishReason = rec.status;
 
   const nestedResp = rec.response as Record<string, unknown> | undefined;
@@ -249,6 +260,40 @@ function extractChatResponse(resp: Record<string, unknown>): {
   };
 }
 
+function extractResponsesOutput(res: Record<string, unknown>): {
+  text?: string;
+  toolCalls?: CassetteToolCall[];
+} {
+  const texts: string[] = [];
+  const toolCalls: CassetteToolCall[] = [];
+  if (typeof res.output_text === "string" && res.output_text.length > 0) {
+    texts.push(res.output_text);
+  }
+  const output = Array.isArray(res.output) ? res.output : [];
+  for (const item of output) {
+    if (typeof item !== "object" || item === null) continue;
+    const rec = item as Record<string, unknown>;
+    if (rec.type === "function_call" || rec.type === "tool_call") {
+      toolCalls.push({
+        ...(typeof rec.id === "string" ? { id: rec.id } : typeof rec.call_id === "string" ? { id: rec.call_id } : {}),
+        name: String(rec.name ?? rec.tool_name ?? "unknown"),
+        args: parseToolArgsJson(rec.arguments ?? rec.input),
+      });
+    }
+    if (Array.isArray(rec.content)) {
+      for (const part of rec.content) {
+        if (typeof part !== "object" || part === null) continue;
+        const p = part as Record<string, unknown>;
+        if (typeof p.text === "string") texts.push(p.text);
+      }
+    }
+  }
+  return {
+    ...(texts.length > 0 ? { text: texts.join("") } : {}),
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
+  };
+}
+
 export function wrapOpenAI<T extends OpenAIClientLike>(
   client: T,
   vcr: VCRController
@@ -375,16 +420,13 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
                     return collectOpenAIStream(raw);
                   }
                   const res = (raw ?? {}) as Record<string, unknown>;
-                  const text =
-                    typeof res.output_text === "string"
-                      ? res.output_text
-                      : undefined;
+                  const extracted = extractResponsesOutput(res);
                   const usage = extractOpenAIUsage(res);
                   return {
                     response: {
                       body: res,
                       sdk: {
-                        ...(text !== undefined ? { text } : {}),
+                        ...extracted,
                         ...(typeof res.status === "string"
                           ? { finishReason: res.status }
                           : {}),

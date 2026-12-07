@@ -374,6 +374,22 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
                 return cloneReplayValue(recordedBody as Record<string, unknown>);
               }
               const usage = interaction.usage;
+              const toolCalls = interaction.response.sdk?.toolCalls ?? [];
+              const content: Array<Record<string, unknown>> = [];
+              if (interaction.response.sdk?.text) {
+                content.push({ type: "text", text: interaction.response.sdk.text });
+              }
+              for (const call of toolCalls) {
+                content.push({
+                  type: "tool_use",
+                  ...(call.id ? { id: call.id } : {}),
+                  name: call.name,
+                  input: call.args ?? {},
+                });
+              }
+              if (content.length === 0) {
+                content.push({ type: "text", text: "" });
+              }
               return {
                 id:
                   recordedBody &&
@@ -384,12 +400,7 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
                     : "msg_replay",
                 type: "message",
                 role: "assistant",
-                content: [
-                  {
-                    type: "text",
-                    text: interaction.response.sdk?.text ?? "",
-                  },
-                ],
+                content,
                 stop_reason: interaction.response.sdk?.finishReason ?? "end_turn",
                 usage: {
                   input_tokens: usage?.inputTokens ?? 0,

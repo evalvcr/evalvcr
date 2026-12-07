@@ -232,4 +232,19 @@ describe("createHttpSqlExecutor", () => {
       })
     ).toThrow(/HTTPS/i);
   });
+
+  it("allows local http including ipv6 loopback and rejects file URLs", () => {
+    expect(() =>
+      createHttpSqlExecutor({
+        connectionString: "postgresql://user:pw@localhost/db",
+        endpoint: "http://[::1]/sql",
+      })
+    ).not.toThrow();
+    expect(() =>
+      createHttpSqlExecutor({
+        connectionString: "postgresql://user:pw@localhost/db",
+        endpoint: "file:///tmp/sql",
+      })
+    ).toThrow(/file:/i);
+  });
 });
