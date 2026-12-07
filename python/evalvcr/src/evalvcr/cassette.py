@@ -202,7 +202,7 @@ def _es_shortest_digits(abs_value: float) -> tuple[str, int]:
 
 def _json_stringify_float(value: float) -> str:
     """RFC 8785 / ECMAScript JSON.stringify shortest round-trip."""
-    if not math.isfinite(value) or value == 0.0:
+    if not math.isfinite(value) or not value:
         return "0"
     sign = "-" if math.copysign(1.0, value) < 0 else ""
     digits, exp = _es_shortest_digits(abs(value))
