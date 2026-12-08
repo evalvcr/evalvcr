@@ -22,8 +22,6 @@ To guarantee identical fingerprints in TypeScript and Python:
 
 ## 7-Step Deterministic Scrubber
 
-Executed identically in TypeScript (`packages/core/src/scrub.ts`) and Python (`python/evalvcr/src/evalvcr/scrub.py`):
-
 Header and text scans are linear in input length. Applied identically in TypeScript (`packages/core/src/scrub.ts`) and Python (`python/evalvcr/src/evalvcr/scrub.py`):
 
 1. **Sensitive Headers** -> `[REDACTED:SECRET]`, including `authorization`, `proxy-authorization`, `x-api-key`, `api-key`, `anthropic-api-key`, `openai-api-key`, `x-goog-api-key`, `x-gemini-api-key`, `cookie`, `set-cookie`, and `x-auth-token`.
