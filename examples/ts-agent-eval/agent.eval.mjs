@@ -5,14 +5,14 @@ import {
   defineEval,
   wrapAISDKModel,
   wrapMCPClient,
-} from "../../packages/core/dist/index.js";
+} from "evalvcr";
 import {
   latencyBudget,
   piiLeakGuard,
   secretLeakGuard,
   toolCallAccuracy,
   toolCallOrder,
-} from "../../packages/scorers/dist/index.js";
+} from "@evalvcr/scorers";
 
 // Deterministic mock transports used only during `--mode record`.
 // During `--mode strict` (CI / `pnpm demo`), evalvcr replays straight from
