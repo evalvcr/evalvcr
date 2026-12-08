@@ -32,6 +32,7 @@ const tools = [{
 }];
 
 defineEval("ollama-local-rest", {
+  scoreThreshold: 1,
   data: [{
     name: "weather-tool-turn",
     input: { prompt: "Use get_weather to find the weather in Hanoi." },
