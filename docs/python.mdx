@@ -44,6 +44,23 @@ pytest --evalvcr-mode=auto --evalvcr-cassette-dir=.evalvcr/cassettes
 pytest --evalvcr-mode=strict --evalvcr-cassette-dir=.evalvcr/cassettes
 ```
 
+## SDK Interceptors & Streaming Replay
+
+```python
+from evalvcr import CassetteVCR, wrap_client, wrap_google_genai
+
+with CassetteVCR("openai-stream", mode="record") as vcr:
+    client = wrap_client(vcr, raw_openai, adapter="openai")
+    # chat.completions.create and responses.create, including stream=True
+    # adapter="anthropic" covers messages.create(stream=True) and messages.stream()
+    # adapter="gemini" covers generate_content and generate_content_stream
+
+with CassetteVCR("gemini", mode="strict") as vcr:
+    genai = wrap_google_genai(vcr, raw_genai)
+```
+
+A changed user prompt in `strict` mode raises `CassetteDriftError` with a field-level diff and does not call the live client. Cassettes recorded by TypeScript `wrapGoogleGenAI` replay here with the same SHA-256.
+
 ## Using the Python CLI
 
 Run `define_eval(...)` suites or inspect/scrub/export artifacts directly:
@@ -52,9 +69,14 @@ Run `define_eval(...)` suites or inspect/scrub/export artifacts directly:
 evalvcr --version
 python -m evalvcr run ./evals --mode strict
 python -m evalvcr inspect .evalvcr/cassettes/weather-lookup.evalvcr.json
+python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --check
 python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --write
 python -m evalvcr export report.json --format sarif --output evalvcr.sarif
+python -m evalvcr init ./my-eval --ci
+python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty
 ```
+
+`diff_cassettes` is the same comparison as `evalvcr diff` and returns an `evalvcr.diff.v1` report. The Python package also exports all 22 scorers (12 quality/tool/budget, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`) in snake_case, matching `@evalvcr/scorers`. `python -m evalvcr scrub <path> --check` exits `1` when secrets or stale fingerprints remain.
 
 ## Cross-Language Interoperability
 

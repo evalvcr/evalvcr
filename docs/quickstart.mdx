@@ -11,6 +11,12 @@ npm install -D evalvcr @evalvcr/scorers
 
 ## Write an Evaluation Suite
 
+Or scaffold the starter files, including a strict-replay workflow:
+
+```bash
+npx evalvcr init ./my-eval --ci
+```
+
 Create `evals/support-agent.eval.mjs` (or `.ts` on Node `>= 22.6`). Keep `mode` unset inside `defineEval(...)` so `--mode auto` records locally and `--mode strict` enforces CI cleanly:
 
 ```js

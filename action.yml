@@ -18,9 +18,9 @@ inputs:
     required: false
     default: "replay"
   threshold:
-    description: "Minimum average score threshold (0..1)."
+    description: "Minimum average score threshold (0..1). Leave empty to preserve the suite scoreThreshold."
     required: false
-    default: "0.7"
+    default: ""
   cassette-dir:
     description: "Directory containing .evalvcr.json cassettes."
     required: false
@@ -52,11 +52,11 @@ inputs:
   evalvcr-version:
     description: "npm version specifier to install when running evalvcr from npm (ignored if report-file is set)."
     required: false
-    default: "0.1.2"
+    default: "0.2.0"
 
 outputs:
   passed:
-    description: '"true" when report status is "passed", otherwise "false".'
+    description: '"true" when effective status is "passed", otherwise "false".'
     value: ${{ steps.meta.outputs.passed }}
   score:
     description: "Overall average score from summary.averageScore."
@@ -67,6 +67,12 @@ outputs:
   sarif-file:
     description: "Absolute path to the generated SARIF 2.1.0 file."
     value: ${{ steps.meta.outputs.sarif-file }}
+  status:
+    description: 'Effective status after fail-on: "passed", "failed", or "error".'
+    value: ${{ steps.meta.outputs.status }}
+  report-file:
+    description: "Absolute path to the evalvcr.report.v1 JSON file."
+    value: ${{ steps.meta.outputs.report-file }}
 
 runs:
   using: composite
@@ -87,11 +93,15 @@ runs:
         INPUT_REPORT_FILE: ${{ inputs.report-file }}
         INPUT_EVALVCR_VERSION: ${{ inputs.evalvcr-version }}
         STORAGE_DIR: ${{ runner.temp }}/evalvcr-storage
-        REPORT_JSON: ${{ runner.temp }}/evalvcr-report.json
+        REPORT_JSON: ${{ runner.temp }}/evalvcr-report-${{ github.run_id }}-${{ github.run_attempt }}.json
         TOOL_DIR: ${{ runner.temp }}/evalvcr-tool
       run: |
         set -euo pipefail
         if [ -n "$INPUT_REPORT_FILE" ]; then
+          if [ ! -f "$INPUT_REPORT_FILE" ]; then
+            echo "evalvcr action: report file not found at $INPUT_REPORT_FILE" >&2
+            exit 2
+          fi
           cp "$INPUT_REPORT_FILE" "$REPORT_JSON"
         else
           CLI_CMD=()
@@ -102,24 +112,28 @@ runs:
             CLI_CMD=(node "./node_modules/evalvcr/dist/cli.js")
           else
             mkdir -p "$TOOL_DIR"
-            npm --prefix "$TOOL_DIR" install --no-audit --no-fund --loglevel=error "evalvcr@${INPUT_EVALVCR_VERSION}"
-            CLI_CMD=("$TOOL_DIR/node_modules/.bin/evalvcr")
+            npm --prefix "$TOOL_DIR" install --ignore-scripts --no-audit --no-fund --loglevel=error "evalvcr@${INPUT_EVALVCR_VERSION}" "@evalvcr/scorers@${INPUT_EVALVCR_VERSION}"
+            CLI_CMD=(node "$TOOL_DIR/node_modules/evalvcr/dist/cli.js")
           fi
           set -f
           read -r -a PATH_ARGS <<< "$INPUT_PATHS"
           set +f
           # Run with --fail-on off so summary, SARIF, and PR comment always emit before threshold enforcement.
           # Preserve exit code 2 (invalid CLI usage/path/schema) immediately rather than masking it.
+          THRESHOLD_ARGS=()
+          if [ -n "$INPUT_THRESHOLD" ]; then
+            THRESHOLD_ARGS=(--threshold "$INPUT_THRESHOLD")
+          fi
           set +e
           "${CLI_CMD[@]}" run \
             --mode "$INPUT_MODE" \
-            --threshold "$INPUT_THRESHOLD" \
+            ${THRESHOLD_ARGS[@]+"${THRESHOLD_ARGS[@]}"} \
             --cassette-dir "$INPUT_CASSETTE_DIR" \
             --storage-dir "$STORAGE_DIR" \
             --fail-on off \
             --format json \
             --output "$REPORT_JSON" \
-            -- "${PATH_ARGS[@]}" >/dev/null
+            -- "${PATH_ARGS[@]+"${PATH_ARGS[@]}"}" >/dev/null
           rc=$?
           set -e
           if [ "$rc" -eq 2 ]; then
@@ -127,7 +141,7 @@ runs:
           fi
           if [ ! -s "$REPORT_JSON" ]; then
             echo "evalvcr action: report was not generated at $REPORT_JSON (exit=$rc)" >&2
-            exit "${rc:-2}"
+            exit $(( rc != 0 ? rc : 2 ))
           fi
         fi
         echo "report-json=$REPORT_JSON" >> "$GITHUB_OUTPUT"
@@ -138,13 +152,15 @@ runs:
       env:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         SARIF_FILE: ${{ inputs.sarif-file }}
-      run: node "${{ github.action_path }}/action/set-outputs.mjs"
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: node "$GITHUB_ACTION_PATH/action/set-outputs.mjs"
 
     - name: Write GitHub Step Summary
       shell: bash
       env:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
-      run: node "${{ github.action_path }}/action/write-summary.mjs"
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: node "$GITHUB_ACTION_PATH/action/write-summary.mjs"
 
     - name: Post or update sticky PR comment
       if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' }}
@@ -152,11 +168,12 @@ runs:
       env:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
-      run: node "${{ github.action_path }}/action/pr-comment.mjs"
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: node "$GITHUB_ACTION_PATH/action/pr-comment.mjs"
 
     - name: Enforce fail-on threshold
       shell: bash
       env:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         FAIL_ON: ${{ inputs.fail-on }}
-      run: node "${{ github.action_path }}/action/enforce-threshold.mjs"
+      run: node "$GITHUB_ACTION_PATH/action/enforce-threshold.mjs"

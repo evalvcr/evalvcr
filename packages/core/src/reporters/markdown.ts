@@ -4,7 +4,7 @@
 import type { ReportV1 } from "../types.js";
 
 function escapeCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  return value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 }
 
 export function toMarkdown(report: ReportV1): string {

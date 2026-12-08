@@ -24,4 +24,10 @@ export {
 
 export { wrapOpenAI, type OpenAIClientLike } from "./openai.js";
 
+export {
+  wrapGoogleGenAI,
+  type GoogleGenAIClientLike,
+  type GoogleGenAIModelsLike,
+} from "./gemini.js";
+
 export { createVCRFetch } from "./fetch.js";

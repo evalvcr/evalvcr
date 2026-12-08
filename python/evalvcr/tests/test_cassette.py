@@ -21,6 +21,7 @@ from evalvcr.cassette import (  # noqa: E402
     compute_fingerprint,
     sanitize_cassette_name,
     validate_cassette_v1,
+    validate_report_v1,
 )
 
 
@@ -40,6 +41,16 @@ class TestCassette(unittest.TestCase):
             out,
             '{"a":1,"b":0,"c":null,"d":0,"\U00010437":false,"\uffff":true}',
         )
+
+    def test_canonical_float_matches_json_stringify(self) -> None:
+        self.assertEqual(canonical_json(0.00001), "0.00001")
+        self.assertEqual(canonical_json(1e-7), "1e-7")
+        self.assertEqual(canonical_json(1e21), "1e+21")
+        self.assertEqual(canonical_json(1e20), "100000000000000000000")
+        self.assertEqual(canonical_json(-0.0), "0")
+        self.assertEqual(canonical_json(1.0), "1")
+        self.assertFalse(validate_cassette_v1({"durationMs": float("nan")}).valid)
+        self.assertFalse(validate_report_v1({"threshold": float("inf")}).valid)
 
     def test_fingerprint_excludes_mcp_id_and_preserves_falsy(self) -> None:
         req1 = {

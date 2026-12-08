@@ -2,6 +2,7 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | SHA-256 cached LLM-as-judge scorer
 
 import { createHash } from "node:crypto";
+import { canonicalJson } from "evalvcr/schemas";
 import { createScorer } from "evalvcr/scorer";
 import type { Scorer, ScorerInput } from "evalvcr/types";
 
@@ -25,14 +26,14 @@ export interface LlmJudgeOptions {
 function defaultPrompt(rubric: string, ctx: ScorerInput): string {
   return [
     `Rubric: ${rubric}`,
-    `Input: ${JSON.stringify(ctx.input)}`,
-    `Expected: ${JSON.stringify(ctx.expected ?? null)}`,
-    `Output: ${JSON.stringify(ctx.output)}`,
+    `Input: ${canonicalJson(ctx.input)}`,
+    `Expected: ${canonicalJson(ctx.expected ?? null)}`,
+    `Output: ${canonicalJson(ctx.output)}`,
   ].join("\n");
 }
 
 function computeCacheKey(model: string, rubric: string, prompt: string, ctx: ScorerInput): string {
-  const payload = JSON.stringify({
+  const payload = canonicalJson({
     model,
     rubric,
     prompt,

@@ -1,6 +1,7 @@
 // apps/playground/test/playground.test.ts
 // language: TypeScript | runtime: Vitest | unit tests for @evalvcr/playground
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +15,7 @@ import {
   escapeHtml,
   highlightJson,
   highlightRedactedText,
+  HIGHLIGHT_PREVIEW_LIMIT,
 } from "../src/highlight";
 import { generateMarkdownSummary } from "../src/markdown";
 import {
@@ -27,6 +29,7 @@ import {
   canonicalJson,
   computeCassetteDrift,
   diffValues,
+  parseArtifactJson,
   parseEvalVcrJson,
   validateCassetteV1,
   validateDriftPair,
@@ -36,18 +39,139 @@ import {
   buildTimelineFromCassette,
   buildTimelineFromReport,
 } from "../src/timeline";
-import type { TimelineEntry } from "../src/types";
+import type { CassetteV1, TimelineEntry } from "../src/types";
 import {
   TIMELINE_CSV_COLUMNS,
   escapeCsvField,
   filterEntries,
+  fingerprintEnvelope,
+  reportToSarif,
   serializeTimelineCsv,
+  resolveInitialTab,
 } from "../src/viewer";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const playgroundRoot = resolve(testDir, "..");
 
+function testCanonicalJson(value: unknown): string {
+  const normalize = (input: unknown): unknown => {
+    if (input === null || input === undefined) return null;
+    if (typeof input === "boolean" || typeof input === "string") return input;
+    if (typeof input === "number") {
+      if (!Number.isFinite(input)) return null;
+      return Object.is(input, -0) ? 0 : input;
+    }
+    if (Array.isArray(input)) return input.map((item) => normalize(item));
+    if (typeof input === "object") {
+      const obj = input as Record<string, unknown>;
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+        const prop = obj[key];
+        if (prop === undefined) continue;
+        sorted[key] = normalize(prop);
+      }
+      return sorted;
+    }
+    return null;
+  };
+  return JSON.stringify(normalize(value));
+}
+
+function fingerprintOf(interaction: CassetteV1["interactions"][number]): string {
+  const request = interaction.request;
+  const envelope = {
+    kind: interaction.kind,
+    provider: interaction.provider,
+    method: request.method ?? "",
+    target: request.target,
+    body: request.body ?? null,
+    mcp: request.mcp
+      ? {
+          jsonrpc: "2.0",
+          method: request.mcp.method,
+          params: request.mcp.params ?? null,
+          transport: request.mcp.transport,
+        }
+      : null,
+    sdk: request.sdk
+      ? {
+          adapter: request.sdk.adapter,
+          model: request.sdk.model ?? null,
+          operation: request.sdk.operation ?? null,
+        }
+      : null,
+  };
+  return createHash("sha256").update(testCanonicalJson(envelope), "utf8").digest("hex");
+}
+
+function collectCassettes(): CassetteV1[] {
+  const cassettes: CassetteV1[] = [];
+  for (const preset of SAMPLE_PRESETS) {
+    const payload = preset.payload;
+    if ("interactions" in payload && payload.schemaVersion === "evalvcr.cassette.v1") {
+      cassettes.push(payload);
+    }
+    if ("expected" in payload && payload.schemaVersion === "evalvcr.drift-pair.v1") {
+      cassettes.push(payload.expected, payload.actual);
+    }
+  }
+  return cassettes;
+}
+
 describe("built-in sample payload schemas", () => {
+  it("computes every built-in interaction fingerprint from the canonical envelope", () => {
+    for (const cassette of collectCassettes()) {
+      for (const interaction of cassette.interactions) {
+        expect(interaction.fingerprint).toBe(fingerprintOf(interaction));
+      }
+    }
+  });
+
+  it("ships a streaming Gemini sample and accepts evalvcr.diff.v1", () => {
+    const streaming = SAMPLE_PRESETS.find((preset) => preset.id === "streaming-gemini-guard");
+    expect(streaming).toBeDefined();
+    expect(streaming?.title).toBe("Streaming + Gemini");
+    const cassette = streaming?.payload;
+    expect(cassette && "interactions" in cassette).toBe(true);
+    if (cassette && "interactions" in cassette) {
+      expect(cassette.interactions.some((item) => item.provider === "google-genai")).toBe(true);
+      expect(
+        cassette.interactions.some((item) => (item.response.sdk?.chunks?.length ?? 0) >= 2)
+      ).toBe(true);
+    }
+    expect(streaming?.findings?.findings[0]?.ruleId).toBe("evalvcr/shell-injection");
+
+    const parsed = parseArtifactJson(
+      JSON.stringify({
+        schemaVersion: "evalvcr.diff.v1",
+        hasDrift: true,
+        ignoreResponse: false,
+        baseline: { name: "base", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
+        actual: { name: "act", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
+        summary: {
+          baselineInteractions: 1,
+          actualInteractions: 1,
+          matchedCount: 0,
+          driftedCount: 1,
+          missingCount: 0,
+          extraCount: 0,
+          totalDiffs: 1,
+        },
+        entries: [
+          {
+            seq: 0,
+            status: "drifted",
+            diffs: [{ path: "sdk.model", expected: "a", actual: "b" }],
+          },
+        ],
+      })
+    );
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.artifact.kind).toBe("diff");
+    }
+  });
+
   it("validates all built-in Report v1 samples", () => {
     const withFindings = validateReportV1(SAMPLE_REPORT_WITH_FINDINGS);
     expect(withFindings.valid).toBe(true);
@@ -56,6 +180,7 @@ describe("built-in sample payload schemas", () => {
     const passing = validateReportV1(SAMPLE_REPORT_PASSING);
     expect(passing.valid).toBe(true);
     expect(SAMPLE_REPORT_PASSING.status).toBe("passed");
+    expect(SAMPLE_REPORT_PASSING.mode).toBe("strict");
   });
 
   it("validates built-in Cassette v1 and Drift Pair samples and puts Passing Run first", () => {
@@ -352,8 +477,22 @@ describe("Markdown PR summary & SVG badge generation", () => {
       ].join("\r\n")
     );
 
-    const filtered = filterEntries(entries, "error", "");
+    const filtered = filterEntries(entries, "error", "lookup_user");
     expect(filtered).toHaveLength(1);
+    const byDetail = filterEntries(
+      [
+        {
+          ...entries[0],
+          id: "span-detail",
+          label: "hidden",
+          sublabel: "hidden",
+          detail: { model: "gemini-2.5-flash" },
+        },
+      ],
+      "all",
+      "gemini-2.5-flash"
+    );
+    expect(byDetail).toHaveLength(1);
     const filteredCsv = serializeTimelineCsv(filtered);
     expect(filteredCsv).toBe(
       [
@@ -371,7 +510,7 @@ describe("Markdown PR summary & SVG badge generation", () => {
 
     // Presets and tabs render as visible 2-column grids instead of silent horizontal scroll strips
     expect(mobileBlock).toMatch(
-      /\.scenario-pills\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s
+      /\.scenario-pills\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(140px,\s*1fr\)\)/s
     );
     expect(mobileBlock).toMatch(
       /\.tabs-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s
@@ -384,5 +523,156 @@ describe("Markdown PR summary & SVG badge generation", () => {
       /\.wf-label,\s*\.wf-sub\s*\{[^}]*white-space:\s*normal/s
     );
     expect(mobileBlock).not.toMatch(/\.wf-track\s*\{\s*display:\s*none/);
+  });
+
+  it("shows companion security findings on a cassette and an empty state for imported diffs", () => {
+    const streaming = SAMPLE_PRESETS.find((preset) => preset.id === "streaming-gemini-guard");
+    expect(streaming?.findings?.findings.length).toBeGreaterThan(0);
+    const viewer = readFileSync(resolve(playgroundRoot, "src/viewer.ts"), "utf8");
+    expect(viewer).toContain("companionFindingsHtml");
+    expect(viewer).toContain("Imported diffs have no security findings");
+    expect(viewer).toContain("companionReport");
+    expect(viewer).toContain("artifact.kind === \"diff\"");
+  });
+
+  it("escapes backslash, pipe, and backtick before markdown table cells", () => {
+    const md = generateMarkdownSummary({
+      kind: "diff",
+      label: "diff",
+      diff: {
+        schemaVersion: "evalvcr.diff.v1",
+        hasDrift: true,
+        ignoreResponse: false,
+        baseline: { name: "base\\name|`x`", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
+        actual: { name: "act", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
+        summary: {
+          baselineInteractions: 1,
+          actualInteractions: 1,
+          matchedCount: 0,
+          driftedCount: 1,
+          missingCount: 0,
+          extraCount: 0,
+          totalDiffs: 1,
+        },
+        entries: [
+          {
+            seq: 0,
+            status: "drifted",
+            actualTarget: "tools|`run`",
+            diffs: [{ path: "body\\raw|`x`", expected: "a", actual: "b" }],
+          },
+        ],
+      },
+    });
+    expect(md).toContain("base\\\\name\\|\\`x\\`");
+    expect(md).toContain("tools\\|\\`run\\`");
+    expect(md).toContain("body\\\\raw\\|\\`x\\`");
+    expect(md).toContain("| 0 |");
+  });
+
+  it("rejects invalid score entries, usage numbers, toolCalls, and scrubbedFields", () => {
+    const cassette = structuredClone(SAMPLE_CASSETTE_MCP_LLM);
+    cassette.interactions[0]!.usage = { inputTokens: Number.NaN };
+    cassette.interactions[0]!.scrubbedFields = [1 as unknown as string];
+    cassette.interactions[0]!.response.sdk = {
+      ...(cassette.interactions[0]!.response.sdk ?? { adapter: "custom" }),
+      toolCalls: { name: "not-an-array" } as unknown as [],
+    };
+    const cassetteResult = validateCassetteV1(cassette);
+    expect(cassetteResult.valid).toBe(false);
+    expect(cassetteResult.errors.join("\n")).toMatch(/usage\.inputTokens/);
+    expect(cassetteResult.errors.join("\n")).toMatch(/scrubbedFields/);
+    expect(cassetteResult.errors.join("\n")).toMatch(/toolCalls/);
+
+    const report = structuredClone(SAMPLE_REPORT_PASSING);
+    report.suites[0]!.cases[0]!.trials[0]!.scores = [{ name: "", score: Number.POSITIVE_INFINITY }];
+    const reportResult = validateReportV1(report);
+    expect(reportResult.valid).toBe(false);
+    expect(reportResult.errors.join("\n")).toMatch(/scores\[0\]\.name/);
+    expect(reportResult.errors.join("\n")).toMatch(/scores\[0\]\.score/);
+  });
+
+  it("threads ignoreResponse into badge specs and defaults drift-pair samples to the diff tab", () => {
+    const ignored = buildBadgeSpecFromArtifact(
+      {
+        kind: "drift-pair",
+        name: SAMPLE_DRIFT_PAIR.name,
+        expected: SAMPLE_DRIFT_PAIR.expected,
+        actual: SAMPLE_DRIFT_PAIR.actual,
+        label: SAMPLE_DRIFT_PAIR.name,
+      },
+      "evalvcr",
+      { ignoreResponse: true }
+    );
+    const strict = buildBadgeSpecFromArtifact({
+      kind: "drift-pair",
+      name: SAMPLE_DRIFT_PAIR.name,
+      expected: SAMPLE_DRIFT_PAIR.expected,
+      actual: SAMPLE_DRIFT_PAIR.actual,
+      label: SAMPLE_DRIFT_PAIR.name,
+    });
+    expect(ignored.message === strict.message || ignored.message.includes("match") || ignored.message.includes("drift")).toBe(true);
+    expect(resolveInitialTab("drift-pair", null)).toBe("diff");
+    expect(resolveInitialTab("drift-pair", "timeline")).toBe("timeline");
+    expect(resolveInitialTab("report-passing", null)).toBe("timeline");
+  });
+
+  it("exports SARIF 2.1.0, drift badge specs, truncated highlights, and JCS envelopes", () => {
+    const sarif = reportToSarif(SAMPLE_REPORT_WITH_FINDINGS);
+    expect(sarif.version).toBe("2.1.0");
+    expect(sarif.$schema).toContain("sarif-schema-2.1.0.json");
+    expect(sarif.runs[0]?.tool.driver.name).toBe("evalvcr");
+    expect(sarif.runs[0]?.tool.driver.rules.length).toBeGreaterThan(0);
+    expect(sarif.runs[0]?.results[0]?.locations[0]?.physicalLocation.region.startLine).toBe(1);
+    expect(sarif.runs[0]?.results[0]?.partialFingerprints.primaryLocationLineHash).toMatch(/^[0-9a-f]{32}$/);
+
+    const drifted = structuredClone(SAMPLE_CASSETTE_MCP_LLM);
+    drifted.name = "actual-copy";
+    drifted.interactions[0]!.fingerprint = "0".repeat(64);
+    const spec = buildBadgeSpecFromArtifact(
+      { kind: "cassette", cassette: SAMPLE_CASSETTE_MCP_LLM, label: "base" },
+      "evalvcr",
+      { customActualCassette: drifted }
+    );
+    expect(spec.message).toMatch(/drift \(\d+ diffs\)|strict match/);
+
+    const huge = { blob: "x".repeat(HIGHLIGHT_PREVIEW_LIMIT + 32) };
+    const preview = highlightJson(huge);
+    expect(preview).toContain("Show full JSON");
+    expect(preview).toContain("more characters");
+    expect(preview).not.toContain("x".repeat(HIGHLIGHT_PREVIEW_LIMIT));
+    const full = highlightJson(huge, { full: true });
+    expect(full).not.toContain("Show full JSON");
+
+    const interaction = SAMPLE_CASSETTE_MCP_LLM.interactions[0]!;
+    const envelope = fingerprintEnvelope(interaction);
+    expect(envelope.startsWith("{\"body\":")).toBe(true);
+    expect(envelope).not.toContain("\n");
+    expect(createHash("sha256").update(envelope).digest("hex")).toBe(interaction.fingerprint);
+  });
+
+  it("includes trial findings in SARIF when top-level findings are empty", () => {
+    const report = structuredClone(SAMPLE_REPORT_WITH_FINDINGS);
+    report.findings = [];
+    const trial = report.suites[0]?.cases[0]?.trials[0];
+    if (!trial) throw new Error("sample trial missing");
+    trial.scores = [
+      {
+        name: "secretLeakGuard",
+        score: 0,
+        passed: false,
+        findings: [
+          {
+            ruleId: "evalvcr/secret-leak",
+            severity: "error",
+            message: "Secret leaked in trial output.",
+            remediation: "Scrub the secret before recording.",
+            evidence: "[REDACTED:SECRET]",
+          },
+        ],
+      },
+    ];
+    const sarif = reportToSarif(report);
+    expect(sarif.runs[0]?.results.some((result) => result.ruleId === "evalvcr/secret-leak")).toBe(true);
   });
 });

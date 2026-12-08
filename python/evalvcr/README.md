@@ -45,8 +45,13 @@ evalvcr --version
 python -m evalvcr --help
 python -m evalvcr run ./evals --mode strict
 python -m evalvcr inspect .evalvcr/cassettes/demo.evalvcr.json
+python -m evalvcr scrub .evalvcr/cassettes/demo.evalvcr.json --check
 python -m evalvcr scrub .evalvcr/cassettes/demo.evalvcr.json --write
+python -m evalvcr init ./my-eval --ci
+python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty
 ```
+
+The package exports 22 scorers (12 quality/tool/budget, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`). `--check` exits `1` when secrets or stale fingerprints remain.
 
 ## Links
 

@@ -20,15 +20,20 @@ export function latencyBudget(
   const maxMs = Math.max(1, opts.maxMs);
   const name = opts.name ?? "latencyBudget";
   const softFail = opts.softFail ?? true;
+  const unavailable = "durationMs unavailable";
 
   return createScorer({
     name,
     description: `Enforces latency budget <= ${maxMs}ms`,
     scorer(ctx) {
-      const traceTotal = ctx.traces?.reduce((sum, span) => sum + span.durationMs, 0);
+      const traces = ctx.traces ?? [];
+      const traceTotal = traces.length > 0 ? traces.reduce((sum, span) => sum + span.durationMs, 0) : undefined;
       const actualMs = ctx.durationMs ?? traceTotal;
+      if (ctx.durationMs === undefined && traces.length === 0) {
+        return { score: 0, passed: false, metadata: { maxMs, reason: unavailable } };
+      }
       if (actualMs === undefined || !Number.isFinite(actualMs) || actualMs < 0) {
-        return { score: 0, passed: false, metadata: { maxMs, reason: "durationMs unavailable" } };
+        return { score: 0, passed: false, metadata: { maxMs, reason: unavailable } };
       }
       if (actualMs <= maxMs) {
         return { score: 1, passed: true, metadata: { actualMs, maxMs } };

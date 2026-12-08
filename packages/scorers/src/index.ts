@@ -3,6 +3,11 @@
 
 export { exactMatch, type ExactMatchOptions } from "./scorers/exact-match.js";
 export { contains, type ContainsOptions } from "./scorers/contains.js";
+export { regexMatch, type RegexMatchOptions } from "./scorers/regex-match.js";
+export {
+  jsonPathEquals,
+  type JsonPathEqualsOptions,
+} from "./scorers/json-path-equals.js";
 export {
   jsonSchema,
   type JsonSchemaNode,
@@ -17,6 +22,14 @@ export {
   toolCallOrder,
   type ToolCallOrderOptions,
 } from "./scorers/tool-call-order.js";
+export {
+  noDuplicateToolCalls,
+  type NoDuplicateToolCallsOptions,
+} from "./scorers/no-duplicate-tool-calls.js";
+export {
+  toolCallCountBudget,
+  type ToolCallCountBudgetOptions,
+} from "./scorers/tool-call-count-budget.js";
 export {
   latencyBudget,
   type LatencyBudgetOptions,
@@ -42,6 +55,10 @@ export {
   type SqlDestructiveGuardOptions,
 } from "./scorers/sql-destructive-guard.js";
 export {
+  shellInjectionGuard,
+  type ShellInjectionGuardOptions,
+} from "./scorers/shell-injection-guard.js";
+export {
   secretLeakGuard,
   type SecretLeakGuardOptions,
 } from "./scorers/secret-leak-guard.js";
@@ -50,8 +67,20 @@ export {
   type TestIntegrityGuardOptions,
 } from "./scorers/test-integrity-guard.js";
 export {
+  ssrfUrlGuard,
+  type SsrfUrlGuardOptions,
+} from "./scorers/ssrf-url-guard.js";
+export {
   llmJudge,
   type LlmJudgeDecision,
   type LlmJudgeCache,
   type LlmJudgeOptions,
 } from "./scorers/llm-judge.js";
+export {
+  pathTraversalGuard,
+  type PathTraversalGuardOptions,
+} from "./scorers/path-traversal-guard.js";
+export {
+  mcpToolPoisoningGuard,
+  type McpToolPoisoningGuardOptions,
+} from "./scorers/mcp-tool-poisoning-guard.js";

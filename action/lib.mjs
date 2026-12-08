@@ -2,30 +2,68 @@
 // language: JavaScript (ESM) | runtime: Node >= 20 | shared GitHub Action helpers for evalvcr
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, isAbsolute, relative } from "node:path";
 
-export const ACTION_EVALVCR_VERSION = "0.1.2";
+export const ACTION_EVALVCR_VERSION = "0.2.0";
 
-function normalizeSarifUri(rawFile) {
+const SARIF_URI_DEFAULT = "evalvcr.report.json";
+
+export function normalizeSarifUri(rawFile) {
   if (typeof rawFile !== "string" || rawFile.trim().length === 0) {
-    return "evalvcr.report.json";
+    return SARIF_URI_DEFAULT;
   }
-  let target = rawFile.trim();
-  if (isAbsolute(target)) {
-    const rel = relative(process.cwd(), target);
-    if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
-      target = rel;
+  const trimmed = rawFile.trim();
+  let target = trimmed.replace(/\\/g, "/");
+  if (target.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target)) {
+    return SARIF_URI_DEFAULT;
+  }
+  // Linux runners treat "C:/..." as relative. Reject that shape before relative().
+  if (!isAbsolute(trimmed) && /^[a-zA-Z]:\//.test(target)) {
+    return SARIF_URI_DEFAULT;
+  }
+  if (/^[a-zA-Z]:\//.test(target) || isAbsolute(trimmed)) {
+    const rel = relative(process.cwd(), trimmed);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+      return SARIF_URI_DEFAULT;
     }
+    target = rel.replace(/\\/g, "/");
   }
-  return target.replace(/\\/g, "/").replace(/^\.\//, "") || "evalvcr.report.json";
+  if (/^[a-zA-Z]:\//.test(target)) {
+    return SARIF_URI_DEFAULT;
+  }
+  if (
+    target === ".." ||
+    target.endsWith("/..") ||
+    target.startsWith("../") ||
+    target.includes("/../")
+  ) {
+    return SARIF_URI_DEFAULT;
+  }
+  return target.replace(/^\.\//, "") || SARIF_URI_DEFAULT;
+}
+
+function severityRank(level) {
+  if (level === "error") return 3;
+  if (level === "warning") return 2;
+  return 1;
 }
 
 function parseNextLinkHeader(linkHeader) {
   if (typeof linkHeader !== "string" || !linkHeader) {
     return null;
   }
-  const match = /<([^>]+)>;\s*rel="next"/i.exec(linkHeader);
-  return match ? match[1] : null;
+  for (const part of linkHeader.split(",")) {
+    if (!/;\s{0,16}rel="next"(?:\s{0,16};|\s{0,16}$)/i.test(part)) {
+      continue;
+    }
+    const start = part.indexOf("<");
+    const end = start === -1 ? -1 : part.indexOf(">", start + 1);
+    if (start !== -1 && end > start + 1) {
+      return part.slice(start + 1, end);
+    }
+  }
+  return null;
 }
 
 export const PR_COMMENT_MARKER = "<!-- evalvcr-pr-comment -->";
@@ -80,24 +118,47 @@ export function mapSeverityToSarifLevel(severity) {
   return "note";
 }
 
+function sarifSecuritySeverity(severity) {
+  if (severity === "error") return "8.0";
+  if (severity === "warning") return "5.0";
+  return "2.0";
+}
+
+function stableRuleText(ruleId) {
+  return `evalvcr: ${String(ruleId).replace(/^evalvcr\//, "")}`;
+}
+
+function primaryLocationLineHash(ruleId, uri, suite, caseName, message) {
+  return createHash("sha256")
+    .update(`${ruleId}\0${uri}\0${suite}\0${caseName}\0${message}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+}
+
 export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
   const findings = Array.isArray(report.findings) ? report.findings : [];
   const rulesMap = new Map();
 
   for (const finding of findings) {
     const ruleId = String(finding.ruleId || "evalvcr/finding");
-    if (!rulesMap.has(ruleId)) {
+    const level = mapSeverityToSarifLevel(finding.severity);
+    const existing = rulesMap.get(ruleId);
+    if (!existing || severityRank(level) > severityRank(existing.defaultConfiguration.level)) {
       rulesMap.set(ruleId, {
         id: ruleId,
         name: ruleId,
         shortDescription: {
-          text: String(finding.message || ruleId),
+          text: stableRuleText(ruleId),
         },
         help: {
           text: String(finding.remediation || "Review finding details and fix."),
         },
         defaultConfiguration: {
-          level: mapSeverityToSarifLevel(finding.severity),
+          level,
+        },
+        properties: {
+          tags: ["security"],
+          "security-severity": sarifSecuritySeverity(finding.severity),
         },
       });
     }
@@ -105,7 +166,9 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
 
   const results = findings.map((finding) => {
     const uri = normalizeSarifUri(finding.file);
-    const textParts = [String(finding.message || "Finding detected")];
+    const ruleId = String(finding.ruleId || "evalvcr/finding");
+    const message = String(finding.message || "Finding detected");
+    const textParts = [message];
     if (finding.evidence) {
       textParts.push(`Evidence: ${String(finding.evidence)}`);
     }
@@ -113,7 +176,7 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
       textParts.push(`Remediation: ${String(finding.remediation)}`);
     }
     return {
-      ruleId: String(finding.ruleId || "evalvcr/finding"),
+      ruleId,
       level: mapSeverityToSarifLevel(finding.severity),
       message: {
         text: textParts.join(" — "),
@@ -124,9 +187,19 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
             artifactLocation: {
               uri,
             },
+            region: { startLine: 1 },
           },
         },
       ],
+      partialFingerprints: {
+        primaryLocationLineHash: primaryLocationLineHash(
+          ruleId,
+          uri,
+          String(finding.suite || ""),
+          String(finding.caseName || ""),
+          message
+        ),
+      },
       ...(finding.suite || finding.caseName
         ? {
             properties: {
@@ -164,8 +237,10 @@ export function writeSarifFile(report, sarifPath) {
   return sarifPath;
 }
 
-export function computeOutputs(report, sarifFile = "") {
-  const passed = report.status === "passed";
+export function computeOutputs(report, sarifFile = "", options = {}) {
+  const failOn = options.failOn ?? "off";
+  const reportFile = options.reportFile ?? "";
+  const status = effectiveStatus(report, failOn);
   const score =
     typeof report.summary?.averageScore === "number"
       ? report.summary.averageScore
@@ -177,10 +252,12 @@ export function computeOutputs(report, sarifFile = "") {
       : 0;
 
   return {
-    passed: passed ? "true" : "false",
+    passed: status === "passed" ? "true" : "false",
+    status,
     score: String(score),
     "findings-count": String(findingsCount),
     "sarif-file": String(sarifFile || ""),
+    "report-file": String(reportFile || ""),
   };
 }
 
@@ -197,20 +274,42 @@ export function appendGitHubOutputs(outputFile, outputs) {
 
 function escapeCell(value) {
   return String(value ?? "")
+    .replace(/\\/g, "\\\\")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
     .replace(/\|/g, "\\|")
+    .replace(/`/g, "\\`")
     .replace(/\r?\n/g, " ");
+}
+
+function displayScalar(value) {
+  if (value === undefined || value === null || value === "") return "n/a";
+  return escapeCell(value);
+}
+
+function deriveFindingsBySeverity(report) {
+  const summary = report?.summary;
+  if (summary && summary.findingsBySeverity && typeof summary.findingsBySeverity === "object") {
+    return summary.findingsBySeverity;
+  }
+  const counts = { error: 0, warning: 0, info: 0 };
+  if (Array.isArray(report?.findings) && report.findings.length > 0) {
+    for (const finding of report.findings) {
+      if (finding?.severity === "error") counts.error += 1;
+      else if (finding?.severity === "warning") counts.warning += 1;
+      else counts.info += 1;
+    }
+  }
+  return counts;
 }
 
 export function renderMarkdownSummary(report, options = {}) {
   const includeMarker = options.includeMarker !== false;
+  const status = effectiveStatus(report, options.failOn ?? "off");
   const s = report.summary || {};
-  const bySev = s.findingsBySeverity || { error: 0, warning: 0, info: 0 };
-  const statusIcon =
-    report.status === "passed"
-      ? "PASS"
-      : report.status === "error"
-        ? "ERROR"
-        : "FAIL";
+  const bySev = deriveFindingsBySeverity(report);
+  const statusIcon = status === "passed" ? "PASS" : status === "error" ? "ERROR" : "FAIL";
   const avgPct =
     typeof s.averageScore === "number"
       ? `${(s.averageScore * 100).toFixed(1)}%`
@@ -227,7 +326,7 @@ export function renderMarkdownSummary(report, options = {}) {
   lines.push(`## evalvcr Evaluation Report — ${statusIcon}`);
   lines.push("");
   lines.push(
-    `**Mode:** \`${escapeCell(report.mode)}\` | **Threshold:** \`${escapeCell(report.threshold)}\` | **Average Score:** \`${avgPct}\` | **Pass Rate:** \`${passRatePct}\``
+    `**Mode:** \`${displayScalar(report.mode)}\` | **Threshold:** \`${displayScalar(report.threshold)}\` | **Average Score:** \`${avgPct}\` | **Pass Rate:** \`${passRatePct}\``
   );
   lines.push("");
   lines.push("| Metric | Value |");
@@ -279,13 +378,18 @@ export function renderMarkdownSummary(report, options = {}) {
   return lines.join("\n");
 }
 
-export function shouldFail(report, failOnInput = "off") {
+export function normalizeFailOn(failOnInput = "off") {
   const failOn = String(failOnInput || "off").toLowerCase();
   if (!VALID_FAIL_ON.has(failOn)) {
     throw new Error(
       `Invalid fail-on value "${failOnInput}". Expected one of: error, warning, off`
     );
   }
+  return failOn;
+}
+
+export function shouldFail(report, failOnInput = "off") {
+  const failOn = normalizeFailOn(failOnInput);
   if (failOn === "off") {
     return {
       fail: false,
@@ -328,6 +432,13 @@ export function shouldFail(report, failOnInput = "off") {
   };
 }
 
+export function effectiveStatus(report, failOnInput = "off") {
+  const failOn = normalizeFailOn(failOnInput);
+  if (report.status === "error") return "error";
+  if (report.status === "failed" || shouldFail(report, failOn).fail) return "failed";
+  return "passed";
+}
+
 export async function upsertStickyPrComment({
   repository,
   prNumber,
@@ -362,7 +473,9 @@ export async function upsertStickyPrComment({
     if (Array.isArray(comments)) {
       existing = comments.find(
         (c) =>
-          typeof c?.body === "string" && c.body.includes(PR_COMMENT_MARKER)
+          c?.user?.type === "Bot" &&
+          typeof c?.body === "string" &&
+          c.body.includes(PR_COMMENT_MARKER)
       );
       if (existing) {
         break;
@@ -375,12 +488,19 @@ export async function upsertStickyPrComment({
     nextUrl = parseNextLinkHeader(linkHeader);
   }
 
+  const PR_COMMENT_MAX = 65000;
+  let commentBody = typeof body === "string" ? body : String(body ?? "");
+  if (commentBody.length >= PR_COMMENT_MAX) {
+    const notice = "\n\n_Comment truncated to fit GitHub's size limit._";
+    commentBody = `${commentBody.slice(0, PR_COMMENT_MAX - notice.length - 1)}${notice}`;
+  }
+
   if (existing && existing.id) {
     const patchUrl = `${apiUrl.replace(/\/$/, "")}/repos/${repository}/issues/comments/${existing.id}`;
     const patchRes = await fetchImpl(patchUrl, {
       method: "PATCH",
       headers,
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({ body: commentBody }),
     });
     if (!patchRes.ok) {
       throw new Error(`Failed to update PR comment: HTTP ${patchRes.status}`);
@@ -391,7 +511,7 @@ export async function upsertStickyPrComment({
   const postRes = await fetchImpl(base, {
     method: "POST",
     headers,
-    body: JSON.stringify({ body }),
+    body: JSON.stringify({ body: commentBody }),
   });
   if (!postRes.ok) {
     throw new Error(`Failed to create PR comment: HTTP ${postRes.status}`);

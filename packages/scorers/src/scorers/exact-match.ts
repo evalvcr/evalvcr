@@ -1,30 +1,27 @@
 // packages/scorers/src/scorers/exact-match.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic exact-match scorer
 
+import { canonicalJson } from "evalvcr/schemas";
 import { createScorer } from "evalvcr/scorer";
 import type { Scorer } from "evalvcr/types";
 
 export interface ExactMatchOptions {
   name?: string;
+  /** Trim surrounding whitespace before comparing canonical JSON. */
   trim?: boolean;
+  /** When false, compare a lowercased canonical form. */
   caseSensitive?: boolean;
 }
 
-function toCanonicalString(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
+function foldCase(value: unknown): unknown {
+  if (typeof value === "string") return value.toLowerCase();
+  if (Array.isArray(value)) return value.map(foldCase);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) out[key] = foldCase(item);
+    return out;
   }
-  if (value === null || value === undefined || typeof value !== "object") {
-    return String(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => toCanonicalString(item)).join(",")}]`;
-  }
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([k, v]) => `${JSON.stringify(k)}:${toCanonicalString(v)}`);
-  return `{${entries.join(",")}}`;
+  return value;
 }
 
 export function exactMatch(options: ExactMatchOptions = {}): Scorer {
@@ -39,21 +36,23 @@ export function exactMatch(options: ExactMatchOptions = {}): Scorer {
       if (ctx.expected === undefined) {
         return { score: 0, passed: false, metadata: { reason: "expected is undefined" } };
       }
-      let actual = toCanonicalString(ctx.output);
-      let expected = toCanonicalString(ctx.expected);
+      let actual =
+        typeof ctx.output === "string" && typeof ctx.expected === "string" ? ctx.output : canonicalJson(ctx.output);
+      let expected =
+        typeof ctx.output === "string" && typeof ctx.expected === "string" ? ctx.expected : canonicalJson(ctx.expected);
       if (trim) {
         actual = actual.trim();
         expected = expected.trim();
       }
       if (!caseSensitive) {
-        actual = actual.toLowerCase();
-        expected = expected.toLowerCase();
+        actual = typeof ctx.output === "string" && typeof ctx.expected === "string" ? actual.toLowerCase() : canonicalJson(foldCase(ctx.output));
+        expected = typeof ctx.output === "string" && typeof ctx.expected === "string" ? expected.toLowerCase() : canonicalJson(foldCase(ctx.expected));
       }
       const matched = actual === expected;
       return {
         score: matched ? 1 : 0,
         passed: matched,
-        metadata: { matched },
+        metadata: { matched, caseSensitive, trim },
       };
     },
   });

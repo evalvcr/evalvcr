@@ -1,7 +1,8 @@
 // packages/core/src/storage/json-file.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | pure-JS JSON file history storage
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { EvalStorage, ReportV1, RunSummaryRecord } from "../types.js";
 
@@ -14,11 +15,46 @@ export class JsonFileStorage implements EvalStorage {
   readonly filePath: string;
   private runs: ReportV1[] = [];
   private initialized = false;
+  private loadedMtimeMs = 0;
+  private loadedSize = 0;
 
   constructor(dirOrFilePath = ".evalvcr") {
     this.filePath = dirOrFilePath.endsWith(".json")
       ? dirOrFilePath
       : join(dirOrFilePath, "history.json");
+  }
+
+  private snapshotStat(): void {
+    if (!existsSync(this.filePath)) {
+      this.loadedMtimeMs = 0;
+      this.loadedSize = 0;
+      return;
+    }
+    const st = statSync(this.filePath);
+    this.loadedMtimeMs = st.mtimeMs;
+    this.loadedSize = st.size;
+  }
+
+  private reloadIfChanged(): void {
+    if (!existsSync(this.filePath)) {
+      if (this.loadedSize !== 0 || this.loadedMtimeMs !== 0) {
+        this.runs = [];
+        this.snapshotStat();
+      }
+      return;
+    }
+    const st = statSync(this.filePath);
+    if (st.mtimeMs === this.loadedMtimeMs && st.size === this.loadedSize) {
+      return;
+    }
+    const raw = readFileSync(this.filePath, "utf8").trim();
+    if (raw.length > 0) {
+      const parsed = JSON.parse(raw) as Partial<HistoryFileShape>;
+      this.runs = Array.isArray(parsed.runs) ? parsed.runs : [];
+    } else {
+      this.runs = [];
+    }
+    this.snapshotStat();
   }
 
   async init(): Promise<void> {
@@ -33,24 +69,35 @@ export class JsonFileStorage implements EvalStorage {
         this.runs = Array.isArray(parsed.runs) ? parsed.runs : [];
       }
     }
+    this.snapshotStat();
     this.initialized = true;
   }
 
   private persist(): void {
     mkdirSync(dirname(this.filePath), { recursive: true });
-    const tmpPath = `${this.filePath}.tmp`;
+    const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`;
     const payload: HistoryFileShape = {
       version: 1,
       runs: this.runs,
     };
-    writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-    renameSync(tmpPath, this.filePath);
+    try {
+      writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+      renameSync(tmpPath, this.filePath);
+    } catch (err) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Temp file may not exist if the write itself failed.
+      }
+      throw err;
+    }
   }
 
   async saveRun(report: ReportV1): Promise<void> {
     if (!this.initialized) {
       await this.init();
     }
+    this.reloadIfChanged();
     const idx = this.runs.findIndex((r) => r.runId === report.runId);
     if (idx >= 0) {
       this.runs[idx] = report;
@@ -62,12 +109,14 @@ export class JsonFileStorage implements EvalStorage {
       this.runs = this.runs.slice(0, 500);
     }
     this.persist();
+    this.snapshotStat();
   }
 
   async getRun(runId: string): Promise<ReportV1 | null> {
     if (!this.initialized) {
       await this.init();
     }
+    this.reloadIfChanged();
     return this.runs.find((r) => r.runId === runId) ?? null;
   }
 
@@ -78,6 +127,7 @@ export class JsonFileStorage implements EvalStorage {
     if (!this.initialized) {
       await this.init();
     }
+    this.reloadIfChanged();
     const limit = Math.max(1, Math.min(opts?.limit ?? 50, 500));
     const filtered = opts?.branch
       ? this.runs.filter((r) => r.runtime.branch === opts.branch)

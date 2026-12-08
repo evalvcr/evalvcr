@@ -49,6 +49,10 @@ jobs:
       - name: Run offline TypeScript MCP+LLM demo
         run: pnpm demo
 
+      - name: Run offline strict VCR benchmark smoke check
+        run: |
+          node scripts/benchmark.mjs --runs 10 --json | node -e 'const fs=require("node:fs"); const d=JSON.parse(fs.readFileSync(0,"utf8")); if (d.liveNetworkCalls !== 0 || d.realisticTrace?.liveNetworkCalls !== 0) process.exit(1); console.log("Benchmark smoke OK:", d.meanMs, "ms/trace (4-int),", d.realisticTrace.meanMs, "ms/trace (20-int)");'
+
       - name: Syntax-check & test GitHub Action scripts
         run: |
           for f in action/*.mjs action/test/*.mjs; do node --check "$f"; done
@@ -104,11 +108,15 @@ jobs:
 
       - name: Verify Action outputs and SARIF artifact
         shell: bash
+        env:
+          ACTION_PASSED: ${{ steps.evalvcr_action.outputs.passed }}
+          ACTION_FINDINGS: ${{ steps.evalvcr_action.outputs.findings-count }}
+          ACTION_SARIF: ${{ steps.evalvcr_action.outputs.sarif-file }}
         run: |
           set -euo pipefail
-          test "${{ steps.evalvcr_action.outputs.passed }}" = "true"
-          test "${{ steps.evalvcr_action.outputs.findings-count }}" = "0"
-          test -s "${{ steps.evalvcr_action.outputs.sarif-file }}"
+          test "$ACTION_PASSED" = "true"
+          test "$ACTION_FINDINGS" = "0"
+          test -s "$ACTION_SARIF"
 
   python:
     name: Python Companion & Interop (Python ${{ matrix.python }})
@@ -141,8 +149,8 @@ jobs:
 
       - name: Install Python package and pytest
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e "./python/evalvcr[pytest]"
+          python -m pip install --only-binary :all: pytest==9.2.0 setuptools==84.2.1
+          python -m pip install --no-deps --no-build-isolation -e ./python/evalvcr
 
       - name: Run Python unittest suite (with TS interop)
         env:

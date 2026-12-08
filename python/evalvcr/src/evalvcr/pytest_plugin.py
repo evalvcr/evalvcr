@@ -18,7 +18,7 @@ def pytest_addoption(parser: Any) -> None:
     group.addoption(
         "--evalvcr-mode",
         action="store",
-        default="replay",
+        default=None,
         choices=("record", "replay", "auto", "strict"),
         help="VCR mode for evalvcr_cassette fixture (default: replay)",
     )
@@ -39,25 +39,39 @@ def pytest_configure(config: Any) -> None:
 
 def resolve_cassette_options(request: Any) -> tuple[str, str, str]:
     config = getattr(request, "config", None)
-    cli_mode = config.getoption("--evalvcr-mode") if config is not None else "replay"
+    cli_mode = config.getoption("--evalvcr-mode") if config is not None else None
     cli_dir = (
         config.getoption("--evalvcr-cassette-dir")
         if config is not None
         else ".evalvcr/cassettes"
+    )
+    invocation = getattr(config, "invocation_params", None)
+    invocation_args = list(getattr(invocation, "args", []) or [])
+    mode_explicit = cli_mode is not None and (
+        cli_mode != "replay"
+        or "--evalvcr-mode" in invocation_args
+        or any(arg.startswith("--evalvcr-mode=") for arg in invocation_args)
+    )
+    dir_explicit = any(
+        arg == "--evalvcr-cassette-dir" or arg.startswith("--evalvcr-cassette-dir=")
+        for arg in invocation_args
     )
 
     node = getattr(request, "node", None)
     marker = node.get_closest_marker("evalvcr") if node is not None else None
     marker_kwargs = dict(getattr(marker, "kwargs", {}) or {}) if marker is not None else {}
 
-    mode = str(marker_kwargs.get("mode") or cli_mode or "replay")
-    cassette_dir = str(marker_kwargs.get("cassette_dir") or cli_dir or ".evalvcr/cassettes")
-    raw_name = (
-        marker_kwargs.get("cassette")
-        or getattr(node, "name", None)
-        or getattr(request, "nodeid", None)
-        or "default"
-    )
+    if mode_explicit:
+        mode = str(cli_mode)
+    else:
+        mode = str(marker_kwargs.get("mode") or "replay")
+    if dir_explicit:
+        cassette_dir = str(cli_dir or ".evalvcr/cassettes")
+    else:
+        cassette_dir = str(marker_kwargs.get("cassette_dir") or cli_dir or ".evalvcr/cassettes")
+    raw_name = marker_kwargs.get("cassette")
+    if not raw_name:
+        raw_name = getattr(node, "nodeid", None) or getattr(node, "name", None) or "default"
     cassette_name = sanitize_cassette_name(str(raw_name))
     return cassette_name, mode, cassette_dir
 
@@ -74,9 +88,12 @@ def _cassette_context(request: Any) -> Iterator[CassetteVCR]:
     rep_call = getattr(getattr(request, "node", None), "rep_call", None)
     test_failed = bool(getattr(rep_call, "failed", False))
 
-    if mode in ("record", "auto"):
+    outcome = getattr(rep_call, "outcome", None)
+    passed = outcome == "passed" or (outcome is None and not test_failed)
+
+    if mode in ("record", "auto") and passed:
         vcr.save_if_dirty()
-    if mode == "strict" and not test_failed:
+    if mode == "strict" and passed:
         vcr.verify_complete()
 
 

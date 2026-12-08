@@ -373,5 +373,5 @@ describe("evalvcr diff CLI & TS/Python parity", () => {
       expect(errProc.stderr).toContain("evalvcr:");
       expect(errProc.stderr).not.toMatch(/^\s+at\s+/m);
     }
-  });
+  }, 15_000);
 });

@@ -103,16 +103,27 @@ export function transformEvaliteSource(
       changes.push('rewrite import source "evalite" -> "evalvcr"');
     }
 
-    const namedImportRe =
-      /import\s*\{([^}]*)\}\s*from\s*["']evalvcr["']/g;
-    updated = updated.replace(namedImportRe, (full, specifiers: string) => {
+    const sourceRe = /from\s*["']evalvcr["']/g;
+    let match: RegExpExecArray | null;
+    while ((match = sourceRe.exec(updated)) !== null) {
+      const fromIndex = match.index;
+      const windowStart = Math.max(0, fromIndex - 400);
+      const window = updated.slice(windowStart, fromIndex);
+      const importAt = window.lastIndexOf("import");
+      if (importAt === -1) continue;
+      const braceStart = window.indexOf("{", importAt);
+      const braceEnd = window.indexOf("}", importAt);
+      if (braceStart === -1 || braceEnd === -1 || braceStart > braceEnd) continue;
+      const specifiers = window.slice(braceStart + 1, braceEnd);
       if (/\bevalite\b/.test(specifiers) && !/\bdefineEval\b/.test(specifiers)) {
         const nextSpecifiers = specifiers.replace(/\bevalite\b/g, "defineEval");
+        const absStart = windowStart + braceStart + 1;
+        const absEnd = windowStart + braceEnd;
+        updated = updated.slice(0, absStart) + nextSpecifiers + updated.slice(absEnd);
         changes.push("rewrite named import evalite -> defineEval");
-        return full.replace(specifiers, nextSpecifiers);
+        sourceRe.lastIndex = absStart + nextSpecifiers.length;
       }
-      return full;
-    });
+    }
 
     const callRe = /\bevalite(\.(?:each|only|skip))?\s*\(/g;
     if (callRe.test(updated)) {

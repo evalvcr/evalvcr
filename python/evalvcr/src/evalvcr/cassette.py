@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import inspect
 import json
 import math
+import os
 import platform
 import re
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -43,6 +46,31 @@ class InvalidCassetteError(ValueError):
     """Raised when a cassette file fails JSON or schema validation."""
 
 
+def _walk_non_finite(value: Any, path: str, errors: list[str]) -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        errors.append(f"{path} must be a finite number")
+        return
+    if isinstance(value, list):
+        for idx, item in enumerate(value):
+            _walk_non_finite(item, f"{path}[{idx}]", errors)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            next_path = f"{path}.{key}" if path else str(key)
+            _walk_non_finite(item, next_path, errors)
+
+
+def _format_miss_diff(diff: dict[str, Any]) -> str:
+    path = diff.get("path") or "<root>"
+    expected = json.dumps(diff.get("expected"), ensure_ascii=False)
+    actual = json.dumps(diff.get("actual"), ensure_ascii=False)
+    if len(expected) > 80:
+        expected = expected[:77] + "..."
+    if len(actual) > 80:
+        actual = actual[:77] + "..."
+    return f"{path}: expected={expected} actual={actual}"
+
+
 class CassetteMissError(RuntimeError):
     def __init__(
         self,
@@ -52,12 +80,17 @@ class CassetteMissError(RuntimeError):
         provider: str,
         target: str,
         fingerprint: str,
+        diffs: list[dict[str, Any]] | None = None,
         message: str | None = None,
     ) -> None:
+        self.diffs = list(diffs or [])
+        diff_summary = "; ".join(_format_miss_diff(d) for d in self.diffs[:3])
         msg = message or (
             f'Cassette miss in "{cassette_name}" for {kind} ({provider}) '
             f'target "{target}" [fingerprint={fingerprint}]'
         )
+        if diff_summary and (message is None or diff_summary not in msg):
+            msg = f"{msg}: {diff_summary}"
         super().__init__(msg)
         self.cassette_name = cassette_name
         self.kind = kind
@@ -115,10 +148,8 @@ def _normalize_canonical(value: Any) -> Any:
     if isinstance(value, float):
         if not math.isfinite(value):
             return None
-        if value == 0.0:
+        if not value and math.copysign(1.0, value) < 0:
             return 0
-        if value.is_integer():
-            return int(value)
         return value
     if isinstance(value, datetime):
         dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
@@ -140,12 +171,87 @@ def _normalize_canonical(value: Any) -> Any:
     return None
 
 
+def Object_is_neg_zero(value: float) -> bool:
+    return not value and math.copysign(1.0, value) < 0
+
+
+def _es_shortest_digits(abs_value: float) -> tuple[str, int]:
+    raw = repr(abs_value).lower()
+    if "e" in raw:
+        mantissa, exponent_text = raw.split("e", 1)
+        exponent = int(exponent_text)
+        if "." in mantissa:
+            whole, frac = mantissa.split(".", 1)
+        else:
+            whole, frac = mantissa, ""
+        digits = f"{whole}{frac}".replace("-", "").lstrip("0") or "0"
+        exp = exponent - len(frac) if frac else exponent
+        return digits, exp
+    if "." in raw:
+        whole, frac = raw.split(".", 1)
+    else:
+        whole, frac = raw, ""
+    if whole.lstrip("0"):
+        digits = f"{whole.lstrip('0')}{frac}".rstrip("0") or "0"
+        exp = -len(digits) + len(whole.lstrip("0"))
+        return digits, exp
+    stripped = frac.lstrip("0").rstrip("0") or "0"
+    exp = -(len(frac) - len(frac.lstrip("0")) + len(stripped))
+    return stripped, exp
+
+
+def _json_stringify_float(value: float) -> str:
+    """RFC 8785 / ECMAScript JSON.stringify shortest round-trip."""
+    if not math.isfinite(value) or not value:
+        return "0"
+    sign = "-" if math.copysign(1.0, value) < 0 else ""
+    digits, exp = _es_shortest_digits(abs(value))
+    n = len(digits)
+    k = n + exp
+    if 1 <= k <= 21:
+        if k <= n:
+            body = digits[:k] + ("." + digits[k:] if k < n else "")
+        else:
+            body = digits + ("0" * (k - n))
+        return sign + body
+    if -6 < k <= 0:
+        return sign + "0." + ("0" * -k) + digits
+    mantissa = digits[0] + ("." + digits[1:] if n > 1 else "")
+    return f"{sign}{mantissa}e{k - 1:+d}"
+
+
+class _CanonicalEncoder(json.JSONEncoder):
+    def iterencode(self, o: Any, _one_shot: bool = False) -> Any:
+        return super().iterencode(o, _one_shot)
+
+    def encode(self, o: Any) -> str:
+        return _encode_canonical(o)
+
+
+def _encode_canonical(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float):
+        return _json_stringify_float(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        return "[" + ",".join(_encode_canonical(item) for item in value) + "]"
+    if isinstance(value, dict):
+        parts = [
+            _encode_canonical(str(key)) + ":" + _encode_canonical(item)
+            for key, item in value.items()
+        ]
+        return "{" + ",".join(parts) + "}"
+    return "null"
+
+
 def canonical_json(value: Any) -> str:
-    return json.dumps(
-        _normalize_canonical(value),
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+    return _encode_canonical(_normalize_canonical(value))
 
 
 def build_fingerprint_envelope(
@@ -197,6 +303,47 @@ def compute_fingerprint(
     envelope = build_fingerprint_envelope(kind, provider, request)
     serialized = canonical_json(envelope)
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def fingerprint_from_scrubbed(
+    kind: str,
+    provider: str,
+    scrubbed_request: dict[str, Any],
+) -> str:
+    """SHA-256 of an already-scrubbed request. Must match ``compute_fingerprint``."""
+    method_val = scrubbed_request.get("method")
+    body_val = scrubbed_request.get("body")
+    mcp_val = scrubbed_request.get("mcp")
+    sdk_val = scrubbed_request.get("sdk")
+    envelope = {
+        "kind": kind,
+        "provider": provider,
+        "method": method_val if method_val is not None else "",
+        "target": scrubbed_request["target"],
+        "body": body_val if body_val is not None else None,
+        "mcp": (
+            {
+                "jsonrpc": "2.0",
+                "method": mcp_val["method"],
+                "params": mcp_val["params"] if mcp_val.get("params") is not None else None,
+                "transport": mcp_val["transport"],
+            }
+            if mcp_val is not None
+            else None
+        ),
+        "sdk": (
+            {
+                "adapter": sdk_val["adapter"],
+                "model": sdk_val["model"] if sdk_val.get("model") is not None else None,
+                "operation": (
+                    sdk_val["operation"] if sdk_val.get("operation") is not None else None
+                ),
+            }
+            if sdk_val is not None
+            else None
+        ),
+    }
+    return hashlib.sha256(canonical_json(envelope).encode("utf-8")).hexdigest()
 
 
 def sanitize_cassette_name(name: str) -> str:
@@ -346,6 +493,9 @@ def validate_cassette_v1(data: Any) -> ValidationResult:
 
     if errors:
         return ValidationResult(valid=False, errors=errors)
+    _walk_non_finite(data, "", errors)
+    if errors:
+        return ValidationResult(valid=False, errors=errors)
     return ValidationResult(valid=True, errors=[], data=data)
 
 
@@ -415,6 +565,9 @@ def validate_report_v1(data: Any) -> ValidationResult:
 
     if errors:
         return ValidationResult(valid=False, errors=errors)
+    _walk_non_finite(data, "", errors)
+    if errors:
+        return ValidationResult(valid=False, errors=errors)
     return ValidationResult(valid=True, errors=[], data=data)
 
 
@@ -430,6 +583,7 @@ class CassetteVCR:
         mode: str = "replay",
         scrub: bool = True,
         allow_fallback_match: bool = False,
+        save_on_error: bool = False,
         sdk_version: str = __version__,
         metadata: dict[str, Any] | None = None,
     ) -> None:
@@ -439,17 +593,27 @@ class CassetteVCR:
         self.mode = mode
         self.scrub_enabled = scrub
         self.allow_fallback_match = allow_fallback_match
+        self.save_on_error = save_on_error
         self.sdk_version = sdk_version
         self.metadata = metadata
 
         if cassette_path is not None:
-            self.cassette_path = Path(cassette_path)
+            raw_path = str(cassette_path)
+            if "\x00" in raw_path:
+                raise ValueError("Cassette path must not contain null bytes")
+            self.cassette_path = Path(raw_path).resolve()
         else:
-            self.cassette_path = (
-                Path(cassette_dir) / f"{sanitize_cassette_name(name)}.evalvcr.json"
-            )
+            base_dir = Path(cassette_dir).resolve()
+            safe_stem = sanitize_cassette_name(name)
+            candidate = (base_dir / f"{safe_stem}.evalvcr.json").resolve()
+            if not candidate.is_relative_to(base_dir):
+                raise ValueError(
+                    f"Resolved cassette path escapes cassette directory: {name!r}"
+                )
+            self.cassette_path = candidate
 
         self._file_existed_on_load = False
+        self.had_existing_file = False
         self._loaded_cassette: dict[str, Any] | None = None
         self._recorded: list[dict[str, Any]] = []
         self._captured: list[dict[str, Any]] = []
@@ -462,13 +626,16 @@ class CassetteVCR:
         self._load_from_disk()
 
     def _load_from_disk(self) -> None:
-        if not self.cassette_path.exists():
+        self.had_existing_file = self.cassette_path.is_file()
+        if not self.had_existing_file:
             self._file_existed_on_load = False
             self._recorded = []
             return
 
         if self.mode == "record":
-            self._file_existed_on_load = False
+            # Record mode starts a fresh capture, but still remembers the file
+            # existed so an aborted interact() cannot wipe it via save_if_dirty().
+            self._file_existed_on_load = True
             self._recorded = []
             return
 
@@ -504,10 +671,20 @@ class CassetteVCR:
         request: dict[str, Any],
     ) -> tuple[Any, str]:
         if self.scrub_enabled:
-            scrubbed_req = scrub_value_detailed(request, "request")
+            scrubbed_req: Any = scrub_value_detailed(request, "request")
         else:
-            scrubbed_req = None
-        fingerprint = compute_fingerprint(kind, provider, request)
+            try:
+                snap = json.loads(json.dumps(request))
+            except Exception:
+                try:
+                    snap = copy.deepcopy(request)
+                except Exception:
+                    snap = request
+            scrubbed_req = snap
+        if self.scrub_enabled and hasattr(scrubbed_req, "value"):
+            fingerprint = fingerprint_from_scrubbed(kind, provider, scrubbed_req.value)
+        else:
+            fingerprint = compute_fingerprint(kind, provider, request)
         return scrubbed_req, fingerprint
 
     def _record_interaction(
@@ -520,10 +697,16 @@ class CassetteVCR:
         result: dict[str, Any],
         duration_ms: float,
     ) -> dict[str, Any]:
-        req_value = scrubbed_req.value if scrubbed_req is not None else request
-        req_count = scrubbed_req.redacted_count if scrubbed_req is not None else 0
-        req_rules = scrubbed_req.rules_applied if scrubbed_req is not None else []
-        req_fields = scrubbed_req.scrubbed_fields if scrubbed_req is not None else []
+        if self.scrub_enabled and hasattr(scrubbed_req, "value"):
+            req_value = scrubbed_req.value
+            req_count = scrubbed_req.redacted_count
+            req_rules = scrubbed_req.rules_applied
+            req_fields = scrubbed_req.scrubbed_fields
+        else:
+            req_value = scrubbed_req if scrubbed_req is not None else request
+            req_count = 0
+            req_rules = []
+            req_fields = []
 
         raw_response = result.get("response", {})
         if self.scrub_enabled:
@@ -549,7 +732,7 @@ class CassetteVCR:
                 scrubbed_fields.append(field)
 
         interaction: dict[str, Any] = {
-            "seq": len(self._captured),
+            "seq": 0,
             "kind": kind,
             "provider": provider,
             "fingerprint": fingerprint,
@@ -563,9 +746,86 @@ class CassetteVCR:
         if scrubbed_fields:
             interaction["scrubbedFields"] = scrubbed_fields
 
-        self._captured.append(interaction)
         self._dirty = True
         return interaction
+
+    def _scrubbed_target(
+        self,
+        request: dict[str, Any],
+        scrubbed_req: Any,
+    ) -> str:
+        if self.scrub_enabled and hasattr(scrubbed_req, "value"):
+            return str(scrubbed_req.value.get("target", request.get("target", "")))
+        if isinstance(scrubbed_req, dict) and "target" in scrubbed_req:
+            return str(scrubbed_req["target"])
+        return str(request.get("target", ""))
+
+    def _closest_unconsumed(
+        self,
+        kind: str,
+        provider: str,
+        target: str,
+    ) -> tuple[int, dict[str, Any]] | None:
+        """Rank unused recordings: kind+provider+target, then kind+provider, then kind."""
+        ranked: list[tuple[int, int, dict[str, Any]]] = []
+        for idx, item in enumerate(self._recorded):
+            if idx in self._consumed_indices:
+                continue
+            item_target = ""
+            req = item.get("request")
+            if isinstance(req, dict):
+                item_target = str(req.get("target", ""))
+            if item.get("kind") == kind and item.get("provider") == provider and item_target == target:
+                rank = 0
+            elif item.get("kind") == kind and item.get("provider") == provider:
+                rank = 1
+            elif item.get("kind") == kind:
+                rank = 2
+            else:
+                continue
+            ranked.append((rank, idx, item))
+        if not ranked:
+            return None
+        ranked.sort(key=lambda row: (row[0], row[1]))
+        _rank, idx, item = ranked[0]
+        return idx, item
+
+    def _raise_replay_miss(
+        self,
+        kind: str,
+        provider: str,
+        request: dict[str, Any],
+        scrubbed_req: Any,
+        fingerprint: str,
+    ) -> None:
+        target = self._scrubbed_target(request, scrubbed_req)
+        diffs: list[dict[str, Any]] = []
+        closest = self._closest_unconsumed(kind, provider, target)
+        if closest is not None:
+            _idx, recorded_item = closest
+            expected_env = build_fingerprint_envelope(
+                recorded_item["kind"],
+                recorded_item["provider"],
+                recorded_item["request"],
+            )
+            actual_env = build_fingerprint_envelope(kind, provider, request)
+            diffs = diff_values(expected_env, actual_env)
+            if not diffs:
+                diffs.append(
+                    {
+                        "path": "fingerprint",
+                        "expected": recorded_item.get("fingerprint"),
+                        "actual": fingerprint,
+                    }
+                )
+        raise CassetteMissError(
+            cassette_name=self.name,
+            kind=kind,
+            provider=provider,
+            target=target,
+            fingerprint=fingerprint,
+            diffs=diffs,
+        )
 
     def _replay_interaction(
         self,
@@ -575,6 +835,18 @@ class CassetteVCR:
         scrubbed_req: Any,
         fingerprint: str,
     ) -> dict[str, Any]:
+        if not self._file_existed_on_load:
+            raise CassetteMissError(
+                cassette_name=self.name,
+                kind=kind,
+                provider=provider,
+                target=self._scrubbed_target(request, scrubbed_req),
+                fingerprint=fingerprint,
+                message=(
+                    f"Cassette file not found on disk: {self.cassette_path}. "
+                    "Use --mode auto or --mode record to create it."
+                ),
+            )
         if self.mode == "strict":
             seq = self._cursor
             self._cursor += 1
@@ -642,18 +914,7 @@ class CassetteVCR:
                     break
 
         if matched_index == -1:
-            target = (
-                scrubbed_req.value["target"]
-                if scrubbed_req is not None
-                else request["target"]
-            )
-            raise CassetteMissError(
-                cassette_name=self.name,
-                kind=kind,
-                provider=provider,
-                target=target,
-                fingerprint=fingerprint,
-            )
+            self._raise_replay_miss(kind, provider, request, scrubbed_req, fingerprint)
 
         self._consumed_indices.add(matched_index)
         return self._recorded[matched_index]
@@ -669,16 +930,26 @@ class CassetteVCR:
             kind, provider, request
         )
         if self.is_recording_effective_mode():
+            slot = len(self._captured)
+            self._captured.append(None)  # type: ignore[arg-type]
             start = time.perf_counter()
-            result = execute()
-            if inspect.isawaitable(result):
-                raise TypeError(
-                    "interact() received an awaitable; use ainteract() for async execute callbacks"
-                )
+            try:
+                result = execute()
+                if inspect.isawaitable(result):
+                    if hasattr(result, "close"):
+                        result.close()
+                    raise TypeError(
+                        "interact() received an awaitable; use ainteract() for async execute callbacks"
+                    )
+            except BaseException:
+                # Leave the reserved None tombstone so concurrent captures keep their slots.
+                raise
             duration_ms = max(0.0, round((time.perf_counter() - start) * 1000.0, 2))
-            return self._record_interaction(
+            interaction = self._record_interaction(
                 kind, provider, request, scrubbed_req, fingerprint, result, duration_ms
             )
+            self._captured[slot] = interaction
+            return interaction
         return self._replay_interaction(
             kind, provider, request, scrubbed_req, fingerprint
         )
@@ -694,14 +965,22 @@ class CassetteVCR:
             kind, provider, request
         )
         if self.is_recording_effective_mode():
+            slot = len(self._captured)
+            self._captured.append(None)  # type: ignore[arg-type]
             start = time.perf_counter()
-            result = execute()
-            if inspect.isawaitable(result):
-                result = await result
+            try:
+                result = execute()
+                if inspect.isawaitable(result):
+                    result = await result
+            except BaseException:
+                # Leave the reserved None tombstone so concurrent captures keep their slots.
+                raise
             duration_ms = max(0.0, round((time.perf_counter() - start) * 1000.0, 2))
-            return self._record_interaction(
+            interaction = self._record_interaction(
                 kind, provider, request, scrubbed_req, fingerprint, result, duration_ms
             )
+            self._captured[slot] = interaction
+            return interaction
         return self._replay_interaction(
             kind, provider, request, scrubbed_req, fingerprint
         )
@@ -736,9 +1015,12 @@ class CassetteVCR:
 
     def get_cassette(self) -> dict[str, Any]:
         now = _utc_now_iso()
-        interactions = (
+        raw_interactions = (
             self._captured if self.is_recording_effective_mode() else self._recorded
         )
+        interactions = [item for item in raw_interactions if isinstance(item, dict)]
+        for seq, item in enumerate(interactions):
+            item["seq"] = seq
         cassette: dict[str, Any] = {
             "schemaVersion": "evalvcr.cassette.v1",
             "id": (
@@ -772,7 +1054,7 @@ class CassetteVCR:
     def get_stats(self) -> dict[str, Any]:
         return {
             "recordedCount": len(self._recorded),
-            "capturedCount": len(self._captured),
+            "capturedCount": sum(1 for item in self._captured if item is not None),
             "consumedCount": len(self._consumed_indices),
             "cursor": self._cursor,
             "dirty": self._dirty,
@@ -781,18 +1063,34 @@ class CassetteVCR:
     def save(self) -> str:
         cassette = self.get_cassette()
         self.cassette_path.parent.mkdir(parents=True, exist_ok=True)
-        self.cassette_path.write_text(
-            json.dumps(cassette, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
+        payload = json.dumps(cassette, indent=2, ensure_ascii=False) + "\n"
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self.cassette_path.name}.",
+            suffix=".tmp",
+            dir=str(self.cassette_path.parent),
         )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, self.cassette_path)
+        except Exception:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            raise
         self._loaded_cassette = cassette
         self._recorded = list(cassette["interactions"])
         self._file_existed_on_load = True
+        self.had_existing_file = True
         self._dirty = False
         return str(self.cassette_path)
 
     def save_if_dirty(self) -> None:
-        if self._dirty or (self.mode == "record" and not self._file_existed_on_load):
+        if self._dirty or (self.mode == "record" and not self.had_existing_file):
             self.save()
 
     def close(self) -> None:
@@ -802,8 +1100,18 @@ class CassetteVCR:
     def __enter__(self) -> CassetteVCR:
         return self
 
+    async def __aenter__(self) -> CassetteVCR:
+        return self
+
     def __exit__(self, exc_type: Any, _exc_val: Any, _exc_tb: Any) -> None:
-        self.save_if_dirty()
+        if exc_type is None or self.save_on_error:
+            self.save_if_dirty()
+        if exc_type is None:
+            self.verify_complete()
+
+    async def __aexit__(self, exc_type: Any, _exc_val: Any, _exc_tb: Any) -> None:
+        if exc_type is None or self.save_on_error:
+            self.save_if_dirty()
         if exc_type is None:
             self.verify_complete()
 

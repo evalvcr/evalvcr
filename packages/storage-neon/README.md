@@ -29,7 +29,7 @@ const storage = new NeonStorageAdapter({
   branch: resolveBranchContext().branch,
 });
 
-await storage.migrate();
+await storage.init();
 ```
 
 ## Links

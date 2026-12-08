@@ -1,6 +1,6 @@
 {
   "name": "@evalvcr/storage-neon",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Optional Neon Postgres PR-branch storage adapter for evalvcr",
   "type": "module",
   "license": "MIT",
