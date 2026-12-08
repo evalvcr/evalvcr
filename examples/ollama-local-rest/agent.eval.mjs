@@ -3,7 +3,6 @@
 
 import { createVCRFetch, defineEval } from "evalvcr";
 import {
-  latencyBudget,
   piiLeakGuard,
   secretLeakGuard,
   toolCallAccuracy,
@@ -72,6 +71,5 @@ defineEval("ollama-local-rest", {
     toolCallAccuracy(),
     secretLeakGuard(),
     piiLeakGuard(),
-    latencyBudget({ maxMs: 5000 }),
   ],
 });

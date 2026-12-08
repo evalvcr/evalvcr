@@ -10,7 +10,7 @@ node packages/core/dist/cli.js run examples/ollama-local-rest --mode strict --ca
 
 The checked-in cassette was generated using a synthetic Ollama response, not a live model. Strict replay does not contact `127.0.0.1:11434`.
 
-The suite sets `scoreThreshold: 1`, so a missing or incorrect `get_weather` tool call fails even when the security and latency checks pass.
+The suite sets `scoreThreshold: 1`, so a missing or incorrect `get_weather` tool call fails even when the security checks pass.
 
 To record against a running Ollama server with `llama3.2` installed, write the live recording to a separate local directory:
 

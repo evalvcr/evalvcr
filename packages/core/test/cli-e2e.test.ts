@@ -235,9 +235,10 @@ defineEval("cli-fail", {
     const example = "examples/ollama-local-rest";
     const cassetteName = "ollama-local-rest--weather-tool-turn.evalvcr.json";
     const cassetteDir = `${example}/cassettes`;
-    const run = (dir: string) => runCliProc([
-      "run", example, "--mode", "strict", "--cassette-dir", dir, "--no-persist", "--json",
-    ], repoRoot);
+    const baseEnv = { ...process.env, OLLAMA_BASE_URL: "http://127.0.0.1:11434", OLLAMA_TEMPERATURE: "0" };
+    const run = (dir: string) => spawnSync(process.execPath, [
+      cliPath, "run", example, "--mode", "strict", "--cassette-dir", dir, "--no-persist", "--json",
+    ], { cwd: repoRoot, encoding: "utf8", env: baseEnv });
 
     const positive = run(cassetteDir);
     expect(positive.status, positive.stderr).toBe(0);
@@ -250,11 +251,11 @@ defineEval("cli-fail", {
     const negative = run(badDir);
     expect(negative.status, negative.stderr).toBe(1);
     expect(JSON.parse(negative.stdout)).toMatchObject({
-      status: "failed", summary: { averageScore: 0.75 }, suites: [{ threshold: 1 }],
+      status: "failed", summary: { averageScore: 0.6667 }, suites: [{ threshold: 1 }],
     });
 
     const drift = spawnSync(process.execPath, [cliPath, "run", example, "--mode", "strict", "--cassette-dir", cassetteDir, "--no-persist"], {
-      cwd: repoRoot, encoding: "utf8", env: { ...process.env, OLLAMA_TEMPERATURE: "0.7" },
+      cwd: repoRoot, encoding: "utf8", env: { ...baseEnv, OLLAMA_TEMPERATURE: "0.7" },
     });
     expect(drift.status).toBe(1);
     expect(`${drift.stdout}\n${drift.stderr}`).toMatch(/CassetteDriftError|drift/i);
