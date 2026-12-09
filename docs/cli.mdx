@@ -20,7 +20,7 @@ evalvcr run [paths...] [options]
 | `--fail-on <error\|warning\|off>` | `error` | Fail exit code on security/integrity findings |
 | `--cassette-dir <dir>` | `.evalvcr/cassettes` | Directory for `.evalvcr.json` cassettes |
 | `--storage-dir <dir>` | `.evalvcr` | Directory for local SQLite / JSON run history (or `EVALVCR_STORAGE_DIR`) |
-| `--filter <pattern>` | none | Run suites/cases whose name contains `pattern` (case-insensitive; leading/trailing whitespace is trimmed, so a whitespace-only value runs without filtering) |
+| `--filter <pattern>` | none | Run suites/cases whose name contains `pattern` (case-insensitive; in the TypeScript CLI, leading/trailing whitespace is trimmed so a whitespace-only value runs without filtering, whereas the Python CLI passes the pattern as-is) |
 | `--no-persist` | `false` | Do not write the run to local storage |
 | `--watch` | `false` | Watch eval files and re-run with cache-busting |
 | `--output <file>` | stdout | Write formatted output to a file |
