@@ -61,6 +61,26 @@ with CassetteVCR("gemini", mode="strict") as vcr:
 
 A changed user prompt in `strict` mode raises `CassetteDriftError` with a field-level diff and does not call the live client. Cassettes recorded by TypeScript `wrapGoogleGenAI` replay here with the same SHA-256.
 
+### Async `httpx` Streaming (`wrap_async_http_client`)
+
+For async Python stacks using `httpx.AsyncClient` (including `AsyncOpenAI` or `AsyncAnthropic` via `http_client=`), `wrap_async_http_client` captures and replays `request()`, `send()`, and `async with client.stream(...)` via duck-typing without adding `httpx` as a required dependency:
+
+```python
+import httpx
+from evalvcr import CassetteVCR, wrap_async_http_client
+
+async with CassetteVCR("async-sse", mode="strict") as vcr:
+    async with wrap_async_http_client(vcr, httpx.AsyncClient()) as client:
+        async with client.stream(
+            "POST",
+            "https://api.openai.com/v1/chat/completions",
+            json={"model": "gpt-4o-mini", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+        ) as resp:
+            lines = [line async for line in resp.aiter_lines()]
+```
+
+Headers, query params, and streamed chunks (including secrets split across chunk boundaries) are scrubbed before writing `evalvcr.cassette.v1`, and `http.fetch` SHA-256 fingerprints stay identical to `wrap_http_call` and TypeScript `createVCRFetch`.
+
 ## Using the Python CLI
 
 Run `define_eval(...)` suites or inspect/scrub/export artifacts directly:
