@@ -46,4 +46,4 @@ evalvcr scrub <dir> --check
 evalvcr scrub <dir> --write
 ```
 
-Re-record once with `--mode record` if an older Python `wrap_client` cassette used a different default provider name, or if old cassettes contained newly redacted secrets.
+Re-record once with `--mode record` if an older Python `wrap_client` cassette used a different default provider name, or if an older cassette still does not replay after `evalvcr scrub <dir> --write`.

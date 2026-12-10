@@ -51,7 +51,7 @@ The same composite Action is also published as a lightweight standalone reposito
 
 ### Reusable Workflow
 
-For zero-boilerplate strict replay in pull requests with read-only permissions (`contents: read` only, safe on fork PRs), call the reusable workflow directly:
+For zero-boilerplate strict replay in pull requests with read-only permissions (`contents: read` only, safe on fork PRs), call the reusable workflow directly. By default (`package-manager: auto`), it detects `pnpm-lock.yaml`, `package-lock.json`, or `yarn.lock` and installs your repository's dependencies before running `evalvcr` (set `package-manager: none` to skip installation or when passing `report-file`):
 
 ```yaml
 name: AI Evals
@@ -70,9 +70,10 @@ jobs:
       mode: strict
       cassette-dir: .evalvcr/cassettes
       fail-on: error
+      package-manager: auto
 ```
 
-*(Pin to a commit SHA or a release tag starting after `v0.2.1` once this workflow is included in a release. Use `evalvcr/evalvcr-action@v0.2.1` directly when you want opt-in `pull-requests: write` sticky comments or `security-events: write` SARIF upload.)*
+*(Pin to a commit SHA or a release tag starting after `v0.2.1` once this workflow is included in a release. Use `evalvcr/evalvcr-action@v0.2.1` directly in your own job if you need custom build steps before running evals, opt-in `pull-requests: write` sticky PR comments, or `security-events: write` SARIF upload.)*
 
 ## Docker Container
 

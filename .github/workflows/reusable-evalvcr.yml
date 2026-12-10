@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       paths:
-        description: Space-separated eval file or directory paths to run.
+        description: Space-separated eval file or directory paths to run when report-file is not provided.
         required: false
         type: string
         default: "./evals"
@@ -23,11 +23,21 @@ on:
         required: false
         type: string
         default: ".evalvcr/cassettes"
+      report-file:
+        description: "Optional path to an existing evalvcr.report.v1 JSON file. Skips dependency install and CLI run."
+        required: false
+        type: string
+        default: ""
       fail-on:
         description: "Failure enforcement policy: error, warning, or off."
         required: false
         type: string
         default: "error"
+      package-manager:
+        description: "Caller dependency installer: auto (detect lockfile), npm, pnpm, yarn, or none."
+        required: false
+        type: string
+        default: "auto"
       node-version:
         description: "Node.js version (>= 20) used to run evalvcr."
         required: false
@@ -83,6 +93,74 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Detect caller package manager
+        id: pm
+        shell: bash
+        env:
+          INPUT_PM: ${{ inputs.package-manager }}
+          INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_REPORT_FILE" ]; then
+            echo "pm=none" >> "$GITHUB_OUTPUT"
+            echo "has_pkg_manager=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          case "$INPUT_PM" in
+            none|npm|pnpm|yarn)
+              PM="$INPUT_PM"
+              ;;
+            auto)
+              if [ -f "pnpm-lock.yaml" ]; then
+                PM="pnpm"
+              elif [ -f "package-lock.json" ]; then
+                PM="npm"
+              elif [ -f "yarn.lock" ]; then
+                PM="yarn"
+              else
+                PM="none"
+              fi
+              ;;
+            *)
+              echo "evalvcr reusable workflow: invalid package-manager '$INPUT_PM' (expected auto|npm|pnpm|yarn|none)" >&2
+              exit 2
+              ;;
+          esac
+          HAS_PM="false"
+          if [ -f "package.json" ]; then
+            HAS_PM="$(node -e "try{const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));console.log(typeof p.packageManager==='string'&&p.packageManager.startsWith('pnpm@')?'true':'false')}catch{console.log('false')}")"
+          fi
+          echo "pm=$PM" >> "$GITHUB_OUTPUT"
+          echo "has_pkg_manager=$HAS_PM" >> "$GITHUB_OUTPUT"
+
+      - name: Set up pnpm (from packageManager)
+        if: steps.pm.outputs.pm == 'pnpm' && steps.pm.outputs.has_pkg_manager == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up pnpm (default v10)
+        if: steps.pm.outputs.pm == 'pnpm' && steps.pm.outputs.has_pkg_manager != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Install caller dependencies
+        if: steps.pm.outputs.pm != 'none'
+        shell: bash
+        env:
+          PM: ${{ steps.pm.outputs.pm }}
+        run: |
+          set -euo pipefail
+          case "$PM" in
+            pnpm) pnpm install --frozen-lockfile ;;
+            npm) npm ci ;;
+            yarn) corepack enable && yarn install --immutable ;;
+          esac
+
       - name: Run evalvcr strict replay
         id: eval
         uses: evalvcr/evalvcr-action@e125d032f21098c7b16c1eb7fb3edbc70a03b614 # v0.2.1
@@ -91,6 +169,7 @@ jobs:
           mode: ${{ inputs.mode }}
           threshold: ${{ inputs.threshold }}
           cassette-dir: ${{ inputs.cassette-dir }}
+          report-file: ${{ inputs.report-file }}
           sarif-file: ${{ inputs.sarif-file }}
           fail-on: ${{ inputs.fail-on }}
           comment: "false"
