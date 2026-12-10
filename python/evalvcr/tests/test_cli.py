@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,7 @@ class TestCLI(unittest.TestCase):
     def test_run_help_describes_filter_matching(self) -> None:
         proc = _run_cli("run", "--help")
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        help_text = " ".join(proc.stdout.split())
+        help_text = re.sub(r"-\s+", "-", " ".join(proc.stdout.split()))
         self.assertIn("substring or glob", help_text)
         self.assertIn("suite name, file path, or case name", help_text)
         self.assertIn("case-insensitive", help_text)
