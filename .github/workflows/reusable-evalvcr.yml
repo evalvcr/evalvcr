@@ -153,12 +153,21 @@ jobs:
         shell: bash
         env:
           PM: ${{ steps.pm.outputs.pm }}
+          YARN_ENABLE_SCRIPTS: "false"
         run: |
           set -euo pipefail
           case "$PM" in
-            pnpm) pnpm install --frozen-lockfile ;;
-            npm) npm ci ;;
-            yarn) corepack enable && yarn install --immutable ;;
+            pnpm) pnpm install --frozen-lockfile --ignore-scripts ;;
+            npm) npm ci --ignore-scripts ;;
+            yarn)
+              corepack enable
+              if yarn --version | grep -q '^1\.'; then
+                yarn install --frozen-lockfile --ignore-scripts
+              else
+                yarn config set enableScripts false >/dev/null 2>&1 || true
+                yarn install --immutable
+              fi
+              ;;
           esac
 
       - name: Run evalvcr strict replay
