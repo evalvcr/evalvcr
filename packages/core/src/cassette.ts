@@ -131,15 +131,33 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+function safeDiffSide(value: unknown, ancestors: WeakSet<object>): unknown {
+  return typeof value === "object" && value !== null && ancestors.has(value)
+    ? "[CIRCULAR]"
+    : value;
+}
+
 export function diffValues(
   expected: unknown,
   actual: unknown,
   path = ""
 ): DriftDiffItem[] {
+  return compareDiffValues(expected, actual, path, new WeakSet(), new WeakSet());
+}
+
+function compareDiffValues(expected: unknown, actual: unknown, path: string, expectedAncestors: WeakSet<object>, actualAncestors: WeakSet<object>): DriftDiffItem[] {
+  const expCycle = typeof expected === "object" && expected !== null && expectedAncestors.has(expected);
+  const actCycle = typeof actual === "object" && actual !== null && actualAncestors.has(actual);
+  if (expCycle || actCycle) {
+    return compareDiffValues(expCycle ? "[CIRCULAR]" : expected, actCycle ? "[CIRCULAR]" : actual, path, new WeakSet(), new WeakSet());
+  }
   if (canonicalJson(expected) === canonicalJson(actual)) {
     return [];
   }
 
+  if (typeof expected === "object" && expected !== null) expectedAncestors.add(expected);
+  if (typeof actual === "object" && actual !== null) actualAncestors.add(actual);
+  try {
   if (Array.isArray(expected) && Array.isArray(actual)) {
     const diffs: DriftDiffItem[] = [];
     const maxLen = Math.max(expected.length, actual.length);
@@ -155,16 +173,16 @@ export function diffValues(
         diffs.push({
           path: `${path}[${i}]`,
           expected: undefined,
-          actual: actual[i],
+          actual: safeDiffSide(actual[i], actualAncestors),
         });
       } else if (i >= actual.length) {
         diffs.push({
           path: `${path}[${i}]`,
-          expected: expected[i],
+          expected: safeDiffSide(expected[i], expectedAncestors),
           actual: undefined,
         });
       } else {
-        diffs.push(...diffValues(expected[i], actual[i], `${path}[${i}]`));
+        diffs.push(...compareDiffValues(expected[i], actual[i], `${path}[${i}]`, expectedAncestors, actualAncestors));
       }
     }
     return diffs;
@@ -177,20 +195,25 @@ export function diffValues(
     ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     for (const key of keys) {
       const nextPath = path ? `${path}.${key}` : key;
-      const expHas = Object.prototype.hasOwnProperty.call(expected, key);
-      const actHas = Object.prototype.hasOwnProperty.call(actual, key);
+      const expHas = Object.prototype.hasOwnProperty.call(expected, key) && expected[key] !== undefined && typeof expected[key] !== "function" && typeof expected[key] !== "symbol";
+      const actHas = Object.prototype.hasOwnProperty.call(actual, key) && actual[key] !== undefined && typeof actual[key] !== "function" && typeof actual[key] !== "symbol";
+      if (!expHas && !actHas) continue;
       if (!expHas) {
-        diffs.push({ path: nextPath, expected: undefined, actual: actual[key] });
+        diffs.push({ path: nextPath, expected: undefined, actual: safeDiffSide(actual[key], actualAncestors) });
       } else if (!actHas) {
-        diffs.push({ path: nextPath, expected: expected[key], actual: undefined });
+        diffs.push({ path: nextPath, expected: safeDiffSide(expected[key], expectedAncestors), actual: undefined });
       } else {
-        diffs.push(...diffValues(expected[key], actual[key], nextPath));
+        diffs.push(...compareDiffValues(expected[key], actual[key], nextPath, expectedAncestors, actualAncestors));
       }
     }
     return diffs;
   }
 
   return [{ path: path || "<root>", expected, actual }];
+  } finally {
+    if (typeof expected === "object" && expected !== null) expectedAncestors.delete(expected);
+    if (typeof actual === "object" && actual !== null) actualAncestors.delete(actual);
+  }
 }
 
 export class VCREngine implements VCRController {

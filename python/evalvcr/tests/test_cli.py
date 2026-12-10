@@ -432,5 +432,29 @@ class TestSarifParity(unittest.TestCase):
         self.assertIn(code, (0, 2))
 
 
+class TestSarifPathRegression(unittest.TestCase):
+    def test_paths_and_highest_severity(self) -> None:
+        from evalvcr.report import to_sarif
+        safe = [".evalvcr/a..b", "./ok//file", "folder\\case.json", str(Path.cwd() / "inside.txt")]
+        unsafe = [
+            "../secret",
+            "a/../secret",
+            "https://example.com/x",
+            "C:relative",
+            "\\root",
+            "//server/share",
+            "x\nsecret",
+            "x\x00secret",
+            str(Path.cwd().parent / "outside.txt"),
+        ]
+        findings = [{"ruleId": "r", "severity": "warning", "file": p} for p in safe + unsafe]
+        findings.append({"ruleId": "r", "severity": "error", "file": "ok"})
+        run = to_sarif({"findings": findings})["runs"][0]
+        uris = [r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in run["results"]]
+        self.assertEqual(uris[:4], [".evalvcr/a..b", "ok/file", "folder/case.json", "inside.txt"])
+        self.assertTrue(all(uri == "evalvcr.report.json" for uri in uris[4:-1]))
+        self.assertEqual(run["tool"]["driver"]["rules"][0]["defaultConfiguration"]["level"], "error")
+
+
 if __name__ == "__main__":
     unittest.main()

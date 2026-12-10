@@ -105,10 +105,14 @@ export function reportToSarif(report: ReportV1, toolVersion = "0.2.0") {
           },
         },
         results: findings.map((finding) => {
-          const rawFile = typeof finding.file === "string" ? finding.file.replace(/\\/g, "/") : "";
-          const uri = rawFile && !rawFile.includes("..") && !/^[a-zA-Z]:\//.test(rawFile) && !rawFile.startsWith("/")
-            ? rawFile.replace(/^\.\//, "")
-            : "evalvcr.report.json";
+          const rawFile = typeof finding.file === "string" ? finding.file : "";
+          const trimmed = rawFile.trim();
+          const parts = trimmed.split(/[\\/]/);
+          const uri = !rawFile || /[\x00-\x1f\x7f-\x9f]/.test(rawFile) ||
+            /^[\\/]/.test(trimmed) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ||
+            parts.includes("..")
+            ? "evalvcr.report.json"
+            : parts.filter((part) => part && part !== ".").join("/") || "evalvcr.report.json";
           const ruleId = String(finding.ruleId || "evalvcr/finding");
           const message = String(finding.message || "Finding detected");
           const textParts = [message];

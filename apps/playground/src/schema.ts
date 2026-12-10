@@ -72,57 +72,45 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function normalizeCanonical(value: unknown): unknown {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value === "boolean" || typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      return null;
+function serializeCanonical(value: unknown, ancestors: WeakSet<object>): string {
+  if (value === null || value === undefined || typeof value === "function" || typeof value === "symbol") return "null";
+  if (typeof value === "bigint") return JSON.stringify(value.toString());
+  if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : "null";
+  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? JSON.stringify(value.toISOString()) : "null";
+  if (typeof value !== "object") return "null";
+  if (ancestors.has(value)) return JSON.stringify("[CIRCULAR]");
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${Array.from({ length: value.length }, (_, i) => serializeCanonical(value[i], ancestors)).join(",")}]`;
     }
-    return Object.is(value, -0) ? 0 : value;
-  }
-  if (typeof value === "bigint") {
-    return value.toString();
-  }
-  if (typeof value === "function" || typeof value === "symbol") {
-    return null;
-  }
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) =>
-      item === undefined || typeof item === "function" || typeof item === "symbol"
-        ? null
-        : normalizeCanonical(item)
-    );
-  }
-  if (typeof value === "object") {
     const obj = value as Record<string, unknown>;
-    const keys = Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    const sorted: Record<string, unknown> = {};
-    for (const key of keys) {
+    const fields: string[] = [];
+    for (const key of Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
       const prop = obj[key];
-      if (
-        prop === undefined ||
-        typeof prop === "function" ||
-        typeof prop === "symbol"
-      ) {
-        continue;
-      }
-      sorted[key] = normalizeCanonical(prop);
+      if (prop === undefined || typeof prop === "function" || typeof prop === "symbol") continue;
+      fields.push(`${JSON.stringify(key)}:${serializeCanonical(prop, ancestors)}`);
     }
-    return sorted;
+    return `{${fields.join(",")}}`;
+  } finally {
+    ancestors.delete(value);
   }
-  return null;
 }
 
 export function canonicalJson(value: unknown): string {
-  return JSON.stringify(normalizeCanonical(value));
+  return serializeCanonical(value, new WeakSet<object>());
+}
+
+function collectNonFinite(value: unknown, errors: string[], path = "$", seen = new WeakSet<object>()): void {
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    errors.push(`${path} must be a finite number`);
+  } else if (value !== null && typeof value === "object" && !seen.has(value)) {
+    seen.add(value);
+    for (const key of Object.keys(value)) {
+      collectNonFinite((value as Record<string, unknown>)[key], errors, `${path}.${key}`, seen);
+    }
+  }
 }
 
 export function validateCassetteV1(input: unknown): ValidationResult<CassetteV1> {
@@ -164,7 +152,7 @@ export function validateCassetteV1(input: unknown): ValidationResult<CassetteV1>
     if (typeof input.scrubbing.enabled !== "boolean") {
       errors.push("scrubbing.enabled must be a boolean");
     }
-    if (typeof input.scrubbing.redactedCount !== "number") {
+    if ((typeof input.scrubbing.redactedCount !== "number" || !Number.isFinite(input.scrubbing.redactedCount))) {
       errors.push("scrubbing.redactedCount must be a number");
     }
     if (!Array.isArray(input.scrubbing.rulesApplied)) {
@@ -198,7 +186,7 @@ export function validateCassetteV1(input: unknown): ValidationResult<CassetteV1>
       if (typeof item.timestamp !== "string") {
         errors.push(`${prefix}.timestamp must be a string`);
       }
-      if (typeof item.durationMs !== "number" || item.durationMs < 0) {
+      if (typeof item.durationMs !== "number" || !Number.isFinite(item.durationMs) || item.durationMs < 0) {
         errors.push(`${prefix}.durationMs must be a non-negative number`);
       }
       if (!isRecord(item.request) || typeof item.request.target !== "string") {
@@ -229,6 +217,10 @@ export function validateCassetteV1(input: unknown): ValidationResult<CassetteV1>
   if (errors.length > 0) {
     return { valid: false, errors };
   }
+  collectNonFinite(input, errors);
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
   return { valid: true, data: input as unknown as CassetteV1, errors: [] };
 }
 
@@ -246,7 +238,7 @@ export function validateReportV1(input: unknown): ValidationResult<ReportV1> {
   if (typeof input.createdAt !== "string") {
     errors.push("createdAt must be an ISO-8601 string");
   }
-  if (typeof input.durationMs !== "number" || input.durationMs < 0) {
+  if (typeof input.durationMs !== "number" || !Number.isFinite(input.durationMs) || input.durationMs < 0) {
     errors.push("durationMs must be a non-negative number");
   }
   if (typeof input.mode !== "string" || !VALID_MODES.has(input.mode)) {
@@ -265,7 +257,7 @@ export function validateReportV1(input: unknown): ValidationResult<ReportV1> {
       errors.push("runtime.version must be a string");
     }
   }
-  if (typeof input.threshold !== "number") {
+  if (typeof input.threshold !== "number" || !Number.isFinite(input.threshold)) {
     errors.push("threshold must be a number");
   }
   if (
@@ -421,6 +413,10 @@ export function validateReportV1(input: unknown): ValidationResult<ReportV1> {
   if (errors.length > 0) {
     return { valid: false, errors };
   }
+  collectNonFinite(input, errors);
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
   return { valid: true, data: input as unknown as ReportV1, errors: [] };
 }
 
@@ -541,6 +537,10 @@ export function validateDiffV1(input: unknown): ValidationResult<EvalVcrDiffV1> 
   if (errors.length > 0) {
     return { valid: false, errors };
   }
+  collectNonFinite(input, errors);
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
   return { valid: true, data: input as unknown as EvalVcrDiffV1, errors: [] };
 }
 
@@ -640,66 +640,114 @@ export function parseArtifactJson(
   };
 }
 
+function safeDiffSide(value: unknown, ancestors: WeakSet<object>): unknown {
+  return typeof value === "object" && value !== null && ancestors.has(value)
+    ? "[CIRCULAR]"
+    : value;
+}
+
 export function diffValues(
   expected: unknown,
   actual: unknown,
   path = ""
 ): DriftDiffItem[] {
+  return compareDiffValues(expected, actual, path, new WeakSet(), new WeakSet());
+}
+
+function compareDiffValues(
+  expected: unknown,
+  actual: unknown,
+  path: string,
+  expectedAncestors: WeakSet<object>,
+  actualAncestors: WeakSet<object>
+): DriftDiffItem[] {
+  const expCycle = typeof expected === "object" && expected !== null && expectedAncestors.has(expected);
+  const actCycle = typeof actual === "object" && actual !== null && actualAncestors.has(actual);
+  if (expCycle || actCycle) {
+    return compareDiffValues(
+      expCycle ? "[CIRCULAR]" : expected,
+      actCycle ? "[CIRCULAR]" : actual,
+      path,
+      new WeakSet(),
+      new WeakSet()
+    );
+  }
   if (canonicalJson(expected) === canonicalJson(actual)) {
     return [];
   }
 
-  if (Array.isArray(expected) && Array.isArray(actual)) {
-    const diffs: DriftDiffItem[] = [];
-    const maxLen = Math.max(expected.length, actual.length);
-    if (expected.length !== actual.length) {
-      diffs.push({
-        path: `${path}.length`,
-        expected: expected.length,
-        actual: actual.length,
-      });
-    }
-    for (let i = 0; i < maxLen; i += 1) {
-      if (i >= expected.length) {
-        diffs.push({
-          path: `${path}[${i}]`,
-          expected: undefined,
-          actual: actual[i],
-        });
-      } else if (i >= actual.length) {
-        diffs.push({
-          path: `${path}[${i}]`,
-          expected: expected[i],
-          actual: undefined,
-        });
-      } else {
-        diffs.push(...diffValues(expected[i], actual[i], `${path}[${i}]`));
-      }
-    }
-    return diffs;
-  }
+  if (typeof expected === "object" && expected !== null) expectedAncestors.add(expected);
+  if (typeof actual === "object" && actual !== null) actualAncestors.add(actual);
 
-  if (isPlainObject(expected) && isPlainObject(actual)) {
-    const diffs: DriftDiffItem[] = [];
-    const keys = Array.from(
-      new Set([...Object.keys(expected), ...Object.keys(actual)])
-    ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    for (const key of keys) {
-      const nextPath = path ? `${path}.${key}` : key;
-      const expHas = Object.prototype.hasOwnProperty.call(expected, key);
-      const actHas = Object.prototype.hasOwnProperty.call(actual, key);
-      if (!expHas) {
-        diffs.push({ path: nextPath, expected: undefined, actual: actual[key] });
-      } else if (!actHas) {
-        diffs.push({ path: nextPath, expected: expected[key], actual: undefined });
-      } else {
-        diffs.push(...diffValues(expected[key], actual[key], nextPath));
+  try {
+    if (Array.isArray(expected) && Array.isArray(actual)) {
+      const diffs: DriftDiffItem[] = [];
+      const maxLen = Math.max(expected.length, actual.length);
+      if (expected.length !== actual.length) {
+        diffs.push({
+          path: `${path}.length`,
+          expected: expected.length,
+          actual: actual.length,
+        });
       }
+      for (let i = 0; i < maxLen; i += 1) {
+        if (i >= expected.length) {
+          diffs.push({
+            path: `${path}[${i}]`,
+            expected: undefined,
+            actual: safeDiffSide(actual[i], actualAncestors),
+          });
+        } else if (i >= actual.length) {
+          diffs.push({
+            path: `${path}[${i}]`,
+            expected: safeDiffSide(expected[i], expectedAncestors),
+            actual: undefined,
+          });
+        } else {
+          diffs.push(
+            ...compareDiffValues(expected[i], actual[i], `${path}[${i}]`, expectedAncestors, actualAncestors)
+          );
+        }
+      }
+      return diffs;
     }
-    return diffs;
-  }
 
-  return [{ path: path || "<root>", expected, actual }];
+    if (isPlainObject(expected) && isPlainObject(actual)) {
+      const diffs: DriftDiffItem[] = [];
+      const keys = Array.from(
+        new Set([...Object.keys(expected), ...Object.keys(actual)])
+      ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      for (const key of keys) {
+        const nextPath = path ? `${path}.${key}` : key;
+        const expHas =
+          Object.prototype.hasOwnProperty.call(expected, key) &&
+          expected[key] !== undefined &&
+          typeof expected[key] !== "function" &&
+          typeof expected[key] !== "symbol";
+        const actHas =
+          Object.prototype.hasOwnProperty.call(actual, key) &&
+          actual[key] !== undefined &&
+          typeof actual[key] !== "function" &&
+          typeof actual[key] !== "symbol";
+        if (!expHas && !actHas) continue;
+        if (!expHas) {
+          diffs.push({ path: nextPath, expected: undefined, actual: safeDiffSide(actual[key], actualAncestors) });
+        } else if (!actHas) {
+          diffs.push({ path: nextPath, expected: safeDiffSide(expected[key], expectedAncestors), actual: undefined });
+        } else {
+          diffs.push(
+            ...compareDiffValues(expected[key], actual[key], nextPath, expectedAncestors, actualAncestors)
+          );
+        }
+      }
+      return diffs;
+    }
+
+    return [{ path: path || "<root>", expected, actual }];
+  } finally {
+    if (typeof expected === "object" && expected !== null) expectedAncestors.delete(expected);
+    if (typeof actual === "object" && actual !== null) actualAncestors.delete(actual);
+  }
 }
 
 function buildComparableEnvelope(interaction: CassetteInteractionV1): Record<string, unknown> {

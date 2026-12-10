@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  diffValues,
   CassetteDriftError,
   CassetteMissError,
   VCREngine,
@@ -142,5 +143,27 @@ describe("schemas & VCREngine", () => {
       execute: () => ({ response: {} }),
     });
     expect(() => vcrIncomplete.verifyComplete()).toThrow(CassetteDriftError);
+  });
+});
+
+
+describe("canonical and cyclic regression", () => {
+  it("sorts numeric and prototype keys and handles invalid dates", () => {
+    const obj = JSON.parse('{"2":2,"10":10,"__proto__":3}');
+    expect(canonicalJson(obj)).toBe('{"10":10,"2":2,"__proto__":3}');
+    expect(canonicalJson(new Date(NaN))).toBe("null");
+  });
+  it("compares circular values safely and omits undefined object properties", () => {
+    const left: Record<string, unknown> = { value: 1, ignored: undefined };
+    const right: Record<string, unknown> = { value: 2 };
+    left.self = left;
+    right.self = right;
+    expect(diffValues(left, right)).toEqual([{ path: "value", expected: 1, actual: 2 }]);
+    expect(diffValues({ a: undefined, x: 1 }, { x: 2 })).toEqual([{ path: "x", expected: 1, actual: 2 }]);
+    const cyclicExtra: Record<string, unknown> = { a: 1 };
+    cyclicExtra.loop = cyclicExtra;
+    const diffs = diffValues({ a: 1 }, cyclicExtra);
+    expect(diffs).toEqual([{ path: "loop", expected: undefined, actual: "[CIRCULAR]" }]);
+    expect(() => JSON.stringify(diffs)).not.toThrow();
   });
 });

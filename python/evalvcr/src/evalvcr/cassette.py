@@ -136,7 +136,7 @@ def _utc_now_iso() -> str:
     )
 
 
-def _normalize_canonical(value: Any) -> Any:
+def _normalize_canonical(value: Any, ancestors: set[int] | None = None) -> Any:
     if value is None:
         return None
     if isinstance(value, bool):
@@ -156,18 +156,21 @@ def _normalize_canonical(value: Any) -> Any:
         return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace(
             "+00:00", "Z"
         )
-    if isinstance(value, (list, tuple)):
-        return [_normalize_canonical(item) for item in value]
-    if isinstance(value, dict):
-        sorted_keys = sorted(
-            (str(k) for k in value.keys()),
-            key=lambda k: k.encode("utf-16-be"),
-        )
-        raw_by_str: dict[str, Any] = {str(k): v for k, v in value.items()}
-        out: dict[str, Any] = {}
-        for k in sorted_keys:
-            out[k] = _normalize_canonical(raw_by_str[k])
-        return out
+    if isinstance(value, (list, tuple, dict)):
+        if ancestors is None:
+            ancestors = set()
+        identity = id(value)
+        if identity in ancestors:
+            return "[CIRCULAR]"
+        ancestors.add(identity)
+        try:
+            if isinstance(value, (list, tuple)):
+                return [_normalize_canonical(item, ancestors) for item in value]
+            raw_by_str = {str(k): v for k, v in value.items()}
+            return {k: _normalize_canonical(raw_by_str[k], ancestors)
+                    for k in sorted(raw_by_str, key=lambda k: k.encode("utf-16-be"))}
+        finally:
+            ancestors.remove(identity)
     return None
 
 
@@ -351,11 +354,26 @@ def sanitize_cassette_name(name: str) -> str:
     return cleaned or "default"
 
 
-def diff_values(
+def _diff_side(value: Any, ancestors: set[int]) -> Any:
+    """Replace only an ancestor cycle. Original keys and non-JSON values stay."""
+    if isinstance(value, (list, tuple, dict)) and id(value) in ancestors:
+        return "[CIRCULAR]"
+    return value
+
+
+def diff_values(expected: Any, actual: Any, path: str = "") -> list[dict[str, Any]]:
+    return _compare_diff_values(expected, actual, path, set(), set())
+
+
+def _compare_diff_values(
     expected: Any,
     actual: Any,
-    path: str = "",
+    path: str,
+    exp_ancestors: set[int],
+    act_ancestors: set[int],
 ) -> list[dict[str, Any]]:
+    expected = _diff_side(expected, exp_ancestors)
+    actual = _diff_side(actual, act_ancestors)
     if (
         expected is not _MISSING
         and actual is not _MISSING
@@ -363,7 +381,7 @@ def diff_values(
     ):
         return []
 
-    if isinstance(expected, list) and isinstance(actual, list):
+    if isinstance(expected, (list, tuple)) and isinstance(actual, (list, tuple)):
         diffs: list[dict[str, Any]] = []
         max_len = max(len(expected), len(actual))
         if len(expected) != len(actual):
@@ -374,43 +392,76 @@ def diff_values(
                     "actual": len(actual),
                 }
             )
-        for idx in range(max_len):
-            if idx >= len(expected):
-                diffs.append(
-                    {
-                        "path": f"{path}[{idx}]",
-                        "expected": None,
-                        "actual": actual[idx],
-                    }
-                )
-            elif idx >= len(actual):
-                diffs.append(
-                    {
-                        "path": f"{path}[{idx}]",
-                        "expected": expected[idx],
-                        "actual": None,
-                    }
-                )
-            else:
-                diffs.extend(diff_values(expected[idx], actual[idx], f"{path}[{idx}]"))
+        exp_ancestors.add(id(expected))
+        act_ancestors.add(id(actual))
+        try:
+            for idx in range(max_len):
+                child = f"{path}[{idx}]"
+                if idx >= len(expected):
+                    diffs.append(
+                        {
+                            "path": child,
+                            "expected": None,
+                            "actual": _diff_side(actual[idx], act_ancestors),
+                        }
+                    )
+                elif idx >= len(actual):
+                    diffs.append(
+                        {
+                            "path": child,
+                            "expected": _diff_side(expected[idx], exp_ancestors),
+                            "actual": None,
+                        }
+                    )
+                else:
+                    diffs.extend(
+                        _compare_diff_values(
+                            expected[idx], actual[idx], child, exp_ancestors, act_ancestors
+                        )
+                    )
+        finally:
+            exp_ancestors.remove(id(expected))
+            act_ancestors.remove(id(actual))
         return diffs
 
     if isinstance(expected, dict) and isinstance(actual, dict):
         diffs = []
         keys = sorted(
             set(expected.keys()) | set(actual.keys()),
-            key=lambda k: str(k).encode("utf-16-be"),
+            key=lambda key: str(key).encode("utf-16-be"),
         )
-        for key in keys:
-            next_path = f"{path}.{key}" if path else str(key)
-            exp_has = key in expected
-            act_has = key in actual
-            if not exp_has:
-                diffs.append({"path": next_path, "expected": None, "actual": actual[key]})
-            elif not act_has:
-                diffs.append({"path": next_path, "expected": expected[key], "actual": None})
-            else:
-                diffs.extend(diff_values(expected[key], actual[key], next_path))
+        exp_ancestors.add(id(expected))
+        act_ancestors.add(id(actual))
+        try:
+            for key in keys:
+                next_path = f"{path}.{key}" if path else str(key)
+                exp_has = key in expected
+                act_has = key in actual
+                if not exp_has:
+                    diffs.append(
+                        {
+                            "path": next_path,
+                            "expected": None,
+                            "actual": _diff_side(actual[key], act_ancestors),
+                        }
+                    )
+                elif not act_has:
+                    diffs.append(
+                        {
+                            "path": next_path,
+                            "expected": _diff_side(expected[key], exp_ancestors),
+                            "actual": None,
+                        }
+                    )
+                else:
+                    diffs.extend(
+                        _compare_diff_values(
+                            expected[key], actual[key], next_path, exp_ancestors, act_ancestors
+                        )
+                    )
+        finally:
+            exp_ancestors.remove(id(expected))
+            act_ancestors.remove(id(actual))
         return diffs
 
     return [

@@ -178,5 +178,18 @@ class TestCassette(unittest.TestCase):
                 self.assertEqual(replayed["response"]["body"], "auto")
 
 
+class TestCyclesRegression(unittest.TestCase):
+    def test_cycles_and_shared_subtrees(self) -> None:
+        from evalvcr.cassette import diff_values
+        left = {"__proto__": 1, 2: "two"}
+        left["self"] = left
+        right = {"__proto__": 2, 2: "two"}
+        right["self"] = right
+        self.assertIn('"self":"[CIRCULAR]"', canonical_json(left))
+        self.assertEqual(diff_values(left, right), [{"path": "__proto__", "expected": 1, "actual": 2}])
+        shared = {"x": 1}
+        self.assertNotIn("CIRCULAR", canonical_json([shared, shared]))
+
+
 if __name__ == "__main__":
     unittest.main()
