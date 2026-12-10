@@ -40,13 +40,32 @@ export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcutDescriptor[] = [
   { keys: ["c"], description: "Copy selected span JSON payload", scope: "Waterfall" },
 ] as const;
 
-function stripControlChars(input: string): string {
+/**
+ * Strip ASCII control characters, replace unpaired UTF-16 surrogates, and truncate at
+ * Unicode code-point boundaries so encodeURIComponent can never throw URIError.
+ */
+function sanitizeUnicodeString(input: string, maxCodePoints: number): string {
   let out = "";
-  for (let i = 0; i < input.length; i += 1) {
+  let count = 0;
+  for (let i = 0; i < input.length && count < maxCodePoints; i += 1) {
     const code = input.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) {
-      out += input[i]!;
+    if (code < 0x20 || code === 0x7f) {
+      continue;
     }
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input.slice(i, i + 2);
+        i += 1;
+        count += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    out += input[i]!;
+    count += 1;
   }
   return out;
 }
@@ -58,6 +77,10 @@ function safeDecodeParam(raw: string): string {
   } catch {
     return plusNormalized;
   }
+}
+
+export function normalizeHashQuery(raw: string): string {
+  return sanitizeUnicodeString(raw, MAX_QUERY_LEN);
 }
 
 export function normalizeSpanFilter(raw: string | null | undefined): SpanFilter {
@@ -91,10 +114,9 @@ export function parseHashFilterState(rawHash: string | null | undefined): HashFi
     if (key === "filter") {
       result.filter = normalizeSpanFilter(val.trim().toLowerCase());
     } else if (key === "q") {
-      const cleaned = stripControlChars(val).slice(0, MAX_QUERY_LEN);
-      result.q = cleaned;
+      result.q = normalizeHashQuery(val);
     } else if (key === "span") {
-      const cleaned = stripControlChars(val).trim().slice(0, MAX_SPAN_ID_LEN);
+      const cleaned = sanitizeUnicodeString(val, MAX_SPAN_ID_LEN).trim();
       result.span = cleaned.length > 0 ? cleaned : null;
     }
   }
@@ -111,11 +133,13 @@ export function serializeHashFilterState(state: HashFilterState): string {
   if (state.filter !== "all" && VALID_SPAN_FILTERS.has(state.filter)) {
     parts.push(`filter=${encodeURIComponent(state.filter)}`);
   }
-  const cleanedQuery = stripControlChars(state.q).slice(0, MAX_QUERY_LEN);
+  const cleanedQuery = normalizeHashQuery(state.q);
   if (cleanedQuery.trim().length > 0) {
     parts.push(`q=${encodeURIComponent(cleanedQuery)}`);
   }
-  const cleanedSpan = state.span ? stripControlChars(state.span).trim().slice(0, MAX_SPAN_ID_LEN) : "";
+  const cleanedSpan = state.span
+    ? sanitizeUnicodeString(state.span, MAX_SPAN_ID_LEN).trim()
+    : "";
   if (cleanedSpan.length > 0) {
     parts.push(`span=${encodeURIComponent(cleanedSpan)}`);
   }
@@ -161,11 +185,11 @@ export function resolvePlaygroundShortcut(input: ShortcutKeyInput): PlaygroundSh
   }
 
   if (input.key === "Escape") {
-    if (input.targetId === "span-search-input") {
-      return { type: "clear-search" };
-    }
     if (input.shortcutsOpen) {
       return { type: "close-shortcuts" };
+    }
+    if (input.targetId === "span-search-input") {
+      return { type: "clear-search" };
     }
     if (input.loaderOpen) {
       return { type: "close-loader" };

@@ -15,6 +15,7 @@ import {
 import { buildTimelineFromCassette, buildTimelineFromReport } from "./timeline";
 import {
   KEYBOARD_SHORTCUTS,
+  normalizeHashQuery,
   parseHashFilterState,
   resolvePlaygroundShortcut,
   serializeHashFilterState,
@@ -34,6 +35,7 @@ import type {
 export { escapeHtml };
 export {
   KEYBOARD_SHORTCUTS,
+  normalizeHashQuery,
   parseHashFilterState,
   resolvePlaygroundShortcut,
   serializeHashFilterState,
@@ -2101,6 +2103,21 @@ export function mountPlayground(root: HTMLElement): void {
 
   let dragDepth = 0;
   let isComposingSearch = false;
+  let shortcutsOpenerId = "";
+  let prevShortcutsOpen = false;
+
+  const setShortcutsOpen = (open: boolean, openerId?: string) => {
+    if (open && !state.shortcutsOpen) {
+      const active = document.activeElement;
+      shortcutsOpenerId =
+        openerId ||
+        (active instanceof HTMLElement && active.id && root.contains(active)
+          ? active.id
+          : "shortcuts-trigger-btn");
+    }
+    state.shortcutsOpen = open;
+    render();
+  };
 
   const toggleDragOverlay = (visible: boolean) => {
     const overlay = root.querySelector<HTMLElement>("#window-drag-overlay");
@@ -2142,18 +2159,28 @@ export function mountPlayground(root: HTMLElement): void {
   window.addEventListener("hashchange", () => {
     const parsed = parseHashFilterState(window.location.hash);
     const entries = getTimelineSummary(state.artifact).entries;
+    const defaultEntryId = pickDefaultEntry(state.artifact);
     const visible = filterEntries(entries, parsed.filter, parsed.q);
     state.spanFilter = parsed.filter;
     state.spanQuery = parsed.q;
     state.selectedEntryId =
       parsed.span && entries.some((entry) => entry.id === parsed.span)
         ? parsed.span
-        : resolveSelectedEntry(visible, state.selectedEntryId)?.id ??
-          pickDefaultEntry(state.artifact);
+        : resolveSelectedEntry(visible, defaultEntryId)?.id ?? defaultEntryId;
     render();
   });
 
   window.addEventListener("keydown", (e) => {
+    if (state.shortcutsOpen && e.key === "Tab") {
+      const dialog = root.querySelector<HTMLElement>(".shortcuts-dialog");
+      const closeBtn = root.querySelector<HTMLElement>("#shortcuts-close-btn");
+      if (dialog && closeBtn) {
+        e.preventDefault();
+        closeBtn.focus();
+      }
+      return;
+    }
+
     const target = e.target as HTMLElement | null;
     const isTyping =
       target?.tagName === "INPUT" ||
@@ -2186,8 +2213,7 @@ export function mountPlayground(root: HTMLElement): void {
     }
 
     if (action.type === "close-shortcuts") {
-      state.shortcutsOpen = false;
-      render();
+      setShortcutsOpen(false);
       return;
     }
 
@@ -2199,8 +2225,7 @@ export function mountPlayground(root: HTMLElement): void {
 
     if (action.type === "toggle-shortcuts") {
       e.preventDefault();
-      state.shortcutsOpen = !state.shortcutsOpen;
-      render();
+      setShortcutsOpen(!state.shortcutsOpen);
       return;
     }
 
@@ -2431,7 +2456,7 @@ export function mountPlayground(root: HTMLElement): void {
               <h2 class="section-title" id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
               <div class="section-hint">Client-only filter links stay in the URL hash (<code>#filter=&hellip;</code>) and never leave your browser.</div>
             </div>
-            <button type="button" class="btn btn-ghost btn-icon" data-action="close-shortcuts" aria-label="Close keyboard shortcuts">
+            <button type="button" id="shortcuts-close-btn" class="btn btn-ghost btn-icon" data-action="close-shortcuts" aria-label="Close keyboard shortcuts">
               ${ICONS.close}
             </button>
           </div>
@@ -2507,6 +2532,7 @@ export function mountPlayground(root: HTMLElement): void {
           </a>
           <button
             type="button"
+            id="shortcuts-trigger-btn"
             class="btn btn-icon"
             data-action="toggle-shortcuts"
             title="Keyboard shortcuts (?)"
@@ -2583,6 +2609,7 @@ export function mountPlayground(root: HTMLElement): void {
             </div>
             <button
               type="button"
+              id="shortcuts-hint-btn"
               class="kbd-hint kbd-hint-btn"
               data-action="toggle-shortcuts"
               title="View all keyboard shortcuts (?)"
@@ -2614,9 +2641,15 @@ export function mountPlayground(root: HTMLElement): void {
     if (nextWaterfall) {
       nextWaterfall.scrollTop = savedScrollTop;
     }
-    if (restoreFocusId) {
+    if (state.shortcutsOpen) {
+      root.querySelector<HTMLElement>("#shortcuts-close-btn")?.focus();
+    } else if (prevShortcutsOpen && shortcutsOpenerId) {
+      root.querySelector<HTMLElement>(`#${CSS.escape(shortcutsOpenerId)}`)?.focus();
+      shortcutsOpenerId = "";
+    } else if (restoreFocusId) {
       root.querySelector<HTMLElement>(`#${CSS.escape(restoreFocusId)}`)?.focus();
     }
+    prevShortcutsOpen = state.shortcutsOpen;
     root.querySelectorAll<HTMLElement>("[data-fp-verify]").forEach((el) => {
       const wrap = el.closest<HTMLElement>(".fp-strip");
       const fingerprint = wrap?.dataset.fingerprint ?? "";
@@ -2673,8 +2706,10 @@ export function mountPlayground(root: HTMLElement): void {
     const spanSearch = root.querySelector<HTMLInputElement>("#span-search-input");
     if (spanSearch) {
       const commitSearch = () => {
-        const pos = spanSearch.selectionStart ?? spanSearch.value.length;
-        state.spanQuery = spanSearch.value;
+        const rawVal = spanSearch.value;
+        const normalized = normalizeHashQuery(rawVal);
+        const pos = Math.min(spanSearch.selectionStart ?? normalized.length, normalized.length);
+        state.spanQuery = normalized;
         render();
         const nextInput = root.querySelector<HTMLInputElement>("#span-search-input");
         if (nextInput) {
@@ -2874,11 +2909,9 @@ export function mountPlayground(root: HTMLElement): void {
           state.theme = state.theme === "dark" ? "light" : "dark";
           render();
         } else if (action === "toggle-shortcuts") {
-          state.shortcutsOpen = !state.shortcutsOpen;
-          render();
+          setShortcutsOpen(!state.shortcutsOpen, btn.id || undefined);
         } else if (action === "close-shortcuts") {
-          state.shortcutsOpen = false;
-          render();
+          setShortcutsOpen(false);
         } else if (action === "toggle-loader") {
           state.shortcutsOpen = false;
           state.loaderOpen = !state.loaderOpen;

@@ -1217,6 +1217,23 @@ describe("client-only URL hash filter state and keyboard shortcuts", () => {
     const overlong = parseHashFilterState(`#q=${"a".repeat(500)}&span=${"s".repeat(300)}`);
     expect(overlong.q.length).toBe(256);
     expect(overlong.span?.length).toBe(128);
+
+    // Surrogate-pair boundary safety: 255 ASCII chars + 2-code-unit emoji must not throw URIError
+    const boundaryEmoji = `${"a".repeat(255)}🚀tail`;
+    const encodedBoundary = serializeHashFilterState({ filter: "all", q: boundaryEmoji, span: null });
+    expect(encodedBoundary).toContain(encodeURIComponent("🚀"));
+    expect(parseHashFilterState(encodedBoundary).q).toBe(`${"a".repeat(255)}🚀`);
+
+    // Lone surrogate must be stripped cleanly without throwing URIError
+    const loneSurrogate = `hello\uD83Dworld`;
+    expect(() =>
+      serializeHashFilterState({ filter: "all", q: loneSurrogate, span: `id\uDC00` })
+    ).not.toThrow();
+    expect(parseHashFilterState(serializeHashFilterState({ filter: "all", q: loneSurrogate, span: `id\uDC00` }))).toEqual({
+      filter: "all",
+      q: "helloworld",
+      span: "id",
+    });
   });
 
   it("resolves keyboard shortcuts accurately while respecting typing, modifiers, and dialogs", () => {
@@ -1253,10 +1270,10 @@ describe("client-only URL hash filter state and keyboard shortcuts", () => {
     expect(resolvePlaygroundShortcut({ ...base, key: "c", ctrlKey: true })).toEqual({ type: "noop" });
     expect(resolvePlaygroundShortcut({ ...base, key: "c", metaKey: true })).toEqual({ type: "noop" });
 
-    // Modal layering: Escape closes shortcuts overlay; background navigation keys are suppressed while open
-    expect(resolvePlaygroundShortcut({ ...base, key: "Escape", shortcutsOpen: true })).toEqual({
-      type: "close-shortcuts",
-    });
+    // Modal layering: Escape closes shortcuts overlay even if background input previously had focus
+    expect(
+      resolvePlaygroundShortcut({ ...base, key: "Escape", shortcutsOpen: true, targetId: "span-search-input" })
+    ).toEqual({ type: "close-shortcuts" });
     expect(resolvePlaygroundShortcut({ ...base, key: "?", shortcutsOpen: true })).toEqual({
       type: "toggle-shortcuts",
     });
