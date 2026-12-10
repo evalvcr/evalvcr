@@ -8,9 +8,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [0.2.1] - 2026-12-11
 
 ### Added
-- **JUnit XML output (`--format junit`)** for `evalvcr run` and `evalvcr export` across TypeScript and Python with byte-identical output, pure ASCII XML 1.0 escaping, defensive report handling, zero runtime dependencies, and unchanged exit codes ([#78](https://github.com/evalvcr/evalvcr/pull/78), thanks `@andrewcb22`).
+- **JUnit XML output (`--format junit`)** for `evalvcr run` and `evalvcr export` across TypeScript and Python with byte-identical UTF-8 XML 1.0 output, defensive report handling, zero runtime dependencies, and unchanged exit codes ([#78](https://github.com/evalvcr/evalvcr/pull/78), thanks `@andrewcb22`).
 - **Runnable Local Model Examples**: Added offline strict-replay recipes for Ollama `/api/chat` (`examples/ollama-local-rest`, [#56](https://github.com/evalvcr/evalvcr/pull/56), thanks `@s1reyash`) and OpenAI-compatible local servers (`examples/openai-compatible-local` for vLLM / llama.cpp / LM Studio, [#81](https://github.com/evalvcr/evalvcr/pull/81), thanks `@chenxiaokeng666-prog`).
-- **CLI `inspect --output` Parity**: Honored `--output <file>` when inspecting cassettes in TypeScript and added `--output <file>` support with atomic write & overwrite guards in Python ([#69](https://github.com/evalvcr/evalvcr/pull/69), thanks `@chenxiaokeng666-prog`).
+- **CLI `inspect --output` Parity**: Honored `--output <file>` when inspecting cassettes in TypeScript and added `--output <file>` support with UTF-8 pre-encoding and same-file overwrite guards in Python ([#69](https://github.com/evalvcr/evalvcr/pull/69), thanks `@chenxiaokeng666-prog`).
 - **Playground Navigation**: Fixed `Jump to span` and `Jump to seq` with active filters and strict companion-cassette linkage ([#68](https://github.com/evalvcr/evalvcr/pull/68), thanks `@chenxiaokeng666-prog`).
 
 ### Security
@@ -21,7 +21,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 - Improved TypeScript and Python canonical JSON parity for integer-index object keys and own `__proto__` properties ([#82](https://github.com/evalvcr/evalvcr/pull/82)). These corrections can change existing fingerprints and affect compatibility with previously recorded cassettes.
-- Cassette diffs now reject invalid dates and nested non-finite numbers, preserve mixed-type acyclic values, match Python dict keys by canonical string form, and distinguish genuine back-references from literal `"[CIRCULAR]"` strings ([#82](https://github.com/evalvcr/evalvcr/pull/82), [#83](https://github.com/evalvcr/evalvcr/pull/83)).
+- Schema validators (`validateCassetteV1`, `validateReportV1`, `validateDiffV1`, and CLI diff validation) reject nested non-finite numbers, while canonical JSON normalizes invalid `Date` values to `null`; cassette diffs preserve mixed-type acyclic values, match Python dict keys by canonical string form, and distinguish genuine back-references from literal `"[CIRCULAR]"` strings ([#82](https://github.com/evalvcr/evalvcr/pull/82), [#83](https://github.com/evalvcr/evalvcr/pull/83)).
 - Migration is explicit and opt-in: back up cassettes first, then run `evalvcr scrub <dir> --check` and, if appropriate, `evalvcr scrub <dir> --write`. Newly redacted secrets in old cassettes may require re-recording.
 - Synced CLI documentation, Action outputs, `CONTRIBUTING.md`, and Python `run --help` wording with implemented behavior ([#70](https://github.com/evalvcr/evalvcr/pull/70), thanks `@kartikbhai23`; [#76](https://github.com/evalvcr/evalvcr/pull/76) & [#84](https://github.com/evalvcr/evalvcr/pull/84), thanks `@forsakenhug`).
 
