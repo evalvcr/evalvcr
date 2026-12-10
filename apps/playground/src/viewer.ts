@@ -13,6 +13,12 @@ import {
   validateCassetteV1,
 } from "./schema";
 import { buildTimelineFromCassette, buildTimelineFromReport } from "./timeline";
+import {
+  KEYBOARD_SHORTCUTS,
+  parseHashFilterState,
+  resolvePlaygroundShortcut,
+  serializeHashFilterState,
+} from "./url-state";
 import type {
   CassetteInteractionV1,
   CassetteV1,
@@ -26,6 +32,12 @@ import type {
 } from "./types";
 
 export { escapeHtml };
+export {
+  KEYBOARD_SHORTCUTS,
+  parseHashFilterState,
+  resolvePlaygroundShortcut,
+  serializeHashFilterState,
+} from "./url-state";
 
 const SARIF_SCHEMA_URL =
   "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json";
@@ -235,6 +247,7 @@ interface PlaygroundState {
   activeSampleId: SampleId | "custom";
   activeTab: ActiveTab;
   loaderOpen: boolean;
+  shortcutsOpen: boolean;
   artifact: LoadedArtifact;
   rawInput: string;
   actualCassetteInput: string;
@@ -1844,22 +1857,35 @@ export function mountPlayground(root: HTMLElement): void {
 
   const initialEntries = getTimelineSummary(initial.artifact).entries;
   const firstInteresting = resolveSelectedEntry(initialEntries, null)?.id ?? null;
+  const initialHash = parseHashFilterState(
+    typeof window !== "undefined" ? window.location.hash : ""
+  );
+  const initialVisible = filterEntries(
+    initialEntries,
+    initialHash.filter,
+    initialHash.q
+  );
+  const resolvedInitialSpan =
+    initialHash.span && initialEntries.some((entry) => entry.id === initialHash.span)
+      ? initialHash.span
+      : resolveSelectedEntry(initialVisible, firstInteresting)?.id ?? firstInteresting;
 
   const state: PlaygroundState = {
     theme: storedTheme,
     activeSampleId: initialSample,
     activeTab: initialTab,
     loaderOpen: false,
+    shortcutsOpen: false,
     artifact: initial.artifact,
     rawInput: initial.rawInput,
     actualCassetteInput: "",
     customActualCassette: null,
     validationErrors: [],
     findingFilter: "all",
-    spanFilter: "all",
-    spanQuery: "",
+    spanFilter: initialHash.filter,
+    spanQuery: initialHash.q,
     jsonExpanded: false,
-    selectedEntryId: firstInteresting,
+    selectedEntryId: resolvedInitialSpan,
     badgeLabel: "evalvcr",
     copyStatus: "",
     ignoreResponseDiffs: false,
@@ -1908,7 +1934,22 @@ export function mountPlayground(root: HTMLElement): void {
       params.set("sample", state.activeSampleId);
     }
     params.set("tab", state.activeTab);
-    const next = `${location.pathname}?${params.toString()}${location.hash}`;
+    const defaultEntryId = pickDefaultEntry(state.artifact);
+    const hasFilterOrQuery =
+      state.spanFilter !== "all" || state.spanQuery.trim().length > 0;
+    const hashSpan =
+      state.selectedEntryId &&
+      (hasFilterOrQuery || state.selectedEntryId !== defaultEntryId)
+        ? state.selectedEntryId
+        : null;
+    const hash = serializeHashFilterState({
+      filter: state.spanFilter,
+      q: state.spanQuery,
+      span: hashSpan,
+    });
+    const next = `${location.pathname}?${params.toString()}${hash}`;
+    const current = `${location.pathname}${location.search}${location.hash}`;
+    if (next === current) return;
     try {
       history.replaceState(null, "", next);
     } catch {
@@ -2098,40 +2139,72 @@ export function mountPlayground(root: HTMLElement): void {
     }
   });
 
-  window.addEventListener("keydown", (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) {
-      return;
-    }
+  window.addEventListener("hashchange", () => {
+    const parsed = parseHashFilterState(window.location.hash);
+    const entries = getTimelineSummary(state.artifact).entries;
+    const visible = filterEntries(entries, parsed.filter, parsed.q);
+    state.spanFilter = parsed.filter;
+    state.spanQuery = parsed.q;
+    state.selectedEntryId =
+      parsed.span && entries.some((entry) => entry.id === parsed.span)
+        ? parsed.span
+        : resolveSelectedEntry(visible, state.selectedEntryId)?.id ??
+          pickDefaultEntry(state.artifact);
+    render();
+  });
 
+  window.addEventListener("keydown", (e) => {
     const target = e.target as HTMLElement | null;
     const isTyping =
       target?.tagName === "INPUT" ||
       target?.tagName === "TEXTAREA" ||
-      target?.isContentEditable;
+      target?.tagName === "SELECT" ||
+      Boolean(target?.isContentEditable);
+    const tablist = root.querySelector('[role="tablist"]');
+    const inTablist = Boolean(tablist && target && tablist.contains(target));
 
-    if (e.key === "Escape") {
-      if (target?.id === "span-search-input") {
-        state.spanQuery = "";
-        render();
-        return;
-      }
-      if (state.loaderOpen) {
-        state.loaderOpen = false;
-        render();
-        return;
-      }
-      if (!isTyping && state.spanQuery) {
-        state.spanQuery = "";
-        render();
-      }
+    const action = resolvePlaygroundShortcut({
+      key: e.key,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      isTyping,
+      targetId: target?.id,
+      inTablist,
+      loaderOpen: state.loaderOpen,
+      shortcutsOpen: state.shortcutsOpen,
+      activeTab: state.activeTab,
+      hasSpanQuery: state.spanQuery.length > 0,
+    });
+
+    if (action.type === "noop") return;
+
+    if (action.type === "clear-search") {
+      state.spanQuery = "";
+      render();
       return;
     }
 
-    if (state.loaderOpen || isTyping) {
+    if (action.type === "close-shortcuts") {
+      state.shortcutsOpen = false;
+      render();
       return;
     }
 
-    if (e.key === "/") {
+    if (action.type === "close-loader") {
+      state.loaderOpen = false;
+      render();
+      return;
+    }
+
+    if (action.type === "toggle-shortcuts") {
+      e.preventDefault();
+      state.shortcutsOpen = !state.shortcutsOpen;
+      render();
+      return;
+    }
+
+    if (action.type === "focus-search") {
       e.preventDefault();
       if (state.activeTab !== "timeline") {
         state.activeTab = "timeline";
@@ -2142,25 +2215,18 @@ export function mountPlayground(root: HTMLElement): void {
       return;
     }
 
-    if (e.key === "1" || e.key === "2" || e.key === "3" || e.key === "4") {
-      const order: ActiveTab[] = ["timeline", "diff", "findings", "export"];
-      const next = order[Number(e.key) - 1];
-      if (next && next !== state.activeTab) {
-        state.activeTab = next;
+    if (action.type === "switch-tab") {
+      if (action.tab !== state.activeTab) {
+        state.activeTab = action.tab;
         render();
       }
       return;
     }
 
-    if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "[" || e.key === "]") {
-      const tablist = root.querySelector('[role="tablist"]');
-      if (!tablist || !target || !tablist.contains(target)) {
-        return;
-      }
+    if (action.type === "cycle-tab") {
       const order: ActiveTab[] = ["timeline", "diff", "findings", "export"];
       const idx = order.indexOf(state.activeTab);
-      const step = e.key === "ArrowRight" || e.key === "]" ? 1 : -1;
-      const next = order[(idx + step + order.length) % order.length];
+      const next = order[(idx + action.step + order.length) % order.length];
       if (next && next !== state.activeTab) {
         e.preventDefault();
         state.activeTab = next;
@@ -2170,10 +2236,21 @@ export function mountPlayground(root: HTMLElement): void {
       return;
     }
 
-    if (
-      state.activeTab === "timeline" &&
-      (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "j" || e.key === "k")
-    ) {
+    if (action.type === "copy-selected-span") {
+      const visible = filterEntries(
+        getTimelineSummary(state.artifact).entries,
+        state.spanFilter,
+        state.spanQuery
+      );
+      const sel = resolveSelectedEntry(visible, state.selectedEntryId);
+      if (sel) {
+        e.preventDefault();
+        void copyText(formatJson(sel.detail), "Span JSON");
+      }
+      return;
+    }
+
+    if (action.type === "select-span") {
       const visible = filterEntries(
         getTimelineSummary(state.artifact).entries,
         state.spanFilter,
@@ -2183,8 +2260,11 @@ export function mountPlayground(root: HTMLElement): void {
       e.preventDefault();
       const current = resolveSelectedEntry(visible, state.selectedEntryId);
       const idx = current ? visible.findIndex((item) => item.id === current.id) : 0;
-      const step = e.key === "ArrowDown" || e.key === "j" ? 1 : -1;
-      const nextIdx = Math.min(visible.length - 1, Math.max(0, idx + step));
+      let nextIdx = idx;
+      if (action.target === "first") nextIdx = 0;
+      else if (action.target === "last") nextIdx = visible.length - 1;
+      else if (action.target === "next") nextIdx = Math.min(visible.length - 1, idx + 1);
+      else if (action.target === "prev") nextIdx = Math.max(0, idx - 1);
       const nextEntry = visible[nextIdx];
       if (nextEntry && nextEntry.id !== current?.id) {
         state.selectedEntryId = nextEntry.id;
@@ -2337,7 +2417,54 @@ export function mountPlayground(root: HTMLElement): void {
         ? activeEl.id
         : "";
 
+    const shortcutsModal = state.shortcutsOpen
+      ? `
+      <div class="shortcuts-backdrop" data-action="close-shortcuts">
+        <div
+          class="shortcuts-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="shortcuts-dialog-title"
+        >
+          <div class="shortcuts-head">
+            <div>
+              <h2 class="section-title" id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
+              <div class="section-hint">Client-only filter links stay in the URL hash (<code>#filter=&hellip;</code>) and never leave your browser.</div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-icon" data-action="close-shortcuts" aria-label="Close keyboard shortcuts">
+              ${ICONS.close}
+            </button>
+          </div>
+          <div class="shortcuts-groups">
+            ${(["Global", "Waterfall"] as const)
+              .map(
+                (scope) => `
+              <div class="shortcuts-group">
+                <div class="shortcuts-group-title">${scope}</div>
+                <ul class="shortcuts-list">
+                  ${KEYBOARD_SHORTCUTS.filter((item) => item.scope === scope)
+                    .map(
+                      (item) => `
+                    <li class="shortcuts-row">
+                      <span class="shortcuts-desc">${escapeHtml(item.description)}</span>
+                      <span class="shortcuts-keys">${item.keys.map((k) => `<kbd class="kbd">${escapeHtml(k)}</kbd>`).join(" ")}</span>
+                    </li>
+                  `
+                    )
+                    .join("")}
+                </ul>
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+    `
+      : "";
+
     root.innerHTML = `
+      ${shortcutsModal}
       <div class="drag-overlay" id="window-drag-overlay" aria-hidden="true">
         <div class="drag-overlay-card">
           <div class="dropzone-icon" style="margin:0 auto 10px">${ICONS.upload}</div>
@@ -2378,6 +2505,16 @@ export function mountPlayground(root: HTMLElement): void {
           <a class="nav-link" href="https://github.com/evalvcr/evalvcr" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository">
             ${ICONS.github} <span class="nav-link-label">GitHub</span>
           </a>
+          <button
+            type="button"
+            class="btn btn-icon"
+            data-action="toggle-shortcuts"
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+            aria-expanded="${state.shortcutsOpen ? "true" : "false"}"
+          >
+            <span class="kbd-btn-glyph" aria-hidden="true">?</span>
+          </button>
           <button type="button" class="btn btn-icon" data-action="toggle-theme" title="Toggle dark/light theme" aria-label="Toggle theme">
             ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
           </button>
@@ -2444,9 +2581,15 @@ export function mountPlayground(root: HTMLElement): void {
                 ${ICONS.share} PR &amp; Badge
               </button>
             </div>
-            <div class="kbd-hint" aria-hidden="true">
-              <span class="kbd">←</span><span class="kbd">→</span> views · <span class="kbd">↑</span><span class="kbd">↓</span> spans · <span class="kbd">/</span> filter · <span class="kbd">1</span>–<span class="kbd">4</span> views
-            </div>
+            <button
+              type="button"
+              class="kbd-hint kbd-hint-btn"
+              data-action="toggle-shortcuts"
+              title="View all keyboard shortcuts (?)"
+              aria-label="Open keyboard shortcuts cheat sheet"
+            >
+              <span class="kbd">↑</span><span class="kbd">↓</span> spans · <span class="kbd">/</span> filter · <span class="kbd">c</span> copy · <span class="kbd">?</span> shortcuts
+            </button>
           </div>
 
           <div id="workbench-panel" role="tabpanel" aria-labelledby="${state.activeTab === "diff" ? "tab-diff" : state.activeTab === "findings" ? "tab-findings" : state.activeTab === "export" ? "tab-export" : "tab-timeline"}">
@@ -2720,14 +2863,24 @@ export function mountPlayground(root: HTMLElement): void {
       });
     }
 
-    // Action buttons
-    root.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+    // Action buttons (plus modal backdrop click-to-dismiss)
+    root.querySelectorAll<HTMLElement>("[data-action]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
         const action = btn.dataset.action;
+        if (btn.classList.contains("shortcuts-backdrop") && e.target !== btn) {
+          return;
+        }
         if (action === "toggle-theme") {
           state.theme = state.theme === "dark" ? "light" : "dark";
           render();
+        } else if (action === "toggle-shortcuts") {
+          state.shortcutsOpen = !state.shortcutsOpen;
+          render();
+        } else if (action === "close-shortcuts") {
+          state.shortcutsOpen = false;
+          render();
         } else if (action === "toggle-loader") {
+          state.shortcutsOpen = false;
           state.loaderOpen = !state.loaderOpen;
           render();
         } else if (action === "load-pasted") {
