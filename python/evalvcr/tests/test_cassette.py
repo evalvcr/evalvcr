@@ -214,6 +214,8 @@ class TestCyclesRegression(unittest.TestCase):
             diff_values(cyclic_obj, {"n": 1, "self": "[CIRCULAR]"}),
             [{"path": "self", "expected": "[CIRCULAR]", "actual": "[CIRCULAR]"}],
         )
+        self.assertEqual(diff_values({2: "two"}, {"2": "two"}), [])
+        self.assertEqual(diff_values({2: "two"}, {"2": "three"}), [{"path": "2", "expected": "two", "actual": "three"}])
 
 
 if __name__ == "__main__":

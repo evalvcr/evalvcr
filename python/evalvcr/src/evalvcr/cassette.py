@@ -446,37 +446,39 @@ def _compare_diff_values(
 
     if isinstance(expected, dict) and isinstance(actual, dict):
         diffs = []
+        exp_by_str = {str(k): v for k, v in expected.items()}
+        act_by_str = {str(k): v for k, v in actual.items()}
         keys = sorted(
-            set(expected.keys()) | set(actual.keys()),
-            key=lambda key: str(key).encode("utf-16-be"),
+            set(exp_by_str.keys()) | set(act_by_str.keys()),
+            key=lambda key: key.encode("utf-16-be"),
         )
         exp_ancestors[id(expected)] = depth
         act_ancestors[id(actual)] = depth
         try:
             for key in keys:
-                next_path = f"{path}.{key}" if path else str(key)
-                exp_has = key in expected
-                act_has = key in actual
+                next_path = f"{path}.{key}" if path else key
+                exp_has = key in exp_by_str
+                act_has = key in act_by_str
                 if not exp_has:
                     diffs.append(
                         {
                             "path": next_path,
                             "expected": None,
-                            "actual": _diff_side(actual[key], act_ancestors),
+                            "actual": _diff_side(act_by_str[key], act_ancestors),
                         }
                     )
                 elif not act_has:
                     diffs.append(
                         {
                             "path": next_path,
-                            "expected": _diff_side(expected[key], exp_ancestors),
+                            "expected": _diff_side(exp_by_str[key], exp_ancestors),
                             "actual": None,
                         }
                     )
                 else:
                     diffs.extend(
                         _compare_diff_values(
-                            expected[key], actual[key], next_path, exp_ancestors, act_ancestors, depth + 1
+                            exp_by_str[key], act_by_str[key], next_path, exp_ancestors, act_ancestors, depth + 1
                         )
                     )
         finally:
