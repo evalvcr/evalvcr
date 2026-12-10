@@ -39,6 +39,14 @@ class TestCLI(unittest.TestCase):
         version = proc.stdout.strip().removeprefix("evalvcr ")
         self.assertIn(f'version = "{version}"', pyproject)
 
+    def test_run_help_describes_filter_matching(self) -> None:
+        proc = _run_cli("run", "--help")
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        help_text = " ".join(proc.stdout.split())
+        self.assertIn("substring or glob", help_text)
+        self.assertIn("suite name, file path, or case name", help_text)
+        self.assertIn("case-insensitive", help_text)
+
     def test_missing_path_returns_exit_2_without_traceback(self) -> None:
         proc = _run_cli("inspect", "./definitely-not-existing-path.json")
         self.assertEqual(proc.returncode, 2)
