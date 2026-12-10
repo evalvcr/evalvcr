@@ -355,10 +355,21 @@ def sanitize_cassette_name(name: str) -> str:
 
 
 def _diff_side(value: Any, ancestors: set[int]) -> Any:
-    """Replace only an ancestor cycle. Original keys and non-JSON values stay."""
-    if isinstance(value, (list, tuple, dict)) and id(value) in ancestors:
+    """Recursively replace ancestor cycles with [CIRCULAR] while keeping other values."""
+    if not isinstance(value, (list, tuple, dict)):
+        return value
+    identity = id(value)
+    if identity in ancestors:
         return "[CIRCULAR]"
-    return value
+    ancestors.add(identity)
+    try:
+        if isinstance(value, list):
+            return [_diff_side(item, ancestors) for item in value]
+        if isinstance(value, tuple):
+            return tuple(_diff_side(item, ancestors) for item in value)
+        return {k: _diff_side(v, ancestors) for k, v in value.items()}
+    finally:
+        ancestors.remove(identity)
 
 
 def diff_values(expected: Any, actual: Any, path: str = "") -> list[dict[str, Any]]:
@@ -372,8 +383,14 @@ def _compare_diff_values(
     exp_ancestors: set[int],
     act_ancestors: set[int],
 ) -> list[dict[str, Any]]:
-    expected = _diff_side(expected, exp_ancestors)
-    actual = _diff_side(actual, act_ancestors)
+    exp_cycle = isinstance(expected, (list, tuple, dict)) and id(expected) in exp_ancestors
+    act_cycle = isinstance(actual, (list, tuple, dict)) and id(actual) in act_ancestors
+    if exp_cycle or act_cycle:
+        safe_exp = "[CIRCULAR]" if exp_cycle else _diff_side(expected, exp_ancestors)
+        safe_act = "[CIRCULAR]" if act_cycle else _diff_side(actual, act_ancestors)
+        if canonical_json(safe_exp) == canonical_json(safe_act):
+            return []
+        return [{"path": path or "<root>", "expected": safe_exp, "actual": safe_act}]
     if (
         expected is not _MISSING
         and actual is not _MISSING
@@ -467,8 +484,8 @@ def _compare_diff_values(
     return [
         {
             "path": path or "<root>",
-            "expected": None if expected is _MISSING else expected,
-            "actual": None if actual is _MISSING else actual,
+            "expected": None if expected is _MISSING else _diff_side(expected, exp_ancestors),
+            "actual": None if actual is _MISSING else _diff_side(actual, act_ancestors),
         }
     ]
 

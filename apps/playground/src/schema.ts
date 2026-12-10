@@ -102,13 +102,31 @@ export function canonicalJson(value: unknown): string {
   return serializeCanonical(value, new WeakSet<object>());
 }
 
-function collectNonFinite(value: unknown, errors: string[], path = "$", seen = new WeakSet<object>()): void {
-  if (typeof value === "number" && !Number.isFinite(value)) {
-    errors.push(`${path} must be a finite number`);
-  } else if (value !== null && typeof value === "object" && !seen.has(value)) {
+function collectNonFinite(root: unknown, errors: string[]): void {
+  const seen = new WeakSet<object>();
+  const stack: Array<[unknown, string]> = [[root, "$"]];
+  while (stack.length > 0) {
+    const [value, path] = stack.pop()!;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        errors.push(`${path} must be a finite number`);
+      }
+      continue;
+    }
+    if (value === null || typeof value !== "object" || seen.has(value)) {
+      continue;
+    }
     seen.add(value);
-    for (const key of Object.keys(value)) {
-      collectNonFinite((value as Record<string, unknown>)[key], errors, `${path}.${key}`, seen);
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i -= 1) {
+        stack.push([value[i], `${path}[${i}]`]);
+      }
+    } else {
+      const keys = Object.keys(value);
+      for (let i = keys.length - 1; i >= 0; i -= 1) {
+        const key = keys[i]!;
+        stack.push([(value as Record<string, unknown>)[key], `${path}.${key}`]);
+      }
     }
   }
 }
@@ -640,10 +658,31 @@ export function parseArtifactJson(
   };
 }
 
-function safeDiffSide(value: unknown, ancestors: WeakSet<object>): unknown {
-  return typeof value === "object" && value !== null && ancestors.has(value)
-    ? "[CIRCULAR]"
-    : value;
+function sanitizeDiffValue(value: unknown, ancestors: WeakSet<object>): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  if (ancestors.has(value)) return "[CIRCULAR]";
+  if (value instanceof Date) return value;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeDiffValue(item, ancestors));
+    }
+    if (isPlainObject(value)) {
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(value)) {
+        Object.defineProperty(out, key, {
+          value: sanitizeDiffValue(value[key], ancestors),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return out;
+    }
+    return value;
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 export function diffValues(
@@ -664,13 +703,12 @@ function compareDiffValues(
   const expCycle = typeof expected === "object" && expected !== null && expectedAncestors.has(expected);
   const actCycle = typeof actual === "object" && actual !== null && actualAncestors.has(actual);
   if (expCycle || actCycle) {
-    return compareDiffValues(
-      expCycle ? "[CIRCULAR]" : expected,
-      actCycle ? "[CIRCULAR]" : actual,
-      path,
-      new WeakSet(),
-      new WeakSet()
-    );
+    const safeExp = expCycle ? "[CIRCULAR]" : sanitizeDiffValue(expected, expectedAncestors);
+    const safeAct = actCycle ? "[CIRCULAR]" : sanitizeDiffValue(actual, actualAncestors);
+    if (canonicalJson(safeExp) === canonicalJson(safeAct)) {
+      return [];
+    }
+    return [{ path: path || "<root>", expected: safeExp, actual: safeAct }];
   }
   if (canonicalJson(expected) === canonicalJson(actual)) {
     return [];
@@ -695,12 +733,12 @@ function compareDiffValues(
           diffs.push({
             path: `${path}[${i}]`,
             expected: undefined,
-            actual: safeDiffSide(actual[i], actualAncestors),
+            actual: sanitizeDiffValue(actual[i], actualAncestors),
           });
         } else if (i >= actual.length) {
           diffs.push({
             path: `${path}[${i}]`,
-            expected: safeDiffSide(expected[i], expectedAncestors),
+            expected: sanitizeDiffValue(expected[i], expectedAncestors),
             actual: undefined,
           });
         } else {
@@ -731,9 +769,9 @@ function compareDiffValues(
           typeof actual[key] !== "symbol";
         if (!expHas && !actHas) continue;
         if (!expHas) {
-          diffs.push({ path: nextPath, expected: undefined, actual: safeDiffSide(actual[key], actualAncestors) });
+          diffs.push({ path: nextPath, expected: undefined, actual: sanitizeDiffValue(actual[key], actualAncestors) });
         } else if (!actHas) {
-          diffs.push({ path: nextPath, expected: safeDiffSide(expected[key], expectedAncestors), actual: undefined });
+          diffs.push({ path: nextPath, expected: sanitizeDiffValue(expected[key], expectedAncestors), actual: undefined });
         } else {
           diffs.push(
             ...compareDiffValues(expected[key], actual[key], nextPath, expectedAncestors, actualAncestors)
@@ -743,7 +781,11 @@ function compareDiffValues(
       return diffs;
     }
 
-    return [{ path: path || "<root>", expected, actual }];
+    return [{
+      path: path || "<root>",
+      expected: sanitizeDiffValue(expected, expectedAncestors),
+      actual: sanitizeDiffValue(actual, actualAncestors),
+    }];
   } finally {
     if (typeof expected === "object" && expected !== null) expectedAncestors.delete(expected);
     if (typeof actual === "object" && actual !== null) actualAncestors.delete(actual);

@@ -190,6 +190,16 @@ class TestCyclesRegression(unittest.TestCase):
         shared = {"x": 1}
         self.assertNotIn("CIRCULAR", canonical_json([shared, shared]))
 
+        a_cycle: dict[str, object] = {}
+        a_cycle["self"] = a_cycle
+        b_cycle: dict[str, object] = {}
+        c_cycle: dict[str, object] = {}
+        b_cycle["self"] = c_cycle
+        c_cycle["self"] = b_cycle
+        nested_diffs = diff_values(a_cycle, b_cycle)
+        self.assertEqual(nested_diffs, [{"path": "self", "expected": "[CIRCULAR]", "actual": {"self": "[CIRCULAR]"}}])
+        json.dumps(nested_diffs)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,7 +40,11 @@ export function normalizeSarifUri(rawFile) {
   }
   const segments = target.split("/");
   if (segments.includes("..")) return SARIF_URI_DEFAULT;
-  return segments.filter((part) => part !== "" && part !== ".").join("/") || SARIF_URI_DEFAULT;
+  const result = segments.filter((part) => part !== "" && part !== ".").join("/");
+  if (!result || /^[a-zA-Z]:/.test(result) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(result)) {
+    return SARIF_URI_DEFAULT;
+  }
+  return result;
 }
 
 function severityRank(level) {

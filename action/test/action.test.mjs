@@ -665,6 +665,7 @@ test("normalizeSarifUri rejects unsafe or ambiguous paths and normalizes safe pa
     "C:foo", "D:relative", "C:/foreign/file.json", "C:\\\\foreign\\\\file.json",
     "\\\\\\\\server\\\\share\\\\file.json", "//server/share/file.json", "../outside.json",
     "https://example.com/x", "file:///tmp/x", "javascript:alert(1)",
+    "././file:/etc/passwd", "./C:relative",
     "a/../b", "a\0b", "a\rb", "a\nb", "\\\\rooted\\\\x",
     resolve(process.cwd(), "..", "outside.json"),
   ]) assert.equal(normalizeSarifUri(input), fallback, JSON.stringify(input));

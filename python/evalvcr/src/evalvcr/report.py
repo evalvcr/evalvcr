@@ -231,14 +231,17 @@ def _sarif_artifact_uri(raw: Any) -> str:
     if path.is_absolute():
         try:
             normalized = path.resolve().relative_to(Path.cwd().resolve()).as_posix()
-        except (ValueError, OSError):
+        except (ValueError, OSError, RuntimeError):
             return fallback
     if normalized.startswith("/") or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", normalized):
         return fallback
     if ".." in normalized.split("/"):
         return fallback
     parts = [part for part in normalized.split("/") if part and part != "."]
-    return "/".join(parts) or fallback
+    result = "/".join(parts)
+    if not result or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", result):
+        return fallback
+    return result
 
 
 def to_sarif(report: dict[str, Any]) -> dict[str, Any]:

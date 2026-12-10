@@ -1090,6 +1090,22 @@ describe("canonical edge cases", () => {
     const diffs = diffValues({ value: 1 }, cyclicExtra);
     expect(diffs).toEqual([{ path: "loop", expected: undefined, actual: "[CIRCULAR]" }]);
     expect(() => JSON.stringify(diffs)).not.toThrow();
+
+    const aCycle: Record<string, unknown> = {};
+    aCycle.self = aCycle;
+    const bCycle: Record<string, unknown> = {};
+    const cCycle: Record<string, unknown> = {};
+    bCycle.self = cCycle;
+    cCycle.self = bCycle;
+    const nested = diffValues(aCycle, bCycle);
+    expect(nested).toEqual([{ path: "self", expected: "[CIRCULAR]", actual: { self: "[CIRCULAR]" } }]);
+    expect(() => JSON.stringify(nested)).not.toThrow();
+
+    let deep: unknown = 1;
+    for (let i = 0; i < 10_000; i += 1) deep = [deep];
+    const deepCassette = structuredClone(SAMPLE_CASSETTE_MCP_LLM) as unknown as Record<string, unknown>;
+    deepCassette.metadata = { deep };
+    expect(validateCassetteV1(deepCassette).valid).toBe(true);
   });
   it("rejects nested non-finite numbers across cassette, report, and diff validators", () => {
     const cassette = structuredClone(SAMPLE_CASSETTE_MCP_LLM) as unknown as Record<string, unknown>;
@@ -1127,6 +1143,7 @@ describe("canonical edge cases", () => {
       "C:relative",
       "https://example.com/a.json",
       "javascript:alert(1)",
+      "././file:/etc/passwd",
       "\\\\server\\share\\file.json",
       "/rooted/file.json",
       "bad/\u0000file.json",

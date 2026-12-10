@@ -62,13 +62,31 @@ export function canonicalJson(value: unknown): string {
   return serializeCanonical(value, new WeakSet<object>());
 }
 
-function collectNonFinite(value: unknown, errors: string[], path = "$", seen = new WeakSet<object>()): void {
-  if (typeof value === "number" && !Number.isFinite(value)) {
-    errors.push(`${path} must be a finite number`);
-  } else if (value !== null && typeof value === "object" && !seen.has(value)) {
+function collectNonFinite(root: unknown, errors: string[]): void {
+  const seen = new WeakSet<object>();
+  const stack: Array<[unknown, string]> = [[root, "$"]];
+  while (stack.length > 0) {
+    const [value, path] = stack.pop()!;
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) {
+        errors.push(`${path} must be a finite number`);
+      }
+      continue;
+    }
+    if (value === null || typeof value !== "object" || seen.has(value)) {
+      continue;
+    }
     seen.add(value);
-    for (const key of Object.keys(value)) {
-      collectNonFinite((value as Record<string, unknown>)[key], errors, `${path}.${key}`, seen);
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i -= 1) {
+        stack.push([value[i], `${path}[${i}]`]);
+      }
+    } else {
+      const keys = Object.keys(value);
+      for (let i = keys.length - 1; i >= 0; i -= 1) {
+        const key = keys[i]!;
+        stack.push([(value as Record<string, unknown>)[key], `${path}.${key}`]);
+      }
     }
   }
 }

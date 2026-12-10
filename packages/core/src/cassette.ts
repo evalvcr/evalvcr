@@ -131,10 +131,31 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function safeDiffSide(value: unknown, ancestors: WeakSet<object>): unknown {
-  return typeof value === "object" && value !== null && ancestors.has(value)
-    ? "[CIRCULAR]"
-    : value;
+function sanitizeDiffValue(value: unknown, ancestors: WeakSet<object>): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  if (ancestors.has(value)) return "[CIRCULAR]";
+  if (value instanceof Date) return value;
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeDiffValue(item, ancestors));
+    }
+    if (isPlainObject(value)) {
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(value)) {
+        Object.defineProperty(out, key, {
+          value: sanitizeDiffValue(value[key], ancestors),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return out;
+    }
+    return value;
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 export function diffValues(
@@ -149,7 +170,12 @@ function compareDiffValues(expected: unknown, actual: unknown, path: string, exp
   const expCycle = typeof expected === "object" && expected !== null && expectedAncestors.has(expected);
   const actCycle = typeof actual === "object" && actual !== null && actualAncestors.has(actual);
   if (expCycle || actCycle) {
-    return compareDiffValues(expCycle ? "[CIRCULAR]" : expected, actCycle ? "[CIRCULAR]" : actual, path, new WeakSet(), new WeakSet());
+    const safeExp = expCycle ? "[CIRCULAR]" : sanitizeDiffValue(expected, expectedAncestors);
+    const safeAct = actCycle ? "[CIRCULAR]" : sanitizeDiffValue(actual, actualAncestors);
+    if (canonicalJson(safeExp) === canonicalJson(safeAct)) {
+      return [];
+    }
+    return [{ path: path || "<root>", expected: safeExp, actual: safeAct }];
   }
   if (canonicalJson(expected) === canonicalJson(actual)) {
     return [];
@@ -173,12 +199,12 @@ function compareDiffValues(expected: unknown, actual: unknown, path: string, exp
         diffs.push({
           path: `${path}[${i}]`,
           expected: undefined,
-          actual: safeDiffSide(actual[i], actualAncestors),
+          actual: sanitizeDiffValue(actual[i], actualAncestors),
         });
       } else if (i >= actual.length) {
         diffs.push({
           path: `${path}[${i}]`,
-          expected: safeDiffSide(expected[i], expectedAncestors),
+          expected: sanitizeDiffValue(expected[i], expectedAncestors),
           actual: undefined,
         });
       } else {
@@ -199,9 +225,9 @@ function compareDiffValues(expected: unknown, actual: unknown, path: string, exp
       const actHas = Object.prototype.hasOwnProperty.call(actual, key) && actual[key] !== undefined && typeof actual[key] !== "function" && typeof actual[key] !== "symbol";
       if (!expHas && !actHas) continue;
       if (!expHas) {
-        diffs.push({ path: nextPath, expected: undefined, actual: safeDiffSide(actual[key], actualAncestors) });
+        diffs.push({ path: nextPath, expected: undefined, actual: sanitizeDiffValue(actual[key], actualAncestors) });
       } else if (!actHas) {
-        diffs.push({ path: nextPath, expected: safeDiffSide(expected[key], expectedAncestors), actual: undefined });
+        diffs.push({ path: nextPath, expected: sanitizeDiffValue(expected[key], expectedAncestors), actual: undefined });
       } else {
         diffs.push(...compareDiffValues(expected[key], actual[key], nextPath, expectedAncestors, actualAncestors));
       }
@@ -209,7 +235,11 @@ function compareDiffValues(expected: unknown, actual: unknown, path: string, exp
     return diffs;
   }
 
-  return [{ path: path || "<root>", expected, actual }];
+  return [{
+    path: path || "<root>",
+    expected: sanitizeDiffValue(expected, expectedAncestors),
+    actual: sanitizeDiffValue(actual, actualAncestors),
+  }];
   } finally {
     if (typeof expected === "object" && expected !== null) expectedAncestors.delete(expected);
     if (typeof actual === "object" && actual !== null) actualAncestors.delete(actual);

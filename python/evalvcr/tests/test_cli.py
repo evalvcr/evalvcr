@@ -440,6 +440,8 @@ class TestSarifPathRegression(unittest.TestCase):
             "../secret",
             "a/../secret",
             "https://example.com/x",
+            "././file:/etc/passwd",
+            "./C:relative",
             "C:relative",
             "\\root",
             "//server/share",
@@ -454,6 +456,16 @@ class TestSarifPathRegression(unittest.TestCase):
         self.assertEqual(uris[:4], [".evalvcr/a..b", "ok/file", "folder/case.json", "inside.txt"])
         self.assertTrue(all(uri == "evalvcr.report.json" for uri in uris[4:-1]))
         self.assertEqual(run["tool"]["driver"]["rules"][0]["defaultConfiguration"]["level"], "error")
+
+    def test_symlink_loop_runtime_error_falls_back(self) -> None:
+        from unittest.mock import patch
+        from evalvcr.report import _sarif_artifact_uri
+
+        with patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop")):
+            self.assertEqual(
+                _sarif_artifact_uri(str(Path.cwd() / "loop.txt")),
+                "evalvcr.report.json",
+            )
 
 
 if __name__ == "__main__":

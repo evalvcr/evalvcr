@@ -140,6 +140,7 @@ describe("reporters", () => {
       ["C:relative", fallback], ["Z:\\foreign\\file", fallback],
       ["\\rooted\\file", fallback], ["\\\\server\\share", fallback],
       ["https://example.com/file", fallback], ["file:relative", fallback],
+      ["././file:/etc/passwd", fallback], ["./C:relative", fallback],
       ["safe/\u0000file", fallback], ["safe/\nfile", fallback], [".", fallback],
     ];
     for (const [file, expected] of cases) {

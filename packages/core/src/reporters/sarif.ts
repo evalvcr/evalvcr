@@ -32,7 +32,9 @@ export function normalizeSarifUri(rawFile?: unknown): string {
   }
   target = target.replace(/\\/g, "/");
   if (/^[a-zA-Z]:/.test(target) || target.startsWith("/") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)) return fallback;
-  return target.split("/").filter((part) => part && part !== ".").join("/") || fallback;
+  const normalized = target.split("/").filter((part) => part && part !== ".").join("/");
+  if (!normalized || /^[a-zA-Z]:/.test(normalized) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalized)) return fallback;
+  return normalized;
 }
 
 export interface SarifLog {
