@@ -280,9 +280,10 @@ describe("OpenAI & Anthropic streaming VCR replay", () => {
     });
   });
 
-  it("replays a TypeScript-recorded OpenAI stream strictly in Python wrap_client", async () => {
-    const pyExe = findPython();
-    if (!pyExe) return;
+  it.skipIf(!findPython())(
+    "replays a TypeScript-recorded OpenAI stream strictly in Python wrap_client",
+    async () => {
+    const pyExe = findPython()!;
 
     const dir = makeTempDir();
     await withVCR({ name: "stream-interop", cassetteDir: dir, mode: "record" }, async (vcr) => {
@@ -330,9 +331,10 @@ describe("OpenAI & Anthropic streaming VCR replay", () => {
     expect(chunks.map((c) => c.choices[0]!.delta.content).join("")).toBe("cross-lang");
   }, 15_000);
 
-  it("maintains bidirectional strict HTTP streaming interop between TS createVCRFetch and Python wrap_async_http_client", async () => {
-    const pyExe = findPython();
-    if (!pyExe) return;
+  it.skipIf(!findPython())(
+    "maintains bidirectional strict HTTP streaming interop between TS createVCRFetch and Python wrap_async_http_client",
+    async () => {
+    const pyExe = findPython()!;
 
     const dir = makeTempDir();
     const url = "https://api.example.com/v1/events";
