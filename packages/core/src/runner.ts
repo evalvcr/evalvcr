@@ -25,6 +25,7 @@ import type {
   ReportCaseV1,
   ReportStatus,
   ReportSuiteV1,
+  ReportTrialDriftV1,
   ReportTrialV1,
   ReportV1,
   ScorerResultV1,
@@ -638,6 +639,7 @@ export async function runEvals(
 
         let output: unknown = undefined;
         let trialError: string | undefined;
+        let trialDrift: ReportTrialDriftV1 | undefined;
         let isCassetteErr = false;
         const scorerResults: ScorerResultV1[] = [];
 
@@ -705,6 +707,29 @@ export async function runEvals(
           ) {
             isCassetteErr = true;
             hasCassetteFailure = true;
+            const drift: ReportTrialDriftV1 = {};
+            const cleanCassette = scrubText(err.cassetteName);
+            if (cleanCassette) {
+              drift.cassette = cleanCassette;
+            }
+            if (
+              err instanceof CassetteDriftError &&
+              typeof err.seq === "number" &&
+              Number.isSafeInteger(err.seq) &&
+              err.seq >= 0
+            ) {
+              drift.seq = err.seq;
+            }
+            const rawFirstPath = err.diffs?.[0]?.path;
+            if (typeof rawFirstPath === "string" && rawFirstPath.length > 0) {
+              const cleanPath = scrubText(rawFirstPath);
+              if (cleanPath) {
+                drift.firstDiffPath = cleanPath;
+              }
+            }
+            if (Object.keys(drift).length > 0) {
+              trialDrift = drift;
+            }
           } else {
             hasUnhandledException = true;
           }
@@ -790,6 +815,7 @@ export async function runEvals(
           durationMs: trialDurationMs,
           output,
           ...(trialError !== undefined ? { error: trialError } : {}),
+          ...(trialDrift !== undefined ? { drift: trialDrift } : {}),
           scores: scorerResults,
           traces: spans,
           ...(usageTracker.hasUsage

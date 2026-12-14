@@ -117,6 +117,7 @@ evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--ou
 `--format junit` (on `run` and `export`) writes a `<testsuites>` document that CI test reporters understand (GitHub test summaries, GitLab, Jenkins, Azure DevOps). TypeScript and Python emit identical bytes.
 
 - Each suite is a `<testsuite>` (`file` attribute = eval file) and each case a `<testcase>`. A failed case carries a `<failure type="evalvcr.case">` with the trial error or the score and threshold, plus per-trial scorer scores.
+- When a case fails due to `CassetteDriftError` or `CassetteMissError`, the `<testcase>` also emits a `<properties>` block before `<failure>` with `evalvcr.cassette`, `evalvcr.seq` (strict drift sequence index), and `evalvcr.firstDiffPath` (scrubbed first field-level diff path, when available).
 - Findings go in an extra `evalvcr.findings` suite, one `<testcase>` per finding. `error` and `warning` findings are `<failure>` elements; `info` findings pass and keep their text in `<system-out>`.
 - Times are in seconds with three decimals. The exit code is unchanged (`0`/`1`/`2`), so `--fail-on` still decides whether the job fails.
 - Because `warning` findings are `<failure>` elements, a CI JUnit parser can mark the job red even when the CLI exits `0` (for example with the default `--fail-on error`).

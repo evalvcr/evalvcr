@@ -881,4 +881,33 @@ print("PY_RECORD_NORM_OK")`,
     expect(tsSummary.schemaVersion).toBe("evalvcr.verify.v1");
     expect(pySummary).toEqual(tsSummary);
   });
+
+  it("exports byte-identical JUnit drift <properties> across TypeScript and Python CLIs", () => {
+    const cliEntry = resolve(repoRoot, "packages/core/dist/cli.js");
+    const driftReportPath = resolve(repoRoot, "packages/core/test/fixtures/junit/drift-report.json");
+    const dir = makeTempDir();
+    const tsOut = join(dir, "ts-drift.xml");
+    const pyOut = join(dir, "py-drift.xml");
+
+    const tsExport = spawnSync(
+      process.execPath,
+      [cliEntry, "export", driftReportPath, "--format", "junit", "--output", tsOut],
+      { cwd: repoRoot, encoding: "utf8" }
+    );
+    expect(tsExport.status, tsExport.stderr).toBe(0);
+
+    const pyExport = runPython([
+      "-m",
+      "evalvcr",
+      "export",
+      driftReportPath,
+      "--format",
+      "junit",
+      "--output",
+      pyOut,
+    ]);
+    expect(pyExport.status, pyExport.stderr).toBe(0);
+
+    expect(readFileSync(pyOut)).toEqual(readFileSync(tsOut));
+  });
 });

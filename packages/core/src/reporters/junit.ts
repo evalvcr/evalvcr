@@ -10,6 +10,7 @@
 // missing, the same way in both runtimes, so a hand-edited or partial
 // ReportV1 never crashes `export` or makes the two outputs diverge.
 
+import { scrubText } from "../scrub.js";
 import type { ReportV1 } from "../types.js";
 
 const FINDINGS_SUITE = "evalvcr.findings";
@@ -40,6 +41,12 @@ function num(value: unknown): number {
 
 function int(value: unknown): string {
   return typeof value === "number" && Number.isSafeInteger(value) ? String(value) : "0";
+}
+
+function nonNegInt(value: unknown): string {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? String(value)
+    : "";
 }
 
 function escapeXml(value: unknown): string {
@@ -82,6 +89,119 @@ function seconds(ms: unknown): string {
 
 function isFailingFinding(finding: Obj): boolean {
   return finding.severity === "error" || finding.severity === "warning";
+}
+
+function parseDriftErrorText(errText: string): {
+  cassette: string;
+  seq: string;
+  firstDiffPath: string;
+} {
+  const strictPrefix = 'Cassette strict drift in "';
+  if (errText.startsWith(strictPrefix)) {
+    const endQuote = errText.indexOf('"', strictPrefix.length);
+    if (endQuote > strictPrefix.length) {
+      const cassette = errText.slice(strictPrefix.length, endQuote);
+      const rest = errText.slice(endQuote + 1);
+      let seq = "";
+      let firstDiffPath = "";
+      const seqMarker = " at seq=";
+      if (rest.startsWith(seqMarker)) {
+        let digitEnd = seqMarker.length;
+        while (digitEnd < rest.length) {
+          const code = rest.charCodeAt(digitEnd);
+          if (code < 48 || code > 57) break;
+          digitEnd += 1;
+        }
+        if (digitEnd > seqMarker.length) {
+          const parsed = Number(rest.slice(seqMarker.length, digitEnd));
+          if (Number.isSafeInteger(parsed)) {
+            seq = String(parsed);
+          }
+          const afterSeq = rest.slice(digitEnd);
+          if (afterSeq.startsWith(": ")) {
+            const detail = afterSeq.slice(2);
+            const expIdx = detail.indexOf(": expected=");
+            if (expIdx > 0) {
+              firstDiffPath = detail.slice(0, expIdx);
+            }
+          }
+        }
+      }
+      return { cassette, seq, firstDiffPath };
+    }
+  }
+
+  const missPrefix = 'Cassette miss in "';
+  if (errText.startsWith(missPrefix)) {
+    const endQuote = errText.indexOf('"', missPrefix.length);
+    if (endQuote > missPrefix.length) {
+      const cassette = errText.slice(missPrefix.length, endQuote);
+      const rest = errText.slice(endQuote + 1);
+      let firstDiffPath = "";
+      const fpEnd = rest.indexOf("]: ");
+      if (fpEnd >= 0) {
+        const detail = rest.slice(fpEnd + 3);
+        const expIdx = detail.indexOf(": expected=");
+        if (expIdx > 0) {
+          firstDiffPath = detail.slice(0, expIdx);
+        }
+      }
+      return { cassette, seq: "", firstDiffPath };
+    }
+  }
+
+  return { cassette: "", seq: "", firstDiffPath: "" };
+}
+
+function caseDriftProperties(testCase: Obj): string {
+  const trials = objects(testCase.trials);
+  let cassette = "";
+  let seq = "";
+  let firstDiffPath = "";
+
+  for (const trial of trials) {
+    if (!isObj(trial.drift)) continue;
+    const rawCassette = text(trial.drift.cassette);
+    const c = rawCassette ? scrubText(rawCassette) : "";
+    const s = nonNegInt(trial.drift.seq);
+    const rawPath = text(trial.drift.firstDiffPath);
+    const p = rawPath ? scrubText(rawPath) : "";
+    if (c || s || p) {
+      const fallbackPath = text(testCase.cassettePath);
+      cassette = c || (fallbackPath ? scrubText(fallbackPath) : "");
+      seq = s;
+      firstDiffPath = p;
+      break;
+    }
+  }
+
+  if (!cassette && !seq && !firstDiffPath) {
+    for (const trial of trials) {
+      const parsed = parseDriftErrorText(text(trial.error));
+      const c = parsed.cassette ? scrubText(parsed.cassette) : "";
+      const s = parsed.seq;
+      const p = parsed.firstDiffPath ? scrubText(parsed.firstDiffPath) : "";
+      if (c || s || p) {
+        cassette = c;
+        seq = s;
+        firstDiffPath = p;
+        break;
+      }
+    }
+  }
+
+  const props: Array<[string, string]> = [];
+  if (cassette) props.push(["evalvcr.cassette", cassette]);
+  if (seq) props.push(["evalvcr.seq", seq]);
+  if (firstDiffPath) props.push(["evalvcr.firstDiffPath", firstDiffPath]);
+  if (props.length === 0) return "";
+
+  let out = "      <properties>\n";
+  for (const [name, value] of props) {
+    out += `        <property name="${name}" value="${escapeAttr(value)}"/>\n`;
+  }
+  out += "      </properties>\n";
+  return out;
 }
 
 function caseFailure(testCase: Obj, threshold: unknown): string {
@@ -156,7 +276,7 @@ export function toJunit(report: ReportV1): string {
       if (testCase.passed === true) {
         out += `${open}/>\n`;
       } else {
-        out += `${open}>\n${caseFailure(testCase, suite.threshold)}    </testcase>\n`;
+        out += `${open}>\n${caseDriftProperties(testCase)}${caseFailure(testCase, suite.threshold)}    </testcase>\n`;
       }
     }
     out += "  </testsuite>\n";

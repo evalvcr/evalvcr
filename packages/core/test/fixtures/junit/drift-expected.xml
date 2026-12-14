@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="evalvcr" tests="6" failures="5" errors="0" time="0.250">
+  <testsuite name="DriftSuite" tests="6" failures="5" errors="0" skipped="0" time="0.250" file="evals/drift.eval.ts">
+    <testcase name="passing-case" classname="DriftSuite" time="0.050"/>
+    <testcase name="strict-drift-structured" classname="DriftSuite" time="0.040">
+      <properties>
+        <property name="evalvcr.cassette" value="agent--weather"/>
+        <property name="evalvcr.seq" value="0"/>
+        <property name="evalvcr.firstDiffPath" value="body.users[&quot;[REDACTED:PII]&quot;].tool_call_id"/>
+      </properties>
+      <failure type="evalvcr.case" message="Trial error: Cassette strict drift in &quot;agent--weather&quot; at seq=0: body.users[&quot;[REDACTED:PII]&quot;].tool_call_id: expected=&quot;call_1&quot; actual=&quot;call_2&quot;">trial 0: score=0.0000
+  error: Cassette strict drift in &quot;agent--weather&quot; at seq=0: body.users[&quot;[REDACTED:PII]&quot;].tool_call_id: expected=&quot;call_1&quot; actual=&quot;call_2&quot;</failure>
+    </testcase>
+    <testcase name="replay-miss-structured" classname="DriftSuite" time="0.040">
+      <properties>
+        <property name="evalvcr.cassette" value="agent--search"/>
+        <property name="evalvcr.firstDiffPath" value="mcp.params.arguments.city"/>
+      </properties>
+      <failure type="evalvcr.case" message="Trial error: Cassette miss in &quot;agent--search&quot; for mcp.stdio (search) target &quot;stdio://search&quot; [fingerprint=0000000000000000000000000000000000000000000000000000000000000000]: mcp.params.arguments.city: expected=&quot;Tokyo&quot; actual=&quot;Osaka&quot;">trial 0: score=0.0000
+  error: Cassette miss in &quot;agent--search&quot; for mcp.stdio (search) target &quot;stdio://search&quot; [fingerprint=0000000000000000000000000000000000000000000000000000000000000000]: mcp.params.arguments.city: expected=&quot;Tokyo&quot; actual=&quot;Osaka&quot;</failure>
+    </testcase>
+    <testcase name="legacy-strict-drift-error" classname="DriftSuite" time="0.040">
+      <properties>
+        <property name="evalvcr.cassette" value="legacy-agent"/>
+        <property name="evalvcr.seq" value="2"/>
+        <property name="evalvcr.firstDiffPath" value="body.messages[1].tool_call_id"/>
+      </properties>
+      <failure type="evalvcr.case" message="Trial error: Cassette strict drift in &quot;legacy-agent&quot; at seq=2: body.messages[1].tool_call_id: expected=&quot;call_1&quot; actual=&quot;call_2&quot;">trial 0: score=0.0000
+  error: Cassette strict drift in &quot;legacy-agent&quot; at seq=2: body.messages[1].tool_call_id: expected=&quot;call_1&quot; actual=&quot;call_2&quot;</failure>
+    </testcase>
+    <testcase name="legacy-miss-error" classname="DriftSuite" time="0.040">
+      <properties>
+        <property name="evalvcr.cassette" value="legacy-miss"/>
+        <property name="evalvcr.firstDiffPath" value="mcp.params.city"/>
+      </properties>
+      <failure type="evalvcr.case" message="Trial error: Cassette miss in &quot;legacy-miss&quot; for mcp.stdio (weather) target &quot;stdio://weather&quot; [fingerprint=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]: mcp.params.city: expected=&quot;Tokyo&quot; actual=&quot;Osaka&quot;">trial 0: score=0.0000
+  error: Cassette miss in &quot;legacy-miss&quot; for mcp.stdio (weather) target &quot;stdio://weather&quot; [fingerprint=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]: mcp.params.city: expected=&quot;Tokyo&quot; actual=&quot;Osaka&quot;</failure>
+    </testcase>
+    <testcase name="malformed-drift-and-scorer-fail" classname="DriftSuite" time="0.040">
+      <failure type="evalvcr.case" message="Average score 0.2500 is below threshold 0.7000">trial 0: score=0.2500 (exactMatch=0.2500)</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

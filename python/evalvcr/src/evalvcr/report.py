@@ -475,6 +475,15 @@ def _junit_int(value: Any) -> str:
     return str(number) if abs(number) <= _JUNIT_MAX_SCALED else "0"
 
 
+def _junit_nonneg_int(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return ""
+    if isinstance(value, float) and not (math.isfinite(value) and value.is_integer()):
+        return ""
+    number = int(value)
+    return str(number) if 0 <= number <= _JUNIT_MAX_SCALED else ""
+
+
 def _xml_escape(value: Any) -> str:
     text = re.sub(r"\r\n?", "\n", _junit_text(value))
     text = _INVALID_XML_CHARS.sub("", text)
@@ -517,6 +526,101 @@ def _junit_seconds(ms: Any) -> str:
 
 def _junit_failing_finding(finding: dict[str, Any]) -> bool:
     return finding.get("severity") in ("error", "warning")
+
+
+def _parse_drift_error_text(err_text: str) -> tuple[str, str, str]:
+    strict_prefix = 'Cassette strict drift in "'
+    if err_text.startswith(strict_prefix):
+        end_quote = err_text.find('"', len(strict_prefix))
+        if end_quote > len(strict_prefix):
+            cassette = err_text[len(strict_prefix):end_quote]
+            rest = err_text[end_quote + 1:]
+            seq = ""
+            first_diff_path = ""
+            seq_marker = " at seq="
+            if rest.startswith(seq_marker):
+                digit_end = len(seq_marker)
+                while digit_end < len(rest) and "0" <= rest[digit_end] <= "9":
+                    digit_end += 1
+                if digit_end > len(seq_marker):
+                    parsed = int(rest[len(seq_marker):digit_end])
+                    if parsed <= _JUNIT_MAX_SCALED:
+                        seq = str(parsed)
+                    after_seq = rest[digit_end:]
+                    if after_seq.startswith(": "):
+                        detail = after_seq[2:]
+                        exp_idx = detail.find(": expected=")
+                        if exp_idx > 0:
+                            first_diff_path = detail[:exp_idx]
+            return cassette, seq, first_diff_path
+
+    miss_prefix = 'Cassette miss in "'
+    if err_text.startswith(miss_prefix):
+        end_quote = err_text.find('"', len(miss_prefix))
+        if end_quote > len(miss_prefix):
+            cassette = err_text[len(miss_prefix):end_quote]
+            rest = err_text[end_quote + 1:]
+            first_diff_path = ""
+            fp_end = rest.find("]: ")
+            if fp_end >= 0:
+                detail = rest[fp_end + 3:]
+                exp_idx = detail.find(": expected=")
+                if exp_idx > 0:
+                    first_diff_path = detail[:exp_idx]
+            return cassette, "", first_diff_path
+
+    return "", "", ""
+
+
+def _junit_case_drift_properties(case: dict[str, Any]) -> str:
+    trials = _junit_objects(case.get("trials"))
+    cassette = ""
+    seq = ""
+    first_diff_path = ""
+
+    for trial in trials:
+        drift = trial.get("drift")
+        if not isinstance(drift, dict):
+            continue
+        raw_cassette = _junit_text(drift.get("cassette"))
+        c = scrub_text(raw_cassette) if raw_cassette else ""
+        s = _junit_nonneg_int(drift.get("seq"))
+        raw_path = _junit_text(drift.get("firstDiffPath"))
+        p = scrub_text(raw_path) if raw_path else ""
+        if c or s or p:
+            fallback_path = _junit_text(case.get("cassettePath"))
+            cassette = c or (scrub_text(fallback_path) if fallback_path else "")
+            seq = s
+            first_diff_path = p
+            break
+
+    if not cassette and not seq and not first_diff_path:
+        for trial in trials:
+            raw_c, raw_s, raw_p = _parse_drift_error_text(_junit_text(trial.get("error")))
+            c = scrub_text(raw_c) if raw_c else ""
+            s = raw_s
+            p = scrub_text(raw_p) if raw_p else ""
+            if c or s or p:
+                cassette = c
+                seq = s
+                first_diff_path = p
+                break
+
+    props: list[tuple[str, str]] = []
+    if cassette:
+        props.append(("evalvcr.cassette", cassette))
+    if seq:
+        props.append(("evalvcr.seq", seq))
+    if first_diff_path:
+        props.append(("evalvcr.firstDiffPath", first_diff_path))
+    if not props:
+        return ""
+
+    lines = ["      <properties>\n"]
+    for name, value in props:
+        lines.append(f'        <property name="{name}" value="{_xml_attr(value)}"/>\n')
+    lines.append("      </properties>\n")
+    return "".join(lines)
 
 
 def _junit_case_failure(case: dict[str, Any], threshold: Any) -> str:
@@ -609,6 +713,7 @@ def to_junit(report: dict[str, Any]) -> str:
             else:
                 out.append(
                     f"{opening}>\n"
+                    f"{_junit_case_drift_properties(case)}"
                     f"{_junit_case_failure(case, suite.get('threshold'))}"
                     "    </testcase>\n"
                 )

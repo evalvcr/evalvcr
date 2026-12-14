@@ -22,6 +22,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from evalvcr.report import to_junit  # noqa: E402
+from evalvcr.runner import define_eval, run_evals  # noqa: E402
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -50,6 +51,14 @@ def _load_edge_fixture() -> tuple[dict, str]:
     report = json.loads((FIXTURE_DIR / "edge-report.json").read_text(encoding="utf-8"))
     expected = (
         (FIXTURE_DIR / "edge-expected.xml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    )
+    return report, expected
+
+
+def _load_drift_fixture() -> tuple[dict, str]:
+    report = json.loads((FIXTURE_DIR / "drift-report.json").read_text(encoding="utf-8"))
+    expected = (
+        (FIXTURE_DIR / "drift-expected.xml").read_text(encoding="utf-8").replace("\r\n", "\n")
     )
     return report, expected
 
@@ -140,6 +149,99 @@ class TestJunitReporter(unittest.TestCase):
             '<testsuites name="evalvcr" tests="0" failures="0" errors="0" time="0.000">\n'
             "</testsuites>\n",
         )
+
+    def test_drift_fixture_matches_ts_and_orders_properties_before_failure(self) -> None:
+        report, expected = _load_drift_fixture()
+        xml = to_junit(report)
+        self.assertEqual(xml, expected)
+        root = ET.fromstring(xml.encode("utf-8"))
+        cases = root.findall("./testsuite/testcase")
+        self.assertEqual(len(cases), 6)
+        self.assertIsNone(cases[0].find("properties"))
+        strict_children = [el.tag for el in cases[1]]
+        self.assertEqual(strict_children, ["properties", "failure"])
+        props = {
+            p.get("name"): p.get("value")
+            for p in cases[1].findall("./properties/property")
+        }
+        self.assertEqual(
+            props,
+            {
+                "evalvcr.cassette": "agent--weather",
+                "evalvcr.seq": "0",
+                "evalvcr.firstDiffPath": 'body.users["[REDACTED:PII]"].tool_call_id',
+            },
+        )
+        self.assertIsNone(cases[5].find("properties"))
+
+    def test_runner_captures_drift_and_emits_junit_properties(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cassette_dir = str(Path(tmp) / "cassettes")
+            state = {"city": "Tokyo", "extra": False}
+
+            def task(_inp: object, ctx: object) -> str:
+                ctx.vcr.interact(
+                    "http.fetch",
+                    "example.test",
+                    {"method": "POST", "target": "https://api.example.test/v1/step0", "body": {"step": 0}},
+                    lambda: {"response": {"status": 200, "body": {"ok": True}}},
+                )
+                ctx.vcr.interact(
+                    "http.fetch",
+                    "example.test",
+                    {"method": "POST", "target": "https://api.example.test/v1/step1", "body": {"city": state["city"]}},
+                    lambda: {"response": {"status": 200, "body": {"ok": True}}},
+                )
+                if state["extra"]:
+                    ctx.vcr.interact(
+                        "http.fetch",
+                        "example.test",
+                        {"method": "POST", "target": "https://api.example.test/v1/extra", "body": {"extra": True}},
+                        lambda: {"response": {"status": 200, "body": {"ok": True}}},
+                    )
+                return "done"
+
+            suite_def = define_eval(
+                "py-junit-drift-e2e",
+                data=[{"name": "drift-case", "input": "go"}],
+                task=task,
+            )
+            recorded = run_evals([suite_def], mode="record", mode_explicit=True, cassette_dir=cassette_dir, cassette_dir_explicit=True)
+            self.assertEqual(recorded["status"], "passed")
+
+            state["city"] = "Osaka"
+            strict_report = run_evals([suite_def], mode="strict", mode_explicit=True, cassette_dir=cassette_dir, cassette_dir_explicit=True)
+            self.assertEqual(strict_report["status"], "failed")
+            drift = strict_report["suites"][0]["cases"][0]["trials"][0].get("drift")
+            self.assertEqual(
+                drift,
+                {
+                    "cassette": "py-junit-drift-e2e--drift-case",
+                    "seq": 1,
+                    "firstDiffPath": "body.city",
+                },
+            )
+            strict_xml = to_junit(strict_report)
+            self.assertIn(
+                '      <properties>\n'
+                '        <property name="evalvcr.cassette" value="py-junit-drift-e2e--drift-case"/>\n'
+                '        <property name="evalvcr.seq" value="1"/>\n'
+                '        <property name="evalvcr.firstDiffPath" value="body.city"/>\n'
+                "      </properties>\n"
+                '      <failure type="evalvcr.case"',
+                strict_xml,
+            )
+
+            state["city"] = "Tokyo"
+            state["extra"] = True
+            miss_report = run_evals([suite_def], mode="replay", mode_explicit=True, cassette_dir=cassette_dir, cassette_dir_explicit=True)
+            self.assertEqual(miss_report["status"], "failed")
+            miss_drift = miss_report["suites"][0]["cases"][0]["trials"][0].get("drift")
+            self.assertEqual(miss_drift.get("cassette"), "py-junit-drift-e2e--drift-case")
+            self.assertNotIn("seq", miss_drift)
+            miss_xml = to_junit(miss_report)
+            self.assertIn('<property name="evalvcr.cassette" value="py-junit-drift-e2e--drift-case"/>', miss_xml)
+            self.assertNotIn('name="evalvcr.seq"', miss_xml)
 
 
 class TestJunitCLI(unittest.TestCase):

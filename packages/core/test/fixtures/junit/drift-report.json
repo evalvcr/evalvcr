@@ -1,0 +1,173 @@
+{
+  "schemaVersion": "evalvcr.report.v1",
+  "runId": "run-junit-drift-1",
+  "createdAt": "2026-12-14T12:00:00.000Z",
+  "durationMs": 250,
+  "mode": "strict",
+  "runtime": { "language": "typescript", "version": "v22.0.0" },
+  "threshold": 0.7,
+  "status": "failed",
+  "exitCode": 1,
+  "summary": {
+    "suitesTotal": 1,
+    "suitesPassed": 0,
+    "casesTotal": 6,
+    "casesPassed": 1,
+    "casesFailed": 5,
+    "trialsTotal": 6,
+    "averageScore": 0.1667,
+    "passRate": 0.1667,
+    "totalDurationMs": 250,
+    "totalTokens": 0,
+    "totalCostUsd": 0,
+    "findingsCount": 0,
+    "findingsBySeverity": { "error": 0, "warning": 0, "info": 0 }
+  },
+  "suites": [
+    {
+      "id": "drift-suite",
+      "name": "DriftSuite",
+      "file": "evals/drift.eval.ts",
+      "threshold": 0.7,
+      "averageScore": 0.1667,
+      "passed": false,
+      "durationMs": 250,
+      "cases": [
+        {
+          "id": "case-ok",
+          "name": "passing-case",
+          "input": "ok",
+          "averageScore": 1,
+          "passed": true,
+          "durationMs": 50,
+          "trials": [
+            {
+              "trialIndex": 0,
+              "score": 1,
+              "passed": true,
+              "durationMs": 50,
+              "output": "ok",
+              "scores": [{ "name": "exactMatch", "score": 1 }],
+              "traces": []
+            }
+          ]
+        },
+        {
+          "id": "case-1",
+          "name": "strict-drift-structured",
+          "input": "weather",
+          "averageScore": 0,
+          "passed": false,
+          "durationMs": 40,
+          "trials": [
+            {
+              "trialIndex": 0,
+              "score": 0,
+              "passed": false,
+              "durationMs": 40,
+              "output": null,
+              "error": "Cassette strict drift in \"agent--weather\" at seq=0: body.users[\"[REDACTED:PII]\"].tool_call_id: expected=\"call_1\" actual=\"call_2\"",
+              "drift": {
+                "cassette": "agent--weather",
+                "seq": 0,
+                "firstDiffPath": "body.users[\"alice@example.com\"].tool_call_id"
+              },
+              "scores": [],
+              "traces": []
+            }
+          ]
+        },
+        {
+          "id": "case-2",
+          "name": "replay-miss-structured",
+          "input": "search",
+          "averageScore": 0,
+          "passed": false,
+          "durationMs": 40,
+          "trials": [
+            {
+              "trialIndex": 0,
+              "score": 0,
+              "passed": false,
+              "durationMs": 40,
+              "output": null,
+              "error": "Cassette miss in \"agent--search\" for mcp.stdio (search) target \"stdio://search\" [fingerprint=0000000000000000000000000000000000000000000000000000000000000000]: mcp.params.arguments.city: expected=\"Tokyo\" actual=\"Osaka\"",
+              "drift": {
+                "cassette": "agent--search",
+                "firstDiffPath": "mcp.params.arguments.city"
+              },
+              "scores": [],
+              "traces": []
+            }
+          ]
+        },
+        {
+          "id": "case-3",
+          "name": "legacy-strict-drift-error",
+          "input": "legacy-strict",
+          "averageScore": 0,
+          "passed": false,
+          "durationMs": 40,
+          "trials": [
+            {
+              "trialIndex": 0,
+              "score": 0,
+              "passed": false,
+              "durationMs": 40,
+              "output": null,
+              "error": "Cassette strict drift in \"legacy-agent\" at seq=2: body.messages[1].tool_call_id: expected=\"call_1\" actual=\"call_2\"",
+              "scores": [],
+              "traces": []
+            }
+          ]
+        },
+        {
+          "id": "case-4",
+          "name": "legacy-miss-error",
+          "input": "legacy-miss",
+          "averageScore": 0,
+          "passed": false,
+          "durationMs": 40,
+          "trials": [
+            {
+              "trialIndex": 0,
+              "score": 0,
+              "passed": false,
+              "durationMs": 40,
+              "output": null,
+              "error": "Cassette miss in \"legacy-miss\" for mcp.stdio (weather) target \"stdio://weather\" [fingerprint=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]: mcp.params.city: expected=\"Tokyo\" actual=\"Osaka\"",
+              "scores": [],
+              "traces": []
+            }
+          ]
+        },
+        {
+          "id": "case-5",
+          "name": "malformed-drift-and-scorer-fail",
+          "input": "bad-score",
+          "averageScore": 0.25,
+          "passed": false,
+          "durationMs": 40,
+          "cassettePath": ".evalvcr/cassettes/ignored.evalvcr.json",
+          "trials": [
+            {
+              "trialIndex": 0,
+              "score": 0.25,
+              "passed": false,
+              "durationMs": 40,
+              "output": "wrong",
+              "drift": {
+                "cassette": 123,
+                "seq": true,
+                "firstDiffPath": null
+              },
+              "scores": [{ "name": "exactMatch", "score": 0.25 }],
+              "traces": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "findings": []
+}

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatReport, toJunit } from "../src/reporters/index.js";
+import { defineEval, runEvals } from "../src/runner.js";
 import type { ReportV1 } from "../src/types.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -43,6 +44,17 @@ function loadEdgeFixture(): { report: ReportV1; expected: string } {
     readFileSync(join(fixtureDir, "edge-report.json"), "utf8")
   ) as ReportV1;
   const expected = readFileSync(join(fixtureDir, "edge-expected.xml"), "utf8").replace(
+    /\r\n/g,
+    "\n"
+  );
+  return { report, expected };
+}
+
+function loadDriftFixture(): { report: ReportV1; expected: string } {
+  const report = JSON.parse(
+    readFileSync(join(fixtureDir, "drift-report.json"), "utf8")
+  ) as ReportV1;
+  const expected = readFileSync(join(fixtureDir, "drift-expected.xml"), "utf8").replace(
     /\r\n/g,
     "\n"
   );
@@ -122,6 +134,111 @@ describe("junit reporter", () => {
         '<testsuites name="evalvcr" tests="0" failures="0" errors="0" time="0.000">\n' +
         "</testsuites>\n"
     );
+  });
+
+  it("matches the shared drift-properties fixture byte for byte", () => {
+    const { report, expected } = loadDriftFixture();
+    expect(toJunit(report)).toBe(expected);
+  });
+
+  it("captures trial.drift and emits structured JUnit <properties> on strict drift and replay miss", async () => {
+    const dir = makeTempDir();
+    const cassetteDir = join(dir, "cassettes");
+    let step1City = "Tokyo";
+    let callExtra = false;
+
+    const suite = defineEval("junit-drift-e2e", {
+      data: [{ name: "drift-case", input: "go" }],
+      task: async (_inp, ctx) => {
+        await ctx.vcr.interact({
+          kind: "http.fetch",
+          provider: "example.test",
+          request: {
+            method: "POST",
+            target: "https://api.example.test/v1/step0",
+            body: { step: 0 },
+          },
+          execute: () => ({ response: { status: 200, body: { ok: true } } }),
+        });
+        await ctx.vcr.interact({
+          kind: "http.fetch",
+          provider: "example.test",
+          request: {
+            method: "POST",
+            target: "https://api.example.test/v1/step1",
+            body: { city: step1City },
+          },
+          execute: () => ({ response: { status: 200, body: { ok: true } } }),
+        });
+        if (callExtra) {
+          await ctx.vcr.interact({
+            kind: "http.fetch",
+            provider: "example.test",
+            request: {
+              method: "POST",
+              target: "https://api.example.test/v1/extra",
+              body: { extra: true },
+            },
+            execute: () => ({ response: { status: 200, body: { ok: true } } }),
+          });
+        }
+        return "done";
+      },
+    });
+
+    const recorded = await runEvals({
+      suites: [suite],
+      mode: "record",
+      modeExplicit: true,
+      cassetteDir,
+      cassetteDirExplicit: true,
+      noPersist: true,
+    });
+    expect(recorded.status).toBe("passed");
+
+    step1City = "Osaka";
+    const strictReport = await runEvals({
+      suites: [suite],
+      mode: "strict",
+      modeExplicit: true,
+      cassetteDir,
+      cassetteDirExplicit: true,
+      noPersist: true,
+    });
+    expect(strictReport.status).toBe("failed");
+    const strictDrift = strictReport.suites[0]?.cases[0]?.trials[0]?.drift;
+    expect(strictDrift).toEqual({
+      cassette: "junit-drift-e2e--drift-case",
+      seq: 1,
+      firstDiffPath: "body.city",
+    });
+    const strictXml = toJunit(strictReport);
+    expect(strictXml).toContain(
+      '      <properties>\n' +
+        '        <property name="evalvcr.cassette" value="junit-drift-e2e--drift-case"/>\n' +
+        '        <property name="evalvcr.seq" value="1"/>\n' +
+        '        <property name="evalvcr.firstDiffPath" value="body.city"/>\n' +
+        "      </properties>\n" +
+        '      <failure type="evalvcr.case"'
+    );
+
+    step1City = "Tokyo";
+    callExtra = true;
+    const missReport = await runEvals({
+      suites: [suite],
+      mode: "replay",
+      modeExplicit: true,
+      cassetteDir,
+      cassetteDirExplicit: true,
+      noPersist: true,
+    });
+    expect(missReport.status).toBe("failed");
+    const missDrift = missReport.suites[0]?.cases[0]?.trials[0]?.drift;
+    expect(missDrift?.cassette).toBe("junit-drift-e2e--drift-case");
+    expect(missDrift?.seq).toBeUndefined();
+    const missXml = toJunit(missReport);
+    expect(missXml).toContain('<property name="evalvcr.cassette" value="junit-drift-e2e--drift-case"/>');
+    expect(missXml).not.toContain('name="evalvcr.seq"');
   });
 });
 

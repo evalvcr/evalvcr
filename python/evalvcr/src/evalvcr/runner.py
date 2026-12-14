@@ -313,6 +313,7 @@ def _run_case(
         trial_start = time.perf_counter()
         output: Any = None
         error_msg: str | None = None
+        trial_drift: dict[str, Any] | None = None
 
         try:
             consumed_before = len(vcr._consumed_indices)
@@ -341,6 +342,26 @@ def _run_case(
         except (CassetteDriftError, CassetteMissError) as exc:
             has_cassette_fail = True
             error_msg = scrub_text(str(exc))
+            drift: dict[str, Any] = {}
+            if isinstance(exc.cassette_name, str) and exc.cassette_name:
+                clean_cassette = scrub_text(exc.cassette_name)
+                if clean_cassette:
+                    drift["cassette"] = clean_cassette
+            if (
+                isinstance(exc, CassetteDriftError)
+                and isinstance(exc.seq, int)
+                and not isinstance(exc.seq, bool)
+                and 0 <= exc.seq <= (2**53 - 1)
+            ):
+                drift["seq"] = exc.seq
+            if isinstance(exc.diffs, list) and exc.diffs and isinstance(exc.diffs[0], dict):
+                raw_path = exc.diffs[0].get("path")
+                if isinstance(raw_path, str) and raw_path:
+                    clean_path = scrub_text(raw_path)
+                    if clean_path:
+                        drift["firstDiffPath"] = clean_path
+            if drift:
+                trial_drift = drift
         except Exception as exc:
             has_unhandled = True
             error_msg = scrub_text(f"{type(exc).__name__}: {exc}")
@@ -406,6 +427,8 @@ def _run_case(
         }
         if error_msg is not None:
             trial_entry["error"] = error_msg
+        if trial_drift is not None:
+            trial_entry["drift"] = trial_drift
         if has_usage:
             usage_totals["costUsd"] = round(usage_totals["costUsd"], 6)
             trial_entry["usage"] = usage_totals

@@ -165,6 +165,12 @@ export interface TraceSpanV1 {
   attributes?: Record<string, unknown>;
 }
 
+export interface ReportTrialDriftV1 {
+  cassette?: string;
+  seq?: number;
+  firstDiffPath?: string;
+}
+
 export interface ReportTrialV1 {
   trialIndex: number;
   score: number;
@@ -172,6 +178,7 @@ export interface ReportTrialV1 {
   durationMs: number;
   output: unknown;
   error?: string;
+  drift?: ReportTrialDriftV1;
   scores: ScorerResultV1[];
   traces: TraceSpanV1[];
   usage?: {
