@@ -15,3 +15,4 @@ export * from "./server.js";
 export * from "./migrate-evalite.js";
 export * from "./init.js";
 export * from "./diff.js";
+export * from "./verify.js";

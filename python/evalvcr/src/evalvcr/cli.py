@@ -32,6 +32,7 @@ from evalvcr.runner import (
     run_evals,
 )
 from evalvcr.scrub import scrub_cassette
+from evalvcr.verify import format_verify_pretty, verify_artifacts
 
 
 class EvalVCRCLIError(Exception):
@@ -348,6 +349,19 @@ def _handle_scrub(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_verify(args: argparse.Namespace) -> int:
+    fmt = "json" if args.json else args.format
+    try:
+        summary = verify_artifacts(args.paths)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        raise EvalVCRCLIError(str(exc)) from exc
+    if fmt == "json":
+        sys.stdout.write(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+    else:
+        sys.stdout.write(format_verify_pretty(summary))
+    return 0 if summary["ok"] else 1
+
+
 def _handle_export(args: argparse.Namespace) -> int:
     fmt = "json" if args.json else args.format
     _, data = _read_json_file(args.file)
@@ -446,6 +460,14 @@ def build_parser() -> _StrictArgumentParser:
     scrub_p.add_argument("--format", choices=("pretty", "json"), default="pretty")
     scrub_p.add_argument("--json", action="store_true", help="Alias for --format json")
 
+    verify_p = sub.add_parser(
+        "verify",
+        help="Read-only verification of Cassette v1 and Report v1 artifacts",
+    )
+    verify_p.add_argument("paths", nargs="*", help="Cassette/report files or directories")
+    verify_p.add_argument("--format", choices=("pretty", "json"), default="pretty")
+    verify_p.add_argument("--json", action="store_true", help="Alias for --format json")
+
     export_p = sub.add_parser("export", help="Export a Report v1 JSON file to SARIF/Markdown/JSON/JUnit")
     export_p.add_argument("file", help="Path to report JSON file")
     export_p.add_argument(
@@ -484,6 +506,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_diff(args)
         if args.command == "scrub":
             return _handle_scrub(args)
+        if args.command == "verify":
+            return _handle_verify(args)
         if args.command == "export":
             return _handle_export(args)
         raise EvalVCRCLIError(f"Unknown command: {args.command}")

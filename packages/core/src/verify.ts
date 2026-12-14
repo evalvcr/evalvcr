@@ -1,0 +1,287 @@
+// packages/core/src/verify.ts
+// language: TypeScript | runtime: Node >= 20 (ESM) | read-only artifact verification for cassettes and reports
+
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { EvalVCRInputError } from "./runner.js";
+import { validateCassetteV1, validateReportV1 } from "./schemas.js";
+import { scrubCassette, scrubText } from "./scrub.js";
+
+export interface VerifyFileResult {
+  file: string;
+  kind: "cassette" | "report" | "unknown";
+  ok: boolean;
+  interactions?: number;
+  issues: string[];
+}
+
+export interface VerifySummaryV1 {
+  schemaVersion: "evalvcr.verify.v1";
+  ok: boolean;
+  checked: number;
+  passed: number;
+  failed: number;
+  files: VerifyFileResult[];
+}
+
+const PRUNE_DIRS = new Set([
+  ".git",
+  "node_modules",
+  ".venv",
+  "venv",
+  "__pycache__",
+  "dist",
+  "build",
+  ".tox",
+  ".mypy_cache",
+  ".pytest_cache",
+  "site-packages",
+]);
+
+function safeRealpath(targetPath: string): string {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return resolve(targetPath);
+  }
+}
+
+function collectCassettesRecursive(
+  dirPath: string,
+  visitedDirs: Set<string>,
+  results: string[]
+): void {
+  const realDir = safeRealpath(dirPath);
+  if (visitedDirs.has(realDir)) return;
+  visitedDirs.add(realDir);
+
+  let entries;
+  try {
+    entries = readdirSync(dirPath, { withFileTypes: true });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new EvalVCRInputError(`Unable to read directory "${dirPath}": ${scrubText(msg)}`);
+  }
+
+  for (const entry of entries) {
+    if (PRUNE_DIRS.has(entry.name)) continue;
+    const full = join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      collectCassettesRecursive(full, visitedDirs, results);
+    } else if (entry.isFile() && entry.name.endsWith(".evalvcr.json")) {
+      results.push(full);
+    }
+  }
+}
+
+export function discoverVerifyTargets(paths: readonly string[]): string[] {
+  const inputs = paths.length > 0 ? paths : [".evalvcr/cassettes"];
+  const collected: string[] = [];
+  const visitedDirs = new Set<string>();
+
+  for (const raw of inputs) {
+    if (!raw || !raw.trim() || raw.includes("\0")) {
+      throw new EvalVCRInputError(`Invalid path: ${JSON.stringify(raw)}`);
+    }
+    const abs = resolve(raw);
+    if (!existsSync(abs)) {
+      throw new EvalVCRInputError(`Path not found: ${raw}`);
+    }
+    const st = statSync(abs);
+    if (st.isDirectory()) {
+      collectCassettesRecursive(abs, visitedDirs, collected);
+    } else if (st.isFile()) {
+      collected.push(abs);
+    } else {
+      throw new EvalVCRInputError(`Unsupported path type: ${raw}`);
+    }
+  }
+
+  const deduped = new Map<string, string>();
+  for (const filePath of collected) {
+    const key = safeRealpath(filePath);
+    if (!deduped.has(key)) {
+      deduped.set(key, filePath);
+    }
+  }
+
+  const out = Array.from(deduped.values()).sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0
+  );
+  if (out.length === 0) {
+    throw new EvalVCRInputError(
+      `No cassette or report files found in: ${inputs.join(", ")}`
+    );
+  }
+  return out;
+}
+
+function displayVerifyPath(filePath: string, cwd: string): string {
+  const rel = relative(cwd, filePath);
+  if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+    return scrubText(rel.replace(/\\/g, "/"));
+  }
+  return scrubText(filePath.replace(/\\/g, "/"));
+}
+
+export function verifyArtifactFile(
+  filePath: string,
+  cwd = process.cwd()
+): VerifyFileResult {
+  const display = displayVerifyPath(filePath, cwd);
+  let rawText: string;
+  try {
+    rawText = readFileSync(filePath, "utf8");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      file: display,
+      kind: "unknown",
+      ok: false,
+      issues: [scrubText(`Failed to read file: ${msg}`)],
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      file: display,
+      kind: "unknown",
+      ok: false,
+      issues: [scrubText(`Invalid JSON: ${msg}`)],
+    };
+  }
+
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return {
+      file: display,
+      kind: "unknown",
+      ok: false,
+      issues: ["Root JSON value must be an object"],
+    };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const schemaVersion = obj.schemaVersion;
+
+  if (schemaVersion === "evalvcr.cassette.v1") {
+    const validated = validateCassetteV1(obj);
+    const issues: string[] = validated.valid
+      ? []
+      : validated.errors.map((e) => scrubText(e));
+    const interactionsCount = Array.isArray(obj.interactions)
+      ? obj.interactions.length
+      : 0;
+
+    if (validated.valid) {
+      const scrubbed = scrubCassette(validated.data);
+      const delta =
+        scrubbed.scrubbing.redactedCount -
+        validated.data.scrubbing.redactedCount;
+      if (delta > 0) {
+        issues.push(
+          `Unscrubbed secret or PII detected (${delta} new redaction(s)); run 'evalvcr scrub <path> --write'`
+        );
+      }
+      for (let i = 0; i < validated.data.interactions.length; i += 1) {
+        const expectedFp = scrubbed.interactions[i]?.fingerprint;
+        const actualFp = validated.data.interactions[i]?.fingerprint;
+        if (expectedFp !== actualFp) {
+          issues.push(
+            `interactions[${i}].fingerprint does not match canonical request envelope; run 'evalvcr scrub <path> --write'`
+          );
+        }
+      }
+    }
+
+    return {
+      file: display,
+      kind: "cassette",
+      ok: issues.length === 0,
+      interactions: interactionsCount,
+      issues,
+    };
+  }
+
+  if (schemaVersion === "evalvcr.report.v1") {
+    const validated = validateReportV1(obj);
+    const issues: string[] = validated.valid
+      ? []
+      : validated.errors.map((e) => scrubText(e));
+
+    if (validated.valid) {
+      validated.data.findings.forEach((finding, idx) => {
+        if (
+          typeof finding.evidence === "string" &&
+          scrubText(finding.evidence) !== finding.evidence
+        ) {
+          issues.push(
+            `findings[${idx}].evidence contains unscrubbed secret or PII`
+          );
+        }
+      });
+    }
+
+    return {
+      file: display,
+      kind: "report",
+      ok: issues.length === 0,
+      issues,
+    };
+  }
+
+  return {
+    file: display,
+    kind: "unknown",
+    ok: false,
+    issues: [
+      'Unsupported or missing schemaVersion (expected "evalvcr.cassette.v1" or "evalvcr.report.v1")',
+    ],
+  };
+}
+
+export function verifyArtifacts(
+  paths: readonly string[],
+  cwd = process.cwd()
+): VerifySummaryV1 {
+  const targets = discoverVerifyTargets(paths);
+  const files = targets.map((target) => verifyArtifactFile(target, cwd));
+  const passed = files.filter((f) => f.ok).length;
+  const failed = files.length - passed;
+  return {
+    schemaVersion: "evalvcr.verify.v1",
+    ok: failed === 0,
+    checked: files.length,
+    passed,
+    failed,
+    files,
+  };
+}
+
+export function formatVerifyPretty(summary: VerifySummaryV1): string {
+  const lines: string[] = [];
+  for (const entry of summary.files) {
+    const status = entry.ok ? "PASS" : "FAIL";
+    const detail =
+      entry.kind === "cassette"
+        ? `cassette (${entry.interactions ?? 0} interactions)`
+        : entry.kind;
+    lines.push(`${status} ${entry.file} [${detail}]`);
+    for (const issue of entry.issues) {
+      lines.push(`  - ${issue}`);
+    }
+  }
+  lines.push(
+    `evalvcr verify: ${summary.passed}/${summary.checked} passed, ${summary.failed} failed`
+  );
+  return `${lines.join("\n")}\n`;
+}

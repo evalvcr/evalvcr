@@ -855,4 +855,30 @@ print("PY_RECORD_NORM_OK")`,
       diffs: [{ path: "body.ts", expected: "<unix-ms>", actual: 42 }],
     });
   });
+
+  it("matches evalvcr verify JSON summaries across TypeScript and Python CLIs", () => {
+    const cliEntry = resolve(repoRoot, "packages/core/dist/cli.js");
+    const tsVerify = spawnSync(
+      process.execPath,
+      [cliEntry, "verify", "examples", "--json"],
+      { cwd: repoRoot, encoding: "utf8" }
+    );
+    expect(tsVerify.status, tsVerify.stderr).toBe(0);
+
+    const pyVerify = runPython(["-m", "evalvcr", "verify", "examples", "--json"]);
+    expect(pyVerify.status, pyVerify.stderr).toBe(0);
+
+    const tsSummary = JSON.parse(tsVerify.stdout) as {
+      schemaVersion: string;
+      ok: boolean;
+      checked: number;
+      passed: number;
+      failed: number;
+      files: Array<{ file: string; kind: string; ok: boolean; interactions?: number }>;
+    };
+    const pySummary = JSON.parse(pyVerify.stdout) as typeof tsSummary;
+
+    expect(tsSummary.schemaVersion).toBe("evalvcr.verify.v1");
+    expect(pySummary).toEqual(tsSummary);
+  });
 });

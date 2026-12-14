@@ -105,10 +105,20 @@ from evalvcr.diff import (
     format_cassette_diff_pretty,
 )
 from evalvcr.init_project import init_project
+from evalvcr.verify import (
+    discover_verify_targets,
+    format_verify_pretty,
+    verify_artifact_file,
+    verify_artifacts,
+)
 
 __all__ = [
     "__version__",
     "init_project",
+    "discover_verify_targets",
+    "verify_artifact_file",
+    "verify_artifacts",
+    "format_verify_pretty",
     "diff_cassettes",
     "format_cassette_diff",
     "format_cassette_diff_pretty",

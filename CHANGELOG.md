@@ -5,6 +5,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- **Read-only `evalvcr verify` CLI** across TypeScript and Python (`evalvcr.verify.v1` JSON & pretty output) validating Cassette v1 and Report v1 schemas, scrubbing state, canonical SHA-256 fingerprints, and scrubbed finding evidence without modifying files on disk.
+
+### Changed
+- Updated `.github/workflows/reusable-evalvcr.yml` to pin `evalvcr/evalvcr-action` to its `v0.3.0` commit SHA.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added

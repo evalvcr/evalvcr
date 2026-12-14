@@ -1,0 +1,141 @@
+# python/evalvcr/tests/test_verify.py
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from evalvcr import verify_artifacts
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+PYTHON_SRC = REPO_ROOT / "python" / "evalvcr" / "src"
+
+
+class VerifyCommandTests(unittest.TestCase):
+    def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(PYTHON_SRC)
+        return subprocess.run(
+            [sys.executable, "-m", "evalvcr", *args],
+            cwd=str(REPO_ROOT),
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_examples_verify_cleanly(self) -> None:
+        res = self._run_cli("verify", "examples", "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["schemaVersion"], "evalvcr.verify.v1")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["checked"], 6)
+        self.assertEqual(data["passed"], 6)
+        self.assertEqual(data["failed"], 0)
+
+    def test_detects_dirty_cassette_stale_fp_and_dirty_report_without_mutating(self) -> None:
+        raw_secret = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            dirty_path = tmp_path / "dirty.evalvcr.json"
+            dirty_raw = json.dumps(
+                {
+                    "schemaVersion": "evalvcr.cassette.v1",
+                    "id": "cas-dirty",
+                    "name": "dirty",
+                    "createdAt": "2026-12-14T00:00:00.000Z",
+                    "updatedAt": "2026-12-14T00:00:00.000Z",
+                    "runtime": {"language": "python", "sdkVersion": "0.3.0"},
+                    "scrubbing": {"enabled": True, "redactedCount": 0, "rulesApplied": []},
+                    "interactions": [
+                        {
+                            "seq": 0,
+                            "kind": "http.fetch",
+                            "provider": "example.test",
+                            "fingerprint": "0" * 64,
+                            "timestamp": "2026-12-14T00:00:00.000Z",
+                            "durationMs": 1,
+                            "request": {
+                                "method": "POST",
+                                "target": "https://api.example.test/v1/chat",
+                                "body": {"token": raw_secret},
+                            },
+                            "response": {"status": 200, "body": {"ok": True}},
+                        }
+                    ],
+                },
+                indent=2,
+            )
+            dirty_path.write_text(dirty_raw, encoding="utf-8")
+
+            report_path = tmp_path / "report.json"
+            report_path.write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": "evalvcr.report.v1",
+                        "runId": "run-1",
+                        "createdAt": "2026-12-14T00:00:00.000Z",
+                        "durationMs": 5,
+                        "mode": "strict",
+                        "runtime": {"language": "python", "version": "3.12.0"},
+                        "threshold": 0.7,
+                        "status": "failed",
+                        "exitCode": 1,
+                        "summary": {
+                            "suitesTotal": 1,
+                            "suitesPassed": 0,
+                            "casesTotal": 1,
+                            "casesPassed": 0,
+                            "casesFailed": 1,
+                            "trialsTotal": 1,
+                            "averageScore": 0,
+                            "passRate": 0,
+                            "totalDurationMs": 5,
+                            "totalTokens": 0,
+                            "totalCostUsd": 0,
+                            "findingsCount": 1,
+                            "findingsBySeverity": {"error": 1, "warning": 0, "info": 0},
+                        },
+                        "suites": [],
+                        "findings": [
+                            {
+                                "ruleId": "evalvcr/secret-leak",
+                                "severity": "error",
+                                "message": "Leaked token",
+                                "evidence": f"Bearer {raw_secret}",
+                                "remediation": "Scrub token",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            broken_path = tmp_path / "broken.evalvcr.json"
+            broken_path.write_text("{not-json", encoding="utf-8")
+
+            res = self._run_cli("verify", str(tmp_path), str(report_path), "--json")
+            self.assertEqual(res.returncode, 1)
+            self.assertNotIn(raw_secret, res.stdout)
+            parsed = json.loads(res.stdout)
+            self.assertFalse(parsed["ok"])
+            self.assertEqual(parsed["checked"], 3)
+            self.assertEqual(parsed["failed"], 3)
+            self.assertEqual(dirty_path.read_text(encoding="utf-8"), dirty_raw)
+
+    def test_missing_path_returns_exit_2_without_traceback(self) -> None:
+        res = self._run_cli("verify", "./definitely-missing-verify-target.json")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("evalvcr:", res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+        with self.assertRaises(FileNotFoundError):
+            verify_artifacts(["./definitely-missing-verify-target.json"])
+
+
+if __name__ == "__main__":
+    unittest.main()

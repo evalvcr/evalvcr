@@ -94,6 +94,16 @@ evalvcr scrub <path...> --check [--format pretty|json] [--json]
 
 `--check` is read-only and exits `1` if secrets or stale fingerprints remain. `--write` validates every target before rewriting files in place (migrating stale fingerprints) and cannot be combined with `--check`.
 
+## `evalvcr verify`
+
+Read-only verification of `evalvcr.cassette.v1` and `evalvcr.report.v1` artifacts (schema validity, pre-disk secret/PII scrubbing status, canonical request fingerprints, and scrubbed finding evidence). Never modifies files on disk.
+
+```bash
+evalvcr verify [paths...] [--format pretty|json] [--json]
+```
+
+Exit `0` when all checked files pass, `1` when any artifact fails validation, scrubbing, or fingerprint parity, and `2` on invalid usage or missing paths.
+
 ## `evalvcr export`
 
 Convert a saved `evalvcr.report.v1` JSON file into SARIF 2.1.0, Markdown, JSON, or JUnit XML.

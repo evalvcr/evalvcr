@@ -18,6 +18,7 @@ import { validateCassetteV1, validateReportV1 } from "./schemas.js";
 import { scrubCassette } from "./scrub.js";
 import { startServer } from "./server.js";
 import type { CassetteV1, FailOnLevel, ReportV1, VCRMode } from "./types.js";
+import { formatVerifyPretty, verifyArtifacts } from "./verify.js";
 import { EVALVCR_VERSION } from "./version.js";
 
 const VALID_FORMATS = new Set<ReportFormat>([
@@ -41,6 +42,7 @@ Usage:
   evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
   evalvcr scrub <cassette.json> [--write]
   evalvcr scrub <path...> [--check] [--format pretty|json]
+  evalvcr verify [paths...] [--format pretty|json] [--json]
   evalvcr export <report.json> --format sarif|markdown|json|junit [--json] [--output <file>]
 
 Options:
@@ -731,6 +733,25 @@ function handleScrub(
   return 0;
 }
 
+function handleVerify(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): number {
+  const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
+  if (fmtRaw !== "pretty" && fmtRaw !== "json") {
+    throw new EvalVCRInputError(
+      `Invalid --format "${fmtRaw}" for verify. Expected pretty|json.`
+    );
+  }
+  const summary = verifyArtifacts(positionals);
+  const out =
+    fmtRaw === "json"
+      ? `${JSON.stringify(summary, null, 2)}\n`
+      : formatVerifyPretty(summary);
+  process.stdout.write(out);
+  return summary.ok ? 0 : 1;
+}
+
 function handleExport(
   positionals: string[],
   flags: Map<string, string | boolean>
@@ -796,6 +817,8 @@ export async function runCli(argv: string[]): Promise<number> {
         return handleDiff(positionals, flags);
       case "scrub":
         return handleScrub(positionals, flags);
+      case "verify":
+        return handleVerify(positionals, flags);
       case "export":
         return handleExport(positionals, flags);
       default:
