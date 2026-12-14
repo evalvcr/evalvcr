@@ -11,7 +11,7 @@ import {
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { EvalVCRInputError } from "./runner.js";
 import { validateCassetteV1, validateReportV1 } from "./schemas.js";
-import { scrubCassette, scrubText } from "./scrub.js";
+import { scrubCassetteDetailed, scrubText } from "./scrub.js";
 
 export interface VerifyFileResult {
   file: string;
@@ -183,13 +183,12 @@ export function verifyArtifactFile(
       : 0;
 
     if (validated.valid) {
-      const scrubbed = scrubCassette(validated.data);
-      const delta =
-        scrubbed.scrubbing.redactedCount -
-        validated.data.scrubbing.redactedCount;
-      if (delta > 0) {
+      const { cassette: scrubbed, deltaRedacted } = scrubCassetteDetailed(
+        validated.data
+      );
+      if (deltaRedacted > 0) {
         issues.push(
-          `Unscrubbed secret or PII detected (${delta} new redaction(s)); run 'evalvcr scrub <path> --write'`
+          `Unscrubbed secret or PII detected (${deltaRedacted} new redaction(s)); run 'evalvcr scrub <path> --write'`
         );
       }
       for (let i = 0; i < validated.data.interactions.length; i += 1) {

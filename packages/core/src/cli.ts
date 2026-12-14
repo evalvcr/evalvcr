@@ -15,7 +15,7 @@ import { migrateEvalite } from "./migrate-evalite.js";
 import { formatReport, type ReportFormat } from "./reporters/index.js";
 import { EvalVCRInputError, runEvals, startEvalWatch } from "./runner.js";
 import { validateCassetteV1, validateReportV1 } from "./schemas.js";
-import { scrubCassette } from "./scrub.js";
+import { scrubCassette, scrubText } from "./scrub.js";
 import { startServer } from "./server.js";
 import type { CassetteV1, FailOnLevel, ReportV1, VCRMode } from "./types.js";
 import { formatVerifyPretty, verifyArtifacts } from "./verify.js";
@@ -141,6 +141,7 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
   inspect: new Set(["help", "version", "format", "output"]),
   diff: new Set(["help", "version", "format", "ignore-response", "output"]),
   scrub: new Set(["help", "version", "write", "format", "check"]),
+  verify: new Set(["help", "version", "format"]),
   export: new Set(["help", "version", "format", "output"]),
 };
 
@@ -335,6 +336,11 @@ async function handleRun(
   const thresholdStr = getStringFlag(flags, "threshold");
   let threshold: number | undefined;
   if (thresholdStr !== undefined) {
+    if (thresholdStr.trim().length === 0) {
+      throw new EvalVCRInputError(
+        `Invalid --threshold "${thresholdStr}". Expected a number between 0 and 1.`
+      );
+    }
     threshold = Number(thresholdStr);
     if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
       throw new EvalVCRInputError(
@@ -469,6 +475,11 @@ function handleMigrateEvalite(
 async function handleServe(flags: Map<string, string | boolean>): Promise<number> {
   const host = getStringFlag(flags, "host") ?? "127.0.0.1";
   const portStr = getStringFlag(flags, "port") ?? "4310";
+  if (portStr.trim().length === 0) {
+    throw new EvalVCRInputError(
+      `Invalid --port "${portStr}". Expected integer 0..65535.`
+    );
+  }
   const port = Number(portStr);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new EvalVCRInputError(
@@ -580,7 +591,7 @@ function handleDiff(
     ignoreResponse: flags.get("ignore-response") === true,
   });
   const rendered = formatCassetteDiff(diffReport, fmtRaw as CassetteDiffFormat);
-  writeOutput(rendered, getStringFlag(flags, "output"));
+  writeOutput(rendered, getStringFlag(flags, "output"), [baselinePath, actualPath]);
   return diffReport.hasDrift ? 1 : 0;
 }
 
@@ -597,15 +608,32 @@ function collectCassetteFiles(rawPath: string): string[] {
     throw new EvalVCRInputError(`Unsupported path type: ${rawPath}`);
   }
   const out: string[] = [];
+  const seen = new Set<string>();
+  const skipDirs = new Set([
+    "node_modules",
+    ".git",
+    "dist",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "build",
+    "coverage",
+  ]);
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name)
     )) {
-      const full = join(dir, entry.name);
       if (entry.isDirectory()) {
-        walk(full);
+        if (!skipDirs.has(entry.name)) {
+          walk(join(dir, entry.name));
+        }
       } else if (entry.isFile() && entry.name.endsWith(".evalvcr.json")) {
-        out.push(full);
+        const full = join(dir, entry.name);
+        const real = resolveReal(full);
+        if (!seen.has(real)) {
+          seen.add(real);
+          out.push(full);
+        }
       }
     }
   };
@@ -667,7 +695,15 @@ function handleScrub(
     }
   }
 
-  const files = positionals.flatMap((p) => collectCassetteFiles(p));
+  const seenInput = new Set<string>();
+  const files = positionals
+    .flatMap((p) => collectCassetteFiles(p))
+    .filter((f) => {
+      const real = resolveReal(f);
+      if (seenInput.has(real)) return false;
+      seenInput.add(real);
+      return true;
+    });
   const dirty: string[] = [];
   const results: Array<{ file: string; changed: boolean; redactedCount: number }> = [];
   const pendingWrites: Array<{ file: string; serialized: string }> = [];
@@ -784,7 +820,7 @@ function handleExport(
   const out = formatReport(report, fmtRaw, {
     color: getStringFlag(flags, "output") ? false : undefined,
   });
-  writeOutput(out, getStringFlag(flags, "output"));
+  writeOutput(out, getStringFlag(flags, "output"), [target]);
   return 0;
 }
 
@@ -828,11 +864,11 @@ export async function runCli(argv: string[]): Promise<number> {
     }
   } catch (err) {
     if (err instanceof EvalVCRInputError) {
-      process.stderr.write(`evalvcr: ${err.message}\n`);
+      process.stderr.write(`evalvcr: ${scrubText(err.message)}\n`);
       return 2;
     }
     const msg = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`evalvcr: ${msg}\n`);
+    process.stderr.write(`evalvcr: ${scrubText(msg)}\n`);
     return 2;
   }
 }

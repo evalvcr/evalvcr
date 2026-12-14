@@ -282,6 +282,7 @@ export class VCREngine implements VCRController {
   private recorded: CassetteInteractionV1[] = [];
   private captured: CassetteInteractionV1[] = [];
   private consumedIndices = new Set<number>();
+  private firstStrictDrift: CassetteDriftError | null = null;
   private cursor = 0;
   private dirty = false;
   private totalRedactedCount = 0;
@@ -498,7 +499,7 @@ export class VCREngine implements VCRController {
       this.cursor += 1;
 
       if (seq >= this.recorded.length) {
-        throw new CassetteDriftError({
+        const driftErr = new CassetteDriftError({
           cassetteName: this.name,
           seq,
           diffs: [
@@ -514,10 +515,13 @@ export class VCREngine implements VCRController {
           ],
           message: `Cassette strict drift in "${this.name}" at seq=${seq}: unexpected interaction beyond ${this.recorded.length} recorded interaction(s)`,
         });
+        if (!this.firstStrictDrift) {
+          this.firstStrictDrift = driftErr;
+        }
+        throw driftErr;
       }
 
       const recordedItem = this.recorded[seq];
-      this.consumedIndices.add(seq);
       const expectedComp = this.recordedComparison(recordedItem);
 
       if (expectedComp.fingerprint !== fingerprint) {
@@ -553,13 +557,18 @@ export class VCREngine implements VCRController {
             actual: fingerprint,
           });
         }
-        throw new CassetteDriftError({
+        const driftErr = new CassetteDriftError({
           cassetteName: this.name,
           seq,
           diffs,
         });
+        if (!this.firstStrictDrift) {
+          this.firstStrictDrift = driftErr;
+        }
+        throw driftErr;
       }
 
+      this.consumedIndices.add(seq);
       return recordedItem;
     }
 
@@ -661,6 +670,9 @@ export class VCREngine implements VCRController {
   verifyComplete(): void {
     if (this.mode !== "strict") {
       return;
+    }
+    if (this.firstStrictDrift) {
+      throw this.firstStrictDrift;
     }
     if (this.consumedIndices.size < this.recorded.length) {
       const unconsumed: DriftDiffItem[] = [];

@@ -31,7 +31,7 @@ from evalvcr.runner import (
     load_eval_files,
     run_evals,
 )
-from evalvcr.scrub import scrub_cassette
+from evalvcr.scrub import scrub_cassette, scrub_cassette_detailed, scrub_text
 from evalvcr.verify import format_verify_pretty, verify_artifacts
 
 
@@ -236,7 +236,11 @@ def _handle_diff(args: argparse.Namespace) -> int:
         ignore_response=bool(args.ignore_response),
     )
     rendered = format_cassette_diff(report, fmt)
-    _write_or_print(rendered, args.output)
+    _write_or_print(
+        rendered,
+        args.output,
+        forbid_paths=(_resolve_cli_path(args.baseline), _resolve_cli_path(args.actual)),
+    )
     return 1 if report["hasDrift"] else 0
 
 
@@ -250,21 +254,44 @@ def _cassette_has_redactions(data: dict[str, Any]) -> bool:
     return "[REDACTED:" in blob
 
 
+_SCRUB_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        "node_modules",
+        ".git",
+        "dist",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "build",
+        "coverage",
+    }
+)
+
+
 def _iter_scrub_targets(path: Path) -> list[Path]:
     if path.is_file():
         return [path]
     if not path.is_dir():
         raise EvalVCRCLIError(f"File not found: {path}")
-    return sorted(p for p in path.rglob("*.evalvcr.json") if p.is_file())
+    out: list[Path] = []
+    seen: set[Path] = set()
+    for root, dirs, files in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if d not in _SCRUB_SKIP_DIRS)
+        for name in sorted(files):
+            if name.endswith(".evalvcr.json"):
+                candidate = Path(root) / name
+                resolved = candidate.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    out.append(candidate)
+    return out
 
 
-def _cassette_is_dirty(parsed: dict[str, Any], scrubbed: dict[str, Any]) -> bool:
+def _cassette_is_dirty(parsed: dict[str, Any], scrubbed: dict[str, Any], delta: int) -> bool:
     scrubbing = parsed.get("scrubbing")
     if isinstance(scrubbing, dict) and scrubbing.get("enabled") is False:
         return True
-    before = int((parsed.get("scrubbing") or {}).get("redactedCount", 0) or 0)
-    after = int(scrubbed.get("scrubbing", {}).get("redactedCount", 0) or 0)
-    if after > before:
+    if delta > 0:
         return True
     for original, updated in zip(parsed.get("interactions") or [], scrubbed.get("interactions") or []):
         if isinstance(original, dict) and isinstance(updated, dict) and original.get("fingerprint") != updated.get("fingerprint"):
@@ -300,8 +327,8 @@ def _handle_scrub(args: argparse.Namespace) -> int:
                     raise EvalVCRCLIError(
                         f"Invalid Cassette v1 {path}: {'; '.join(res.errors)}"
                     )
-                scrubbed = scrub_cassette(parsed)
-                if _cassette_is_dirty(parsed, scrubbed):
+                scrubbed, delta = scrub_cassette_detailed(parsed)
+                if _cassette_is_dirty(parsed, scrubbed, delta):
                     dirty.append(str(path))
         if dirty:
             payload = {"changed": dirty}
@@ -378,7 +405,7 @@ def _handle_export(args: argparse.Namespace) -> int:
     else:
         rendered = to_json_pretty(data)
 
-    _write_or_print(rendered, args.output)
+    _write_or_print(rendered, args.output, forbid_paths=(_resolve_cli_path(args.file),))
     return 0
 
 
@@ -512,7 +539,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_export(args)
         raise EvalVCRCLIError(f"Unknown command: {args.command}")
     except EvalVCRCLIError as exc:
-        sys.stderr.write(f"evalvcr: {exc}\n")
+        sys.stderr.write(f"evalvcr: {scrub_text(str(exc))}\n")
         return 2
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 2

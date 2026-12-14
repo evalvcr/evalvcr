@@ -12,7 +12,9 @@ import {
   getRecordedStreamChunks,
   isAsyncIterable,
   parseToolArgsJson,
+  rejectUninterceptedMethod,
   replayAsyncChunks,
+  wrapUninterceptedNamespace,
 } from "./stream-utils.js";
 
 export interface OpenAIClientLike {
@@ -339,18 +341,21 @@ function extractResponsesOutput(res: Record<string, unknown>): {
 
 function rejectUninterceptedOpenAIMethod(
   vcr: VCRController,
-  namespace: "chat.completions" | "responses",
+  namespace: string,
   method: string
 ): () => never {
   const hint =
     method === "stream"
       ? `${namespace}.create({ stream: true })`
-      : `${namespace}.create()`;
-  return () => {
-    throw new Error(
-      `evalvcr wrapOpenAI: ${namespace}.${method} is not intercepted in ${vcr.mode} mode. Use ${hint} instead.`
-    );
-  };
+      : namespace === "chat.completions" || namespace === "responses"
+        ? `${namespace}.create()`
+        : "chat.completions.create() or responses.create()";
+  return rejectUninterceptedMethod(
+    "wrapOpenAI",
+    vcr.mode,
+    `${namespace}.${method}`,
+    hint
+  );
 }
 
 export function wrapOpenAI<T extends OpenAIClientLike>(
@@ -439,6 +444,12 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
             );
           }
           const val = Reflect.get(compTarget, compProp, compReceiver);
+          if (
+            (vcr.mode === "replay" || vcr.mode === "strict") &&
+            typeof val === "function"
+          ) {
+            return rejectUninterceptedOpenAIMethod(vcr, "chat.completions", String(compProp));
+          }
           return typeof val === "function" ? val.bind(compTarget) : val;
         },
       })
@@ -451,6 +462,20 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
             return wrappedCompletions;
           }
           const val = Reflect.get(chatTarget, chatProp, chatReceiver);
+          if (vcr.mode === "replay" || vcr.mode === "strict") {
+            if (typeof val === "function") {
+              return rejectUninterceptedOpenAIMethod(vcr, "chat", String(chatProp));
+            }
+            if (val && typeof val === "object") {
+              return wrapUninterceptedNamespace(
+                val as object,
+                vcr.mode,
+                "wrapOpenAI",
+                `chat.${String(chatProp)}`,
+                "chat.completions.create() or responses.create()"
+              );
+            }
+          }
           return typeof val === "function" ? val.bind(chatTarget) : val;
         },
       })
@@ -532,6 +557,12 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
             return rejectUninterceptedOpenAIMethod(vcr, "responses", String(respProp));
           }
           const val = Reflect.get(respTarget, respProp, respReceiver);
+          if (
+            (vcr.mode === "replay" || vcr.mode === "strict") &&
+            typeof val === "function"
+          ) {
+            return rejectUninterceptedOpenAIMethod(vcr, "responses", String(respProp));
+          }
           return typeof val === "function" ? val.bind(respTarget) : val;
         },
       })
@@ -542,6 +573,26 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
       if (prop === "chat" && wrappedChat) return wrappedChat;
       if (prop === "responses" && wrappedResponses) return wrappedResponses;
       const value = Reflect.get(targetObj, prop, receiver);
+      if (
+        (vcr.mode === "replay" || vcr.mode === "strict") &&
+        typeof prop === "string" &&
+        prop !== "then" &&
+        prop !== "toJSON" &&
+        prop !== "constructor"
+      ) {
+        if (typeof value === "function") {
+          return rejectUninterceptedOpenAIMethod(vcr, "client", prop);
+        }
+        if (value && typeof value === "object") {
+          return wrapUninterceptedNamespace(
+            value as object,
+            vcr.mode,
+            "wrapOpenAI",
+            prop,
+            "chat.completions.create() or responses.create()"
+          );
+        }
+      }
       return typeof value === "function" ? value.bind(targetObj) : value;
     },
   });

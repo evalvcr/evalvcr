@@ -450,28 +450,30 @@ asyncio.run(main(sys.argv[1]))
     });
     expect(liveCount).toBe(1);
 
-    await withVCR({ name: "openai-stream-drift", cassetteDir: dir, mode: "strict" }, async (vcr) => {
-      const dead = wrapOpenAI(
-        {
-          chat: {
-            completions: {
-              async create() {
-                liveCount += 1;
-                throw new Error("live call forbidden");
+    await expect(
+      withVCR({ name: "openai-stream-drift", cassetteDir: dir, mode: "strict" }, async (vcr) => {
+        const dead = wrapOpenAI(
+          {
+            chat: {
+              completions: {
+                async create() {
+                  liveCount += 1;
+                  throw new Error("live call forbidden");
+                },
               },
             },
           },
-        },
-        vcr
-      );
-      await expect(
-        dead.chat!.completions.create({
-          model: "gpt-4o-mini",
-          stream: true,
-          messages: [{ role: "user", content: "changed prompt" }],
-        })
-      ).rejects.toBeInstanceOf(CassetteDriftError);
-    });
+          vcr
+        );
+        await expect(
+          dead.chat!.completions.create({
+            model: "gpt-4o-mini",
+            stream: true,
+            messages: [{ role: "user", content: "changed prompt" }],
+          })
+        ).rejects.toBeInstanceOf(CassetteDriftError);
+      })
+    ).rejects.toBeInstanceOf(CassetteDriftError);
     expect(liveCount).toBe(1);
 
     try {

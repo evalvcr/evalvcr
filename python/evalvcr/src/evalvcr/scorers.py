@@ -1470,10 +1470,13 @@ def secret_leak_guard(*, severity: str = "error", name: str = "secret_leak_guard
             secret_rules = [rule for rule in scrubbed.rules_applied if rule in _SECRET_RULES]
             centered = None
             if secret_rules:
-                for text in _iter_arg_strings(scrubbed.value, include_keys=True):
-                    if REDACTED_SECRET in text:
-                        safe_text, _ = _redact_inline_credentials(text)
-                        centered = _slice_centered_evidence(safe_text, 160, REDACTED_SECRET)
+                for inc_keys in (False, True):
+                    for text in _iter_arg_strings(scrubbed.value, include_keys=inc_keys):
+                        if REDACTED_SECRET in text:
+                            safe_text, _ = _redact_inline_credentials(text)
+                            centered = _slice_centered_evidence(safe_text, 160, REDACTED_SECRET)
+                            break
+                    if centered is not None:
                         break
             for rule in secret_rules:
                 _remember(rule, centered or REDACTED_SECRET)

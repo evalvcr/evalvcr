@@ -353,7 +353,13 @@ function isUrlBoundary(code: number): boolean {
     code === 34 ||
     code === 39 ||
     code === 60 ||
-    code === 62
+    code === 62 ||
+    code === 41 ||
+    code === 125 ||
+    code === 44 ||
+    code === 59 ||
+    code === 96 ||
+    code === 92
   );
 }
 
@@ -381,7 +387,13 @@ function redactUrlCredentials(
     if (!URL_CRED_SCHEMES.has(scheme)) continue;
 
     let authEnd = sep + 3;
-    while (authEnd < input.length && !isUrlBoundary(input.charCodeAt(authEnd))) {
+    while (authEnd < input.length) {
+      const marker = [REDACTED_SECRET, REDACTED_PII].find((m) => input.startsWith(m, authEnd));
+      if (marker) {
+        authEnd += marker.length;
+        continue;
+      }
+      if (isUrlBoundary(input.charCodeAt(authEnd))) break;
       authEnd += 1;
     }
     const auth = input.slice(sep + 3, authEnd);
@@ -410,7 +422,7 @@ function redactUrlCredentials(
 }
 
 const URL_QUERY_SECRET_RE =
-  /((?:^|[?&#\n])(?:(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n"'<>]+)/gi;
+  /((?:^|[?&#;\n])(?:(?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|signing[_-]?secret|webhook[_-]?secret|secret|token|password|passwd|pwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|oauth[_-]?token|bot[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n"'<>]+)/gi;
 
 function trimQuerySecretValue(value: string, followedByQuote: boolean): string {
   let end = value.length;
@@ -726,6 +738,17 @@ export function isSensitiveFieldKey(key: string): boolean {
   );
 }
 
+function hasCustomToJson(node: object): ((this: unknown) => unknown) | undefined {
+  const maybe = (node as { toJSON?: unknown }).toJSON;
+  if (typeof maybe !== "function") return undefined;
+  if (node instanceof Date && maybe === Date.prototype.toJSON) return undefined;
+  if (node instanceof URL && maybe === URL.prototype.toJSON) return undefined;
+  if (typeof Buffer !== "undefined" && Buffer.isBuffer(node) && maybe === Buffer.prototype.toJSON) {
+    return undefined;
+  }
+  return maybe as (this: unknown) => unknown;
+}
+
 function redactSensitiveValue(
   val: unknown,
   ancestors: Set<object>,
@@ -742,6 +765,26 @@ function redactSensitiveValue(
   }
   if (val instanceof URL || val instanceof Map) {
     return { value: REDACTED_SECRET, changed: true };
+  }
+  if (typeof val === "object" && val !== null) {
+    const customToJson = hasCustomToJson(val);
+    if (customToJson) {
+      if (depth >= MAX_WALK_DEPTH || ancestors.has(val)) {
+        return { value: REDACTED_SECRET, changed: true };
+      }
+      ancestors.add(val);
+      try {
+        const jsonVal = customToJson.call(val);
+        if (jsonVal !== val) {
+          const res = redactSensitiveValue(jsonVal, ancestors, depth + 1);
+          return { value: res.value, changed: true };
+        }
+      } catch {
+        return { value: REDACTED_SECRET, changed: true };
+      } finally {
+        ancestors.delete(val);
+      }
+    }
   }
   if (val instanceof Set) {
     const arr = Array.from(val);
@@ -966,11 +1009,170 @@ export function scrubValueDetailed<T>(
       return [k, walk(v, entryPath, depth + 1)];
     });
 
+  const scrubCrossChunkArray = (items: unknown[], arrayPath: string): void => {
+    if (items.length < 2) return;
+    interface Segment {
+      text: string;
+      apply: (next: string) => void;
+    }
+    const groups = new Map<string, Segment[]>();
+    const pushSeg = (key: string, text: string, apply: (next: string) => void): void => {
+      let arr = groups.get(key);
+      if (!arr) {
+        arr = [];
+        groups.set(key, arr);
+      }
+      arr.push({ text, apply });
+    };
+    const collect = (node: unknown, leafPath: string, assign: (next: string) => void): void => {
+      if (typeof node === "string") {
+        pushSeg(leafPath, node, assign);
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i += 1) {
+          collect(node[i], `${leafPath}[${i}]`, (next) => {
+            node[i] = next;
+          });
+        }
+        return;
+      }
+      if (node !== null && typeof node === "object") {
+        const rec = node as Record<string, unknown>;
+        for (const k of Object.keys(rec)) {
+          collect(rec[k], leafPath ? `${leafPath}.${k}` : k, (next) => {
+            rec[k] = next;
+          });
+        }
+      }
+    };
+
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (typeof item === "string") {
+        pushSeg("<root>", item, (next) => {
+          items[i] = next;
+        });
+      } else {
+        collect(item, "", () => {});
+      }
+    }
+
+    const MARKERS = [REDACTED_SECRET, REDACTED_PII] as const;
+    for (const [leafKey, segs] of groups.entries()) {
+      if (segs.length < 2) continue;
+      for (let pass = 0; pass < 3; pass += 1) {
+        const joined = segs.map((s) => s.text).join("");
+        if (!joined) break;
+        const res = scrubTextDetailed(joined);
+        if (res.redactedCount === 0 || res.text === joined) break;
+
+        // Align joined vs res.text to find exact [mStart, mEnd) spans replaced by a marker
+        const scrubbed = res.text;
+        const spans: Array<{ start: number; end: number; marker: string }> = [];
+        let p = 0;
+        let q = 0;
+        while (p < joined.length && q < scrubbed.length) {
+          if (joined.charCodeAt(p) === scrubbed.charCodeAt(q)) {
+            p += 1;
+            q += 1;
+            continue;
+          }
+          const marker = MARKERS.find((m) => scrubbed.startsWith(m, q));
+          if (!marker) break;
+          q += marker.length;
+          let nextMarkerPos = scrubbed.length;
+          for (const m of MARKERS) {
+            const idx = scrubbed.indexOf(m, q);
+            if (idx !== -1 && idx < nextMarkerPos) nextMarkerPos = idx;
+          }
+          const nextLit = scrubbed.slice(q, nextMarkerPos);
+          let mEnd = -1;
+          if (nextMarkerPos === scrubbed.length) {
+            mEnd = joined.length - nextLit.length;
+          } else if (nextLit.length === 0) {
+            mEnd = joined.length;
+          } else {
+            mEnd = joined.indexOf(nextLit, p);
+          }
+          if (mEnd < p) break;
+          spans.push({ start: p, end: mEnd, marker });
+          p = mEnd;
+        }
+        if (spans.length === 0) break;
+
+        let offset = 0;
+        for (const seg of segs) {
+          const sStart = offset;
+          const sEnd = offset + seg.text.length;
+          offset = sEnd;
+          let updated = "";
+          let cursor = sStart;
+          let touched = false;
+          for (const sp of spans) {
+            if (sp.end <= sStart || sp.start >= sEnd) continue;
+            touched = true;
+            if (sp.start > cursor) {
+              updated += seg.text.slice(cursor - sStart, sp.start - sStart);
+            }
+            if (sp.start >= sStart && sp.start < sEnd) {
+              updated += sp.marker;
+            }
+            cursor = Math.min(sEnd, sp.end);
+          }
+            if (touched) {
+              if (cursor < sEnd) {
+                updated += seg.text.slice(cursor - sStart);
+              }
+              seg.text = updated;
+              seg.apply(updated);
+            }
+        }
+        const fieldPath = leafKey === "<root>" ? arrayPath : `${arrayPath}[*].${leafKey}`;
+        mergeMeta(res.redactedCount, res.rulesApplied, [fieldPath]);
+      }
+    }
+  };
+
+  const scrubSseString = (raw: string, path: string): string => {
+    if (!raw.includes("data:")) return raw;
+    const lines = raw.split(/\r?\n/);
+    const entries: Array<{ lineIdx: number; prefix: string; payload: Record<string, unknown> }> = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      const m = /^(\s*data:\s*)(.+)$/.exec(line);
+      if (!m) continue;
+      const rawJson = m[2].trim();
+      if (!rawJson.startsWith("{")) continue;
+      try {
+        const parsed = JSON.parse(rawJson) as unknown;
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+          entries.push({ lineIdx: i, prefix: m[1], payload: parsed as Record<string, unknown> });
+        }
+      } catch {
+        // Ignore non-JSON SSE data lines
+      }
+    }
+    if (entries.length < 2) return raw;
+    const payloads = entries.map((e) => e.payload);
+    const before = payloads.map((p) => JSON.stringify(p));
+    scrubCrossChunkArray(payloads, path || "<root>");
+    let changed = false;
+    for (let i = 0; i < entries.length; i += 1) {
+      const after = JSON.stringify(payloads[i]);
+      if (after !== before[i]) {
+        lines[entries[i].lineIdx] = `${entries[i].prefix}${after}`;
+        changed = true;
+      }
+    }
+    return changed ? lines.join(raw.includes("\r\n") ? "\r\n" : "\n") : raw;
+  };
+
   const walk = (node: unknown, path: string, depth: number): unknown => {
     if (typeof node === "string") {
       const res = scrubTextDetailed(node);
       if (res.redactedCount > 0) mergeMeta(res.redactedCount, res.rulesApplied, [path || "<root>"]);
-      return res.text;
+      return scrubSseString(res.text, path);
     }
     if (node === null || typeof node !== "object") return node;
     if (depth >= MAX_WALK_DEPTH) return "[MAX_DEPTH]";
@@ -978,19 +1180,52 @@ export function scrubValueDetailed<T>(
 
     ancestors.add(node);
     try {
+      if (
+        !(node instanceof Map) &&
+        !(typeof Headers !== "undefined" && node instanceof Headers) &&
+        !(typeof URLSearchParams !== "undefined" && node instanceof URLSearchParams)
+      ) {
+        const customToJson = hasCustomToJson(node);
+        if (customToJson) {
+          try {
+            const jsonVal = customToJson.call(node);
+            if (jsonVal !== node) {
+              return walk(jsonVal, path, depth + 1);
+            }
+          } catch {
+            // Fall back to enumerating own properties when toJSON throws
+          }
+        }
+      }
+
       if (Array.isArray(node)) {
-        return node.map((item, idx) =>
+        const mapped = node.map((item, idx) =>
           walk(item, path ? `${path}[${idx}]` : `[${idx}]`, depth + 1)
         );
+        if (
+          mapped.length >= 2 &&
+          (path === "chunks" ||
+            path.endsWith(".chunks") ||
+            path === "body" ||
+            path.endsWith(".body"))
+        ) {
+          scrubCrossChunkArray(mapped, path);
+        }
+        return mapped;
       }
 
       const special = scrubSpecialObject(node, path, depth);
       if (special.handled) return special.value;
 
       const out: Record<string, unknown> = {};
-      for (const [key, val] of toScrubbableEntries(node)) {
+      for (const [rawKey, val] of toScrubbableEntries(node)) {
+        const keyRes = scrubTextDetailed(rawKey);
+        const key = keyRes.text;
         const nextPath = path ? `${path}.${key}` : key;
-        const lowerKey = key.toLowerCase();
+        if (keyRes.redactedCount > 0) {
+          mergeMeta(keyRes.redactedCount, keyRes.rulesApplied, [nextPath]);
+        }
+        const lowerKey = rawKey.toLowerCase();
 
         if (SENSITIVE_HEADER_NAMES.has(lowerKey)) {
           const red = redactSensitiveValue(val, ancestors, depth + 1);
@@ -998,7 +1233,7 @@ export function scrubValueDetailed<T>(
           setOwnProp(out, key, red.value);
           continue;
         }
-        if (SENSITIVE_KEY_NAMES.has(normalizeSensitiveKey(key))) {
+        if (SENSITIVE_KEY_NAMES.has(normalizeSensitiveKey(rawKey))) {
           const red = redactSensitiveValue(val, ancestors, depth + 1);
           if (red.changed) mergeMeta(1, ["sensitive-key"], [nextPath]);
           setOwnProp(out, key, red.value);
@@ -1024,7 +1259,10 @@ export function scrubValue<T>(value: T): ScrubbedValue<T> {
   return scrubValueDetailed(value).value;
 }
 
-export function scrubCassette(cassette: CassetteV1): CassetteV1 {
+export function scrubCassetteDetailed(cassette: CassetteV1): {
+  cassette: CassetteV1;
+  deltaRedacted: number;
+} {
   let totalRedacted = 0;
   const allRules: string[] = [];
 
@@ -1071,14 +1309,21 @@ export function scrubCassette(cassette: CassetteV1): CassetteV1 {
   for (const r of existingRules) recordRule(allRules, r);
 
   return {
-    ...cassette,
-    name: nameRes.text,
-    ...(metaRes ? { metadata: metaRes.value } : {}),
-    scrubbing: {
-      enabled: true,
-      redactedCount: (cassette.scrubbing?.redactedCount ?? 0) + totalRedacted,
-      rulesApplied: allRules,
+    deltaRedacted: totalRedacted,
+    cassette: {
+      ...cassette,
+      name: nameRes.text,
+      ...(metaRes ? { metadata: metaRes.value } : {}),
+      scrubbing: {
+        enabled: true,
+        redactedCount: (cassette.scrubbing?.redactedCount ?? 0) + totalRedacted,
+        rulesApplied: allRules,
+      },
+      interactions,
     },
-    interactions,
   };
+}
+
+export function scrubCassette(cassette: CassetteV1): CassetteV1 {
+  return scrubCassetteDetailed(cassette).cassette;
 }

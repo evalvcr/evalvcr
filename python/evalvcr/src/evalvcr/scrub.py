@@ -218,7 +218,7 @@ def _is_ascii_scheme_char(code: int) -> bool:
 
 
 def _is_url_boundary(code: int) -> bool:
-    return code <= 32 or code in (47, 63, 35, 34, 39, 60, 62)
+    return code <= 32 or code in (47, 63, 35, 34, 39, 60, 62, 41, 125, 44, 59, 96, 92)
 
 
 def _redact_url_credentials(text: str) -> tuple[str, int, int]:
@@ -245,7 +245,13 @@ def _redact_url_credentials(text: str) -> tuple[str, int, int]:
             continue
 
         auth_end = sep + 3
-        while auth_end < length and not _is_url_boundary(ord(text[auth_end])):
+        while auth_end < length:
+            marker = next((m for m in (REDACTED_SECRET, REDACTED_PII) if text.startswith(m, auth_end)), None)
+            if marker:
+                auth_end += len(marker)
+                continue
+            if _is_url_boundary(ord(text[auth_end])):
+                break
             auth_end += 1
         auth = text[sep + 3 : auth_end]
         at_idx = auth.rfind("@")
@@ -285,7 +291,7 @@ def _redact_url_credentials(text: str) -> tuple[str, int, int]:
 
 
 _URL_QUERY_SECRET_RE = re.compile(
-    r"((?:^|[?&#\n])(?:(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n\"'<>]+)",
+    r"((?:^|[?&#;\n])(?:(?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|signing[_-]?secret|webhook[_-]?secret|secret|token|password|passwd|pwd|auth|sig|signature|x-amz-security-token|aws[_-]?session[_-]?token)|(?:key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|oauth[_-]?token|bot[_-]?token|client[_-]?secret|x-amz-signature))(?:=|%3[Dd]))([^&# \t\r\n\"'<>]+)",
     re.I | re.ASCII | re.M,
 )
 
@@ -638,6 +644,11 @@ def _redact_sensitive_value(
             return out, changed
         finally:
             ancestors.discard(id(val))
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        raw_bytes = bytes(val)
+        if raw_bytes == REDACTED_SECRET.encode("utf-8"):
+            return REDACTED_SECRET, False
+        return REDACTED_SECRET, True
     coerced = _coerce_object_to_mapping(val)
     if coerced is not None:
         if depth >= _MAX_WALK_DEPTH or id(val) in ancestors:
@@ -647,7 +658,9 @@ def _redact_sensitive_value(
             return _redact_sensitive_value(coerced, ancestors, depth + 1)
         finally:
             ancestors.discard(id(val))
-    return val, False
+    if val is None or isinstance(val, bool):
+        return val, False
+    return REDACTED_SECRET, True
 
 
 def scrub_headers_detailed(
@@ -673,7 +686,7 @@ def scrub_headers_detailed(
                     scrubbed_fields.append(field_path)
                 out[key] = [REDACTED_SECRET for _ in val]
             else:
-                if val != REDACTED_SECRET:
+                if val != "" and val != REDACTED_SECRET:
                     redacted_count += 1
                     _record_rule(rules_applied, "sensitive-header")
                     scrubbed_fields.append(field_path)
@@ -769,12 +782,155 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                 out_pairs.append([k, walk(v, entry_path, depth + 1)])
         return out_pairs
 
+    def _scrub_cross_chunk_list(items: list[Any], list_path: str) -> None:
+        if len(items) < 2:
+            return
+        groups: dict[str, list[tuple[str, Any]]] = {}
+
+        def _collect(node: Any, leaf_path: str, setter: Any) -> None:
+            if isinstance(node, str):
+                groups.setdefault(leaf_path, []).append((node, setter))
+                return
+            if isinstance(node, list):
+                for idx, elem in enumerate(node):
+                    _collect(
+                        elem,
+                        f"{leaf_path}[{idx}]",
+                        lambda nxt, arr=node, i=idx: arr.__setitem__(i, nxt),
+                    )
+                return
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    nxt_leaf = f"{leaf_path}.{k}" if leaf_path else str(k)
+                    _collect(
+                        v,
+                        nxt_leaf,
+                        lambda nxt, d=node, key=k: d.__setitem__(key, nxt),
+                    )
+
+        for idx, item in enumerate(items):
+            if isinstance(item, str):
+                groups.setdefault("<root>", []).append(
+                    (item, lambda nxt, arr=items, i=idx: arr.__setitem__(i, nxt))
+                )
+            else:
+                _collect(item, "", lambda _nxt: None)
+
+        markers = (REDACTED_SECRET, REDACTED_PII)
+        for leaf_key, segs in groups.items():
+            if len(segs) < 2:
+                continue
+            for _pass in range(3):
+                joined = "".join(s for s, _ in segs)
+                if not joined:
+                    break
+                res = scrub_text_detailed(joined)
+                if res.redacted_count == 0 or res.text == joined:
+                    break
+
+                scrubbed = res.text
+                spans: list[tuple[int, int, str]] = []
+                p = 0
+                q = 0
+                while p < len(joined) and q < len(scrubbed):
+                    if joined[p] == scrubbed[q]:
+                        p += 1
+                        q += 1
+                        continue
+                    marker = next((m for m in markers if scrubbed.startswith(m, q)), None)
+                    if marker is None:
+                        break
+                    q += len(marker)
+                    next_pos = len(scrubbed)
+                    for m in markers:
+                        idx_m = scrubbed.find(m, q)
+                        if idx_m != -1 and idx_m < next_pos:
+                            next_pos = idx_m
+                    next_lit = scrubbed[q:next_pos]
+                    if next_pos == len(scrubbed):
+                        m_end = len(joined) - len(next_lit)
+                    elif not next_lit:
+                        m_end = len(joined)
+                    else:
+                        m_end = joined.find(next_lit, p)
+                    if m_end < p:
+                        break
+                    spans.append((p, m_end, marker))
+                    p = m_end
+                if not spans:
+                    break
+
+                offset = 0
+                for seg_text, setter in segs:
+                    s_start = offset
+                    s_end = offset + len(seg_text)
+                    offset = s_end
+                    updated_parts: list[str] = []
+                    cursor = s_start
+                    touched = False
+                    for sp_start, sp_end, marker in spans:
+                        if sp_end <= s_start or sp_start >= s_end:
+                            continue
+                        touched = True
+                        if sp_start > cursor:
+                            updated_parts.append(seg_text[cursor - s_start : sp_start - s_start])
+                        if s_start <= sp_start < s_end:
+                            updated_parts.append(marker)
+                        cursor = min(s_end, sp_end)
+                    if touched:
+                        if cursor < s_end:
+                            updated_parts.append(seg_text[cursor - s_start :])
+                        setter("".join(updated_parts))
+                    segs[segs.index((seg_text, setter))] = (
+                        "".join(updated_parts) if touched else seg_text,
+                        setter,
+                    )
+
+                field_path = list_path if leaf_key == "<root>" else f"{list_path}[*].{leaf_key}"
+                merge_meta(res.redacted_count, res.rules_applied, [field_path])
+
+    def _scrub_sse_string(raw: str, path: str) -> str:
+        if "data:" not in raw:
+            return raw
+        sep = "\r\n" if "\r\n" in raw else "\n"
+        lines = raw.splitlines()
+        entries: list[tuple[int, str, dict[str, Any]]] = []
+        for idx, line in enumerate(lines):
+            stripped = line.lstrip()
+            if not stripped.startswith("data:"):
+                continue
+            lead_len = len(line) - len(stripped)
+            rest = stripped[5:]
+            ws_len = len(rest) - len(rest.lstrip())
+            prefix = line[:lead_len] + "data:" + rest[:ws_len]
+            raw_json = rest[ws_len:].strip()
+            if not raw_json.startswith("{"):
+                continue
+            try:
+                parsed = json.loads(raw_json)
+            except Exception:
+                continue
+            if isinstance(parsed, dict):
+                entries.append((idx, prefix, parsed))
+        if len(entries) < 2:
+            return raw
+        payloads = [e[2] for e in entries]
+        before = [json.dumps(p, ensure_ascii=False) for p in payloads]
+        _scrub_cross_chunk_list(payloads, path or "<root>")
+        changed = False
+        for i, (line_idx, prefix, _) in enumerate(entries):
+            after = json.dumps(payloads[i], ensure_ascii=False)
+            if after != before[i]:
+                lines[line_idx] = f"{prefix}{after}"
+                changed = True
+        return sep.join(lines) + (sep if raw.endswith(("\n", "\r")) else "") if changed else raw
+
     def walk(node: Any, path: str, depth: int) -> Any:
         if isinstance(node, str):
             res = scrub_text_detailed(node)
             if res.redacted_count > 0:
                 merge_meta(res.redacted_count, res.rules_applied, [path or "<root>"])
-            return res.text
+            return _scrub_sse_string(res.text, path)
         if isinstance(node, (bytes, bytearray)):
             try:
                 decoded = bytes(node).decode("utf-8")
@@ -802,10 +958,18 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
         ancestors.add(node_id)
         try:
             if isinstance(node, (list, tuple)):
-                return [
+                mapped = [
                     walk(item, f"{path}[{idx}]" if path else f"[{idx}]", depth + 1)
                     for idx, item in enumerate(node)
                 ]
+                if len(mapped) >= 2 and (
+                    path == "chunks"
+                    or path.endswith(".chunks")
+                    or path == "body"
+                    or path.endswith(".body")
+                ):
+                    _scrub_cross_chunk_list(mapped, path)
+                return mapped
             if isinstance(node, (set, frozenset)):
                 return [
                     walk(item, f"{path}[{idx}]" if path else f"[{idx}]", depth + 1)
@@ -813,25 +977,33 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                 ]
             if isinstance(node, Mapping):
                 out: dict[Any, Any] = {}
-                for key, val in node.items():
-                    next_path = f"{path}.{key}" if path else str(key)
-                    lower_key = str(key).lower()
+                for raw_key, val in node.items():
+                    if isinstance(raw_key, str):
+                        k_res = scrub_text_detailed(raw_key)
+                        out_key: Any = k_res.text
+                        next_path = f"{path}.{out_key}" if path else str(out_key)
+                        if k_res.redacted_count > 0:
+                            merge_meta(k_res.redacted_count, k_res.rules_applied, [next_path])
+                    else:
+                        out_key = raw_key
+                        next_path = f"{path}.{raw_key}" if path else str(raw_key)
+                    lower_key = str(raw_key).lower()
                     if lower_key in SENSITIVE_HEADER_NAMES:
                         red_val, changed = _redact_sensitive_value(val, ancestors, depth + 1)
                         if changed:
                             merge_meta(1, ["sensitive-header"], [next_path])
-                        out[key] = red_val
+                        out[out_key] = red_val
                         continue
-                    if _normalize_sensitive_key(str(key)) in _SENSITIVE_KEY_NAMES:
+                    if _normalize_sensitive_key(str(raw_key)) in _SENSITIVE_KEY_NAMES:
                         red_val, changed = _redact_sensitive_value(val, ancestors, depth + 1)
                         if changed:
                             merge_meta(1, ["sensitive-key"], [next_path])
-                        out[key] = red_val
+                        out[out_key] = red_val
                         continue
                     if lower_key == "headers" and _is_header_pair_seq(val):
-                        out[key] = scrub_header_pairs(val, next_path, depth)
+                        out[out_key] = scrub_header_pairs(val, next_path, depth)
                         continue
-                    out[key] = walk(val, next_path, depth + 1)
+                    out[out_key] = walk(val, next_path, depth + 1)
                 return out
 
             coerced = _coerce_object_to_mapping(node)
@@ -854,7 +1026,7 @@ def scrub_value(value: T) -> T:
     return scrub_value_detailed(value).value
 
 
-def scrub_cassette(cassette: dict[str, Any]) -> dict[str, Any]:
+def scrub_cassette_detailed(cassette: dict[str, Any]) -> tuple[dict[str, Any], int]:
     total_redacted = 0
     all_rules: list[str] = []
 
@@ -916,4 +1088,8 @@ def scrub_cassette(cassette: dict[str, Any]) -> dict[str, Any]:
         "rulesApplied": all_rules,
     }
     out["interactions"] = new_interactions
-    return out
+    return out, total_redacted
+
+
+def scrub_cassette(cassette: dict[str, Any]) -> dict[str, Any]:
+    return scrub_cassette_detailed(cassette)[0]

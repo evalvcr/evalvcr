@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from evalvcr.cassette import validate_cassette_v1, validate_report_v1
-from evalvcr.scrub import scrub_cassette, scrub_text
+from evalvcr.scrub import scrub_cassette_detailed, scrub_text
 
 _PRUNE_DIRS: frozenset[str] = frozenset(
     {
@@ -141,14 +141,7 @@ def verify_artifact_file(
         )
 
         if validated.valid and validated.data is not None:
-            scrubbed = scrub_cassette(validated.data)
-            old_count = int(
-                (validated.data.get("scrubbing") or {}).get("redactedCount", 0)
-            )
-            new_count = int(
-                (scrubbed.get("scrubbing") or {}).get("redactedCount", 0)
-            )
-            delta = new_count - old_count
+            scrubbed, delta = scrub_cassette_detailed(validated.data)
             if delta > 0:
                 issues.append(
                     f"Unscrubbed secret or PII detected ({delta} new redaction(s)); run 'evalvcr scrub <path> --write'"

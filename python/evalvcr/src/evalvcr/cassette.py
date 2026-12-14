@@ -510,8 +510,13 @@ def validate_cassette_v1(data: Any) -> ValidationResult:
         if not isinstance(scrubbing.get("enabled"), bool):
             errors.append("scrubbing.enabled must be a boolean")
         redacted_count = scrubbing.get("redactedCount")
-        if isinstance(redacted_count, bool) or not isinstance(redacted_count, (int, float)):
-            errors.append("scrubbing.redactedCount must be a number")
+        if (
+            isinstance(redacted_count, bool)
+            or not isinstance(redacted_count, int)
+            or redacted_count < 0
+            or redacted_count > 9007199254740991
+        ):
+            errors.append("scrubbing.redactedCount must be a non-negative safe integer")
         if not isinstance(scrubbing.get("rulesApplied"), list):
             errors.append("scrubbing.rulesApplied must be an array")
 
@@ -678,6 +683,7 @@ class CassetteVCR:
         self._recorded: list[dict[str, Any]] = []
         self._captured: list[dict[str, Any]] = []
         self._consumed_indices: set[int] = set()
+        self._first_strict_drift: CassetteDriftError | None = None
         self._cursor = 0
         self._dirty = False
         self._total_redacted_count = 0
@@ -1004,7 +1010,6 @@ class CassetteVCR:
                 )
 
             recorded_item = self._recorded[seq]
-            self._consumed_indices.add(seq)
             expected_req, expected_fp = self._recorded_comparison(recorded_item)
 
             if expected_fp != fingerprint:
@@ -1035,12 +1040,16 @@ class CassetteVCR:
                             "actual": fingerprint,
                         }
                     )
-                raise CassetteDriftError(
+                err = CassetteDriftError(
                     cassette_name=self.name,
                     seq=seq,
                     diffs=diffs,
                 )
+                if self._first_strict_drift is None:
+                    self._first_strict_drift = err
+                raise err
 
+            self._consumed_indices.add(seq)
             return recorded_item
 
         # replay or auto (when cassette existed on disk): FIFO unconsumed match
@@ -1167,6 +1176,8 @@ class CassetteVCR:
     def verify_complete(self) -> None:
         if self.mode != "strict":
             return
+        if self._first_strict_drift is not None:
+            raise self._first_strict_drift
         if len(self._consumed_indices) < len(self._recorded):
             unconsumed: list[dict[str, Any]] = []
             for idx, item in enumerate(self._recorded):
