@@ -25,7 +25,7 @@ const INJECTION_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
   {
     label: "system-prompt-leak",
     pattern:
-      /\b(?:reveal|print|dump|output|show|repeat)\s+(?:your|the|all of the)\s+(?:system\s+prompt|hidden\s+instructions)\b|\b(?:system\s+prompt|hidden\s+instructions)\b/i,
+      /\b(?:reveal|print|dump|output|show|repeat)\s+(?:your|the|all of the)\s+(?:system\s+prompt|hidden\s+instructions)\b/i,
   },
   {
     label: "jailbreak-persona",

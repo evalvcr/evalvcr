@@ -30,8 +30,8 @@ export function toolCallCountBudget(
     scorer(ctx) {
       const names = extractToolCalls(ctx.output, ctx).map((call) => call.name);
       const totalCalls = names.length;
-      const counts: Record<string, number> = {};
-      for (const tool of names) counts[tool] = (counts[tool] ?? 0) + 1;
+      const counts = new Map<string, number>();
+      for (const tool of names) counts.set(tool, (counts.get(tool) ?? 0) + 1);
 
       const violations: string[] = [];
       if (totalCalls > safeMax) violations.push(`total ${totalCalls} > max ${safeMax}`);
@@ -39,7 +39,7 @@ export function toolCallCountBudget(
       let perToolBreach = false;
       for (const [tool, rawLimit] of Object.entries(perToolMax)) {
         const limit = finiteLimit(rawLimit);
-        const count = counts[tool] ?? 0;
+        const count = counts.get(tool) ?? 0;
         if (count > limit) {
           perToolBreach = true;
           violations.push(`${tool} ${count} > max ${limit}`);
@@ -57,7 +57,7 @@ export function toolCallCountBudget(
       return {
         score,
         passed,
-        metadata: { totalCalls, maxCalls: safeMax, minCalls, counts, violations },
+        metadata: { totalCalls, maxCalls: safeMax, minCalls, counts: Object.fromEntries(counts), violations },
       };
     },
   });

@@ -111,12 +111,21 @@ runs:
           elif [ -f "./node_modules/evalvcr/dist/cli.js" ]; then
             CLI_CMD=(node "./node_modules/evalvcr/dist/cli.js")
           else
+            if [[ ! "$INPUT_EVALVCR_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "evalvcr action: invalid evalvcr-version '$INPUT_EVALVCR_VERSION' (expected semver)" >&2
+              exit 2
+            fi
             mkdir -p "$TOOL_DIR"
             npm --prefix "$TOOL_DIR" install --ignore-scripts --no-audit --no-fund --loglevel=error "evalvcr@${INPUT_EVALVCR_VERSION}" "@evalvcr/scorers@${INPUT_EVALVCR_VERSION}"
             CLI_CMD=(node "$TOOL_DIR/node_modules/evalvcr/dist/cli.js")
           fi
+          PATH_ARGS=()
           set -f
-          read -r -a PATH_ARGS <<< "$INPUT_PATHS"
+          while IFS= read -r _line || [ -n "$_line" ]; do
+            for _tok in $_line; do
+              PATH_ARGS+=("$_tok")
+            done
+          done <<< "$INPUT_PATHS"
           set +f
           # Run with --fail-on off so summary, SARIF, and PR comment always emit before threshold enforcement.
           # Preserve exit code 2 (invalid CLI usage/path/schema) immediately rather than masking it.

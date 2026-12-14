@@ -14,7 +14,8 @@ export interface NoDuplicateToolCallsOptions {
 
 export function noDuplicateToolCalls(options: NoDuplicateToolCallsOptions = {}): Scorer {
   const name = options.name ?? "noDuplicateToolCalls";
-  const maxRepeats = Math.max(1, Math.floor(options.maxRepeats ?? 1));
+  const rawMax = options.maxRepeats ?? 1;
+  const maxRepeats = Number.isFinite(rawMax) ? Math.max(1, Math.floor(rawMax)) : 1;
   const ignoreArgs = options.ignoreArgs === true;
 
   return createScorer({

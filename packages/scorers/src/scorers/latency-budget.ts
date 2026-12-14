@@ -17,7 +17,7 @@ export function latencyBudget(
   const opts = typeof maxMsOrOptions === "number"
     ? { ...extraOptions, maxMs: maxMsOrOptions }
     : maxMsOrOptions;
-  const maxMs = Math.max(1, opts.maxMs);
+  const maxMs = Number.isFinite(opts.maxMs) ? Math.max(1, opts.maxMs) : 1;
   const name = opts.name ?? "latencyBudget";
   const softFail = opts.softFail ?? true;
   const unavailable = "durationMs unavailable";
@@ -27,7 +27,9 @@ export function latencyBudget(
     description: `Enforces latency budget <= ${maxMs}ms`,
     scorer(ctx) {
       const traces = ctx.traces ?? [];
-      const traceTotal = traces.length > 0 ? traces.reduce((sum, span) => sum + span.durationMs, 0) : undefined;
+      const traceTotal = traces.length > 0 && traces.every((s) => Number.isFinite(s.durationMs) && s.durationMs >= 0)
+        ? traces.reduce((sum, span) => sum + span.durationMs, 0)
+        : undefined;
       const actualMs = ctx.durationMs ?? traceTotal;
       if (ctx.durationMs === undefined && traces.length === 0) {
         return { score: 0, passed: false, metadata: { maxMs, reason: unavailable } };

@@ -91,17 +91,23 @@ export function createHttpSqlExecutor(options: NeonHttpExecutorOptions): SqlExec
       sql: string,
       params: unknown[] = []
     ): Promise<SqlQueryResult<TRow>> {
-      const response = await fetchFn(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Neon-Connection-String": options.connectionString,
-        },
-        body: JSON.stringify({ query: sql, params }),
-        ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-          ? { signal: AbortSignal.timeout(30_000) }
-          : {}),
-      });
+      let response: Response;
+      try {
+        response = await fetchFn(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Neon-Connection-String": options.connectionString,
+          },
+          body: JSON.stringify({ query: sql, params }),
+          ...(typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+            ? { signal: AbortSignal.timeout(30_000) }
+            : {}),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Neon HTTP SQL request failed: ${scrubText(msg)}`);
+      }
       if (!response.ok) {
         const text = await response.text().catch(() => "");
         throw new Error(
@@ -112,7 +118,14 @@ export function createHttpSqlExecutor(options: NeonHttpExecutorOptions): SqlExec
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
         throw new Error("Neon HTTP SQL error: malformed JSON response envelope");
       }
-      const rec = payload as { rows?: TRow[]; rowCount?: number };
+      const rec = payload as { rows?: TRow[]; rowCount?: number; error?: unknown; message?: unknown };
+      if ("error" in rec && rec.error) {
+        const errText = typeof rec.error === "string" ? rec.error : JSON.stringify(rec.error);
+        throw new Error(`Neon HTTP SQL error: ${scrubText(errText)}`);
+      }
+      if (typeof rec.message === "string" && !("rows" in rec)) {
+        throw new Error(`Neon HTTP SQL error: ${scrubText(rec.message)}`);
+      }
       if ("rows" in rec && !Array.isArray(rec.rows)) {
         throw new Error("Neon HTTP SQL error: malformed JSON response envelope");
       }
@@ -171,14 +184,8 @@ export class NeonStorageAdapter implements EvalStorage {
   }
 
   private ensureInitialized(): Promise<void> {
-    if (this.initialized) return Promise.resolve();
-    if (!this.autoInit) return Promise.resolve();
-    if (!this.initPromise) {
-      this.initPromise = this.init().finally(() => {
-        if (!this.initialized) this.initPromise = null;
-      });
-    }
-    return this.initPromise;
+    if (this.initialized || !this.autoInit) return Promise.resolve();
+    return this.init();
   }
 
   async saveRun(report: ReportV1): Promise<void> {
@@ -235,10 +242,15 @@ ON CONFLICT (run_id) DO UPDATE SET
 
   async getRun(runId: string): Promise<ReportV1 | null> {
     await this.ensureInitialized();
-    const res = await this.executor.query<{ report_json: ReportV1 | string }>(
-      "SELECT report_json FROM evalvcr_runs WHERE run_id = $1 LIMIT 1",
-      [runId]
-    );
+    const res = this.scopeToBranch
+      ? await this.executor.query<{ report_json: ReportV1 | string }>(
+          "SELECT report_json FROM evalvcr_runs WHERE run_id = $1 AND branch = $2 LIMIT 1",
+          [runId, this.branchContext.branch]
+        )
+      : await this.executor.query<{ report_json: ReportV1 | string }>(
+          "SELECT report_json FROM evalvcr_runs WHERE run_id = $1 LIMIT 1",
+          [runId]
+        );
     const row = res.rows[0];
     if (!row) return null;
     return typeof row.report_json === "string"

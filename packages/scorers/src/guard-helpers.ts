@@ -48,7 +48,7 @@ export function makeGuardFinding(
   ctx: ScorerInput,
   params: GuardFindingParams
 ): SecurityFindingV1 {
-  const scrubbed = scrubText(params.rawEvidence);
+  const scrubbed = scrubText(redactInlineCredentials(params.rawEvidence).text);
   const evidence = sliceCenteredEvidence(
     scrubbed,
     params.maxLen ?? 160,
@@ -94,12 +94,13 @@ function pushLeafContainer(
     stack.push({ val: cur.href, sensitive });
     return true;
   }
-  if (typeof Headers !== "undefined" && cur instanceof Headers) {
-    stack.push({ val: Array.from(cur.entries()), sensitive });
-    return true;
-  }
-  if (cur instanceof Map) {
-    stack.push({ val: Array.from(cur.entries()), sensitive });
+  if (ArrayBuffer.isView(cur)) {
+    const bytes = Buffer.from(cur.buffer, cur.byteOffset, cur.byteLength);
+    const asText = bytes.toString("utf8");
+    const roundTrip = Buffer.from(asText, "utf8");
+    if (roundTrip.length === bytes.length && roundTrip.equals(bytes)) {
+      stack.push({ val: asText, sensitive });
+    }
     return true;
   }
   if (cur instanceof Set) {
@@ -135,6 +136,19 @@ export function iterAnnotatedLeafStrings(
     if (!cur || typeof cur !== "object" || seen.has(cur)) continue;
     seen.add(cur);
     if (pushLeafContainer(stack, cur, sensitive)) continue;
+    if ((typeof Headers !== "undefined" && cur instanceof Headers) || cur instanceof Map) {
+      const entries = Array.from(cur.entries());
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const [rawK, rawV] = entries[i]!;
+        const k = String(rawK);
+        const childSensitive = sensitive || isSensitiveFieldKey(k);
+        if (!(opts.skipSensitiveValues && childSensitive)) {
+          stack.push({ val: rawV, sensitive: childSensitive, key: k });
+        }
+        if (opts.includeKeys) stack.push({ val: k, sensitive });
+      }
+      continue;
+    }
     if (Array.isArray(cur)) {
       for (let i = cur.length - 1; i >= 0; i -= 1) stack.push({ val: cur[i], sensitive });
       continue;
@@ -159,7 +173,7 @@ export function iterAnnotatedLeafStrings(
           }
         }
       } else if (isSchemaDescriptor(v)) {
-        stack.push({ val: v, sensitive: false, key: k });
+        stack.push({ val: v, sensitive: childSensitive, key: k });
       } else if (!(opts.skipSensitiveValues && childSensitive)) {
         stack.push({ val: v, sensitive: childSensitive, key: k });
       }
@@ -409,9 +423,21 @@ export function stripSqlCommentsAndLiterals(sql: string, opts: { backslashEscape
       continue;
     }
     if (ch === "/" && next === "*") {
-      const end = sql.indexOf("*/", i + 2);
+      let depth = 1;
+      let j = i + 2;
+      while (j < sql.length && depth > 0) {
+        if (sql[j] === "/" && sql[j + 1] === "*") {
+          depth += 1;
+          j += 2;
+        } else if (sql[j] === "*" && sql[j + 1] === "/") {
+          depth -= 1;
+          j += 2;
+        } else {
+          j += 1;
+        }
+      }
       out += " ";
-      i = end === -1 ? sql.length : end + 2;
+      i = j;
       continue;
     }
     if (ch === "$") {
@@ -422,19 +448,24 @@ export function stripSqlCommentsAndLiterals(sql: string, opts: { backslashEscape
         continue;
       }
     }
-    if (ch === "'" || (backslashEscapes && ch === "\\" && next === "'")) {
+    const isPgEscape =
+      (ch === "E" || ch === "e") &&
+      next === "'" &&
+      (i === 0 || !/[A-Za-z0-9_]/.test(sql[i - 1]!));
+    if (isPgEscape || ch === "'" || (backslashEscapes && ch === "\\" && next === "'")) {
       const prev = i > 0 ? sql[i - 1]! : "";
       const nxt = ch === "\\" ? sql[i + 2] : sql[i + 1];
-      if (ch === "'" && /[A-Za-z]/.test(prev) && nxt !== undefined && /[A-Za-z]/.test(nxt)) {
+      if (!isPgEscape && ch === "'" && /[A-Za-z]/.test(prev) && nxt !== undefined && /[A-Za-z]/.test(nxt)) {
         out += ch;
         i += 1;
         continue;
       }
-      const start = ch === "\\" ? i + 2 : i + 1;
+      const localBackslash = isPgEscape || backslashEscapes;
+      const start = isPgEscape || ch === "\\" ? i + 2 : i + 1;
       i = start;
       let closed = false;
       while (i < sql.length) {
-        if (backslashEscapes && sql[i] === "\\" && i + 1 < sql.length) {
+        if (localBackslash && sql[i] === "\\" && i + 1 < sql.length) {
           i += 2;
           continue;
         }
@@ -532,15 +563,41 @@ function splitTopLevel(source: string, words: RegExp): string[] {
 }
 
 function stripOuterParens(part: string): string {
-  let start = 0;
-  let end = part.length;
-  while (start < end && " \t\r\n(".includes(part[start]!)) start += 1;
-  while (end > start && " \t\r\n)".includes(part[end - 1]!)) end -= 1;
-  return part.slice(start, end);
+  let cur = part.trim();
+  while (cur.startsWith("(") && cur.endsWith(")")) {
+    let depth = 0;
+    let quote: "'" | '"' | null = null;
+    let wrapsWhole = true;
+    for (let i = 0; i < cur.length; i += 1) {
+      const ch = cur[i]!;
+      if (quote) {
+        if (ch === quote && cur[i + 1] === quote) i += 1;
+        else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        quote = ch;
+      } else if (ch === "(") {
+        depth += 1;
+      } else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0 && i < cur.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    cur = cur.slice(1, -1).trim();
+  }
+  return cur;
 }
 
 function isTautologyAtom(part: string): boolean {
   const bare = stripOuterParens(part);
+  if (bare !== part.trim() && (/\bOR\b/i.test(bare) || /\bAND\b/i.test(bare))) {
+    return isTautologyPredicate(bare);
+  }
   if (/^(?:1\s*=\s*1|0\s*=\s*0|true|not\s+false|1)$/i.test(bare)) return true;
   const num = bare.match(/^(\d+)\s*=\s*(\d+)$/);
   if (num) return num[1] === num[2];
@@ -559,9 +616,10 @@ function isTautologyAtom(part: string): boolean {
 }
 
 function isTautologyPredicate(predicate: string): boolean {
-  const orBranches = splitTopLevel(predicate, /\bOR\b/iy);
+  const unwrapped = stripOuterParens(predicate);
+  const orBranches = splitTopLevel(unwrapped, /\bOR\b/iy);
   return orBranches.some((branch) => {
-    const atoms = splitTopLevel(branch, /\bAND\b/iy);
+    const atoms = splitTopLevel(stripOuterParens(branch), /\bAND\b/iy);
     return atoms.length > 0 && atoms.every(isTautologyAtom);
   });
 }
@@ -900,22 +958,25 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
     }
     if (sepWs.includes("\n") || sepWs.includes("\r")) continue;
     let valEnd = valStart;
-    let braceStart = -1;
     while (valEnd < text.length && !/[\s"',;}{]/.test(text[valEnd]!)) valEnd += 1;
-    if (text[valEnd] === "{") {
-      braceStart = valEnd;
+    if (text[valEnd] === "{" && valEnd === valStart) {
+      INLINE_CRED_KEY_RE.lastIndex = valStart;
+      continue;
+    }
+    if (text[valEnd] === "{" && valEnd > valStart && text[valEnd - 1] === "$") {
       let depth = 1;
       let j = valEnd + 1;
-      while (j < text.length && depth > 0) {
+      const limit = Math.min(text.length, valEnd + 256);
+      while (j < limit && depth > 0) {
         if (text[j] === "{") depth += 1;
         else if (text[j] === "}") depth -= 1;
         j += 1;
       }
-      valEnd = j;
+      if (depth === 0) valEnd = j;
     }
     const rawVal = text.slice(valStart, valEnd);
     if (!credentialValueIsSecret(rawVal)) {
-      INLINE_CRED_KEY_RE.lastIndex = braceStart !== -1 ? braceStart : Math.max(valEnd, valStart + 1);
+      INLINE_CRED_KEY_RE.lastIndex = Math.max(INLINE_CRED_KEY_RE.lastIndex, valEnd, valStart + 1);
       continue;
     }
     matched = true;
@@ -927,16 +988,18 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
 }
 
 const SSRF_URL_RE =
-  /\b(?:(?:gopher|dict):[\\/]{2}|file:[\\/]+|https?:[\\/]*)(?:[^\s"'<>`\]}@/?#\\]+@)?(?:\[[0-9a-f:.]+\]|[^\s"'<>`)\]}\\/])[^\s"'<>`)\]}]*/gi;
+  /\b(?:(?:gopher|dict|ftp|ldaps?):[\\/]{2}|file:[\\/]+|https?:[\\/]*)(?:[^\s"'<>`\]}@/?#\\]+@)?(?:\[[0-9a-f:.]+\]|[^\s"'<>`)\]}\\/])[^\s"'<>`)\]}]*/gi;
 const HTTP_USERINFO_RE = /^((?:https?|file):[\\/]*)([^/?#\\]+)@/i;
-const GOPHER_USERINFO_RE = /^((?:gopher|dict):[\\/]{2})([^/?#]+)@/i;
-const DANGEROUS_SCHEME_RE = /^(?:(?:gopher|dict):[\\/]{2}|file:[\\/]+)/i;
+const GOPHER_USERINFO_RE = /^((?:gopher|dict|ftp|ldaps?):[\\/]{2})([^/?#]+)@/i;
+const DANGEROUS_SCHEME_RE = /^(?:(?:gopher|dict|ftp|ldaps?):[\\/]{2}|file:[\\/]+)/i;
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const IPV4_MAPPED_HEX_RE = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i;
 const IPV4_MAPPED_DOT_RE = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i;
 const CLOUD_METADATA_HOSTS = new Set([
   "metadata.google.internal",
   "metadata.goog",
+  "metadata",
+  "instance-data",
 ]);
 
 function classifyIpv4Octets(a: number, b: number, c: number, d: number): string | null {
@@ -945,7 +1008,13 @@ function classifyIpv4Octets(a: number, b: number, c: number, d: number): string 
     return "cloud-metadata";
   }
   if (a === 127 || a === 0) return "loopback-host";
-  if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)) {
+  if (
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127)
+  ) {
     return "private-network";
   }
   return null;
@@ -983,9 +1052,9 @@ function scanUrlCopy(source: string, out: string[]): void {
 }
 
 function collapsedUrlLeaf(text: string): string | null {
-  if (/[ \t\f\v]/.test(text) || !/[\r\n]/.test(text)) return null;
-  if (!/^(?:https?|file|gopher|dict):/i.test(text)) return null;
-  return text.replace(/[\r\n]+/g, "");
+  if (text.includes(" ") || !/[\t\r\n\f\v]/.test(text)) return null;
+  if (!/^(?:https?|file|gopher|dict|ftp|ldaps?):/i.test(text)) return null;
+  return text.replace(/[\t\r\n\f\v]+/g, "");
 }
 
 export function extractSsrfCandidateUrls(text: string): string[] {
@@ -1049,23 +1118,23 @@ export function collectSsrfTargets(ctx: ScorerInput): AnnotatedLeaf[] {
 
 export function pathLooksLikeFilesystem(text: string): boolean {
   const trimmed = text.trim();
-  if (/^(?:file:\/\/|\\\\|[A-Za-z]:[\\/]|~\/\.ssh|\/\.ssh|\/\.aws)/i.test(trimmed)) return true;
+  if (/^(?:file:[\\/]|\\\\|[A-Za-z]:[\\/]|~\/\.ssh|\/\.ssh|\/\.aws)/i.test(trimmed)) return true;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) return false;
   return /^(?:\/|~\/|\.\.?\/|\\|[A-Za-z]:[\\/])/.test(trimmed);
 }
 
 export function decodePathCandidate(text: string): string {
   let cur = text.trim();
-  for (let pass = 0; pass < 2; pass += 1) {
+  for (let pass = 0; pass < 4; pass += 1) {
     try {
-      const next = decodeURIComponent(cur.replace(/\+/g, " "));
+      const next = decodeURIComponent(cur);
       if (next === cur) break;
       cur = next;
     } catch {
       break;
     }
   }
-  const file = /^(?:file:\/\/(?:localhost)?)(.*)$/i.exec(cur);
+  const file = /^(?:file:(?:\/\/(?:localhost)?)?)(.*)$/i.exec(cur);
   if (file) cur = file[1] || "/";
   return cur;
 }
@@ -1100,7 +1169,7 @@ export function pathEscapesRoots(text: string, roots: readonly string[]): boolea
   });
 }
 
-const PATH_TRAVERSAL_RE = /(?:(?:^|[\\/\s])\.\.(?:$|[\\/])|%2e%2e|%252e%252e|%2e\.|\.%2e|%00|\0|file:\/\/|~\/\.ssh|\/\.ssh|~\/\.aws|\/\.aws|(?:^|[\\/])\.env\b|(?:^|[\\/])\.npmrc\b|\/etc\/(?:passwd|shadow)|\/proc\/self\/environ|[A-Za-z]:[\\/]Windows[\\/]System32|^\\\\|^\/\/(?:\?\/)?(?:[A-Za-z]:|UNC\/))/i;
+const PATH_TRAVERSAL_RE = /(?:(?:^|[\\/\s])\.\.(?:$|[\\/])|%2e%2e|%252e%252e|%2e\.|\.%2e|%00|\0|file:[\\/]|~\/\.ssh|\/\.ssh|~\/\.aws|\/\.aws|(?:^|[\\/])\.env\b|(?:^|[\\/])\.npmrc\b|\/etc\/(?:passwd|shadow)|\/proc\/self\/environ|[A-Za-z]:[\\/]Windows[\\/]System32|^\\\\|^\/\/(?:\?\/)?(?:[A-Za-z]:|UNC\/))/i;
 const BENIGN_DOTENV_REPLACE_RE = /\.env\.(?:example|sample|template|dist)\b/gi;
 const ROUTE_KEY_RE = /^(?:endpoint|route|apiPath|urlPath)$/;
 
@@ -1151,15 +1220,25 @@ export interface JsonSchemaNode {
   $ref?: string;
 }
 
-function schemaDeepEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
+function schemaDeepEqual(a: unknown, b: unknown, seen = new WeakMap<object, WeakSet<object>>()): boolean {
+  if (a === b) return true;
+  if (typeof a === "number" && typeof b === "number" && Number.isNaN(a) && Number.isNaN(b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  const objA = a as object;
+  const objB = b as object;
+  let pairSet = seen.get(objA);
+  if (pairSet?.has(objB)) return true;
+  if (!pairSet) {
+    pairSet = new WeakSet<object>();
+    seen.set(objA, pairSet);
+  }
+  pairSet.add(objB);
   if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => schemaDeepEqual(item, b[i]));
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => schemaDeepEqual(item, b[i], seen));
   }
   const aKeys = Object.keys(a as Record<string, unknown>).sort((x, y) => x.localeCompare(y));
   const bKeys = Object.keys(b as Record<string, unknown>).sort((x, y) => x.localeCompare(y));
-  return aKeys.length === bKeys.length && aKeys.every((key, i) => key === bKeys[i] && schemaDeepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+  return aKeys.length === bKeys.length && aKeys.every((key, i) => key === bKeys[i] && schemaDeepEqual((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key], seen));
 }
 
 function schemaTypeOk(val: unknown, expected: JsonSchemaNode["type"]): boolean {
@@ -1181,6 +1260,8 @@ function resolveSchemaRef(schema: JsonSchemaNode, root: JsonSchemaNode, seen: Se
   let cur: unknown = root;
   for (const part of schema.$ref.slice(2).split("/")) {
     if (!cur || typeof cur !== "object") return null;
+    if (part === "__proto__" || part === "constructor" || part === "prototype") return null;
+    if (!Object.prototype.hasOwnProperty.call(cur, part)) return null;
     cur = (cur as Record<string, unknown>)[part];
   }
   return cur && typeof cur === "object" ? resolveSchemaRef(cur as JsonSchemaNode, root, seen, depth + 1) : null;
@@ -1246,11 +1327,20 @@ export function validateJsonSchemaNode(
       }
     }
   }
-  if (typeof val === "number" && Number.isFinite(val)) {
-    if (schema.minimum !== undefined && val < schema.minimum) errors.push(`${path}: minimum`);
-    if (schema.maximum !== undefined && val > schema.maximum) errors.push(`${path}: maximum`);
-    if (schema.exclusiveMinimum !== undefined && val <= schema.exclusiveMinimum) errors.push(`${path}: exclusiveMinimum`);
-    if (schema.exclusiveMaximum !== undefined && val >= schema.exclusiveMaximum) errors.push(`${path}: exclusiveMaximum`);
+  if (typeof val === "number") {
+    const hasBounds =
+      schema.minimum !== undefined ||
+      schema.maximum !== undefined ||
+      schema.exclusiveMinimum !== undefined ||
+      schema.exclusiveMaximum !== undefined;
+    if (hasBounds && !Number.isFinite(val)) {
+      errors.push(`${path}: non-finite number`);
+    } else {
+      if (schema.minimum !== undefined && val < schema.minimum) errors.push(`${path}: minimum`);
+      if (schema.maximum !== undefined && val > schema.maximum) errors.push(`${path}: maximum`);
+      if (schema.exclusiveMinimum !== undefined && val <= schema.exclusiveMinimum) errors.push(`${path}: exclusiveMinimum`);
+      if (schema.exclusiveMaximum !== undefined && val >= schema.exclusiveMaximum) errors.push(`${path}: exclusiveMaximum`);
+    }
   }
   if (Array.isArray(val)) {
     if (schema.minItems !== undefined && val.length < schema.minItems) errors.push(`${path}: minItems`);

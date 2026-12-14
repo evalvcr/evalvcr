@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "evalvcr/schemas";
 import { createScorer } from "evalvcr/scorer";
+import { scrubText, scrubValue } from "evalvcr/scrub";
 import type { Scorer, ScorerInput } from "evalvcr/types";
 
 export interface LlmJudgeDecision {
@@ -25,10 +26,10 @@ export interface LlmJudgeOptions {
 
 function defaultPrompt(rubric: string, ctx: ScorerInput): string {
   return [
-    `Rubric: ${rubric}`,
-    `Input: ${canonicalJson(ctx.input)}`,
-    `Expected: ${canonicalJson(ctx.expected ?? null)}`,
-    `Output: ${canonicalJson(ctx.output)}`,
+    `Rubric: ${scrubText(rubric)}`,
+    `Input: ${canonicalJson(scrubValue(ctx.input))}`,
+    `Expected: ${canonicalJson(scrubValue(ctx.expected ?? null))}`,
+    `Output: ${canonicalJson(scrubValue(ctx.output))}`,
   ].join("\n");
 }
 
@@ -37,9 +38,10 @@ function computeCacheKey(model: string, rubric: string, prompt: string, ctx: Sco
     model,
     rubric,
     prompt,
-    input: ctx.input ?? null,
-    output: ctx.output ?? null,
-    expected: ctx.expected ?? null,
+    input: scrubValue(ctx.input ?? null),
+    output: scrubValue(ctx.output ?? null),
+    expected: scrubValue(ctx.expected ?? null),
+    traces: scrubValue(ctx.traces ?? null),
   });
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
@@ -62,13 +64,12 @@ export function llmJudge(options: LlmJudgeOptions): Scorer {
         return { score: hit.score, passed: hit.score >= threshold, metadata: { ...hit, cached: true, cacheKey } };
       }
       const raw = await options.judgeFn(prompt, ctx);
-      const decision: LlmJudgeDecision = typeof raw === "number" ? { score: raw } : { score: raw.score, reason: raw.reason };
-      cache.set(cacheKey, decision);
-      return {
-        score: decision.score,
-        passed: decision.score >= threshold,
-        metadata: { ...decision, cached: false, cacheKey },
-      };
+      const rawScore = typeof raw === "number" ? raw : raw.score;
+      const validScore = typeof rawScore === "number" && Number.isFinite(rawScore);
+      const score = validScore ? Math.min(1, Math.max(0, rawScore)) : 0;
+      const decision: LlmJudgeDecision = typeof raw === "number" ? { score } : { score, reason: raw.reason };
+      if (validScore) cache.set(cacheKey, decision);
+      return { score, passed: validScore && score >= threshold, metadata: { ...decision, cached: false, cacheKey } };
     },
   });
 }
