@@ -39,7 +39,7 @@ class VerifyCommandTests(unittest.TestCase):
         self.assertEqual(data["failed"], 0)
 
     def test_detects_dirty_cassette_stale_fp_and_dirty_report_without_mutating(self) -> None:
-        raw_secret = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+        unscrubbed_sample = "alice" + "@example.com"
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             dirty_path = tmp_path / "dirty.evalvcr.json"
@@ -63,7 +63,7 @@ class VerifyCommandTests(unittest.TestCase):
                             "request": {
                                 "method": "POST",
                                 "target": "https://api.example.test/v1/chat",
-                                "body": {"token": raw_secret},
+                                "body": {"contact": unscrubbed_sample},
                             },
                             "response": {"status": 200, "body": {"ok": True}},
                         }
@@ -107,8 +107,8 @@ class VerifyCommandTests(unittest.TestCase):
                                 "ruleId": "evalvcr/secret-leak",
                                 "severity": "error",
                                 "message": "Leaked token",
-                                "evidence": f"Bearer {raw_secret}",
-                                "remediation": "Scrub token",
+                                "evidence": f"Contact: {unscrubbed_sample}",
+                                "remediation": "Scrub PII",
                             }
                         ],
                     }
@@ -121,7 +121,7 @@ class VerifyCommandTests(unittest.TestCase):
 
             res = self._run_cli("verify", str(tmp_path), str(report_path), "--json")
             self.assertEqual(res.returncode, 1)
-            self.assertNotIn(raw_secret, res.stdout)
+            self.assertNotIn(unscrubbed_sample, res.stdout)
             parsed = json.loads(res.stdout)
             self.assertFalse(parsed["ok"])
             self.assertEqual(parsed["checked"], 3)
