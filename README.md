@@ -29,7 +29,8 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 
 - **Zero External Runtime Dependencies:** `evalvcr`, `@evalvcr/scorers`, `@evalvcr/storage-neon`, `@evalvcr/playground`, and Python `evalvcr` run on Node `>= 20` and Python `>= 3.10` standard libraries alone.
 - **Pre-Disk Secret & PII Scrubbing:** A deterministic 7-step ASCII scrubber redacts sensitive headers, PEM keys, database passwords, API/Bearer tokens, SSNs, Luhn-validated payment cards, and email addresses *before* writing cassettes and *before* hashing fingerprints.
-- **Strict Drift Detection:** `strict` mode enforces exact `seq` ordering and canonical JSON (JCS-aligned) SHA-256 fingerprints, emitting field-level diffs when prompts, tools, or MCP parameters drift.
+- **Strict Drift Detection & Opt-In Normalizers:** `strict` mode enforces exact `seq` ordering and canonical JSON (JCS-aligned) SHA-256 fingerprints, emitting field-level diffs when prompts, tools, or MCP parameters drift, structured JUnit `<properties>` (`evalvcr.cassette`, `evalvcr.seq`, `evalvcr.firstDiffPath`), and opt-in shape-preserving request normalizers (`uuidNormalizer`, `iso8601Normalizer`, `unixTimestampNormalizer`, `patternNormalizer`, `fieldNormalizer`) across TypeScript and Python.
+- **Read-Only Artifact Verification:** `evalvcr verify` validates Cassette v1 and Report v1 schemas, scrubbing state, canonical SHA-256 fingerprints, and finding evidence across TypeScript and Python without mutating disk.
 - **MCP + Multi-SDK Native:** Intercepts MCP Client & Server (`stdio` and Streamable HTTP JSON-RPC 2.0), Vercel AI SDK (`wrapAISDKModel`), Anthropic / Claude Agent SDK (`wrapAnthropic`, `wrapClaudeAgent`), OpenAI (`wrapOpenAI`), Google Gemini (`wrapGoogleGenAI`), and `fetch` (`createVCRFetch`), including streaming replay.
 - **22 Atomic Scorers (21 Deterministic + Cached `llmJudge`):** 12 quality, tool, and budget scorers, 9 SARIF-compatible security/integrity guards, and SHA-256 cached `llmJudge`.
 - **Smooth `evalite` Migration:** Ships `evalvcr/evalite-compat` and `evalvcr migrate-evalite` (`--dry-run` / `--write`).
@@ -38,7 +39,7 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 
 ## Interactive Playground
 
-Inspect `.evalvcr.json` cassettes, trace waterfalls, strict replay drift diffs, SARIF findings, CSV exports, and SVG badges directly in your browser at **[evalvcr.vercel.app](https://evalvcr.vercel.app)** (`connect-src 'none'` — files never leave your machine):
+Inspect `.evalvcr.json` cassettes, trace waterfalls, strict replay drift diffs, SARIF findings, CSV/Markdown/JSON exports, and SVG badges directly in your browser at **[evalvcr.vercel.app](https://evalvcr.vercel.app)** (`connect-src 'none'` — files never leave your machine):
 
 [![evalvcr Playground — Passing Run trace waterfall across MCP, LLM, and tool spans](docs/assets/playground-passing.png)](https://evalvcr.vercel.app)
 
@@ -210,6 +211,7 @@ evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--js
 evalvcr migrate-evalite [dir] [--dry-run|--write] [--native] [--format json|--json]
 evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--cassette-dir <dir>]
 evalvcr inspect <file.json> [--format pretty|json] [--json] [--output <file>]
+evalvcr verify <path...> [--format pretty|json] [--json]
 evalvcr scrub <path...> [--write]
 evalvcr scrub <path...> --check [--format pretty|json] [--json]
 evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--output <file>]

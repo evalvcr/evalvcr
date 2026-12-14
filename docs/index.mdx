@@ -12,12 +12,12 @@ description: "Local-first AI-agent & MCP evaluation and deterministic VCR casset
 - **Zero external runtime dependencies:** Built exclusively on Node `>= 20` and Python `>= 3.10` standard libraries.
 - **Deterministic cross-language parity:** TypeScript and Python share JCS-aligned canonical JSON, SHA-256 interaction fingerprints, 7-step scrubbing rules, `evalvcr.cassette.v1`, and `evalvcr.report.v1`.
 - **Pre-disk secret & PII scrubbing:** Redacts auth headers, PEM keys, database passwords, Bearer/API tokens, SSNs, Luhn-validated payment cards, and email addresses before persisting or hashing.
-- **Strict drift detection:** `strict` mode catches prompt, tool-schema, or MCP parameter drift with structured field-level diffs.
+- **Strict drift detection & opt-in normalizers:** `strict` mode catches prompt, tool-schema, or MCP parameter drift with structured field-level diffs, structured JUnit `<properties>`, and opt-in shape-preserving request normalizers (`uuidNormalizer`, `iso8601Normalizer`, `unixTimestampNormalizer`, `patternNormalizer`, `fieldNormalizer`), alongside read-only `evalvcr verify` across TypeScript and Python.
 - **Local-first storage & Web UI:** Uses `node:sqlite` on Node `22.5+` (with automatic JSON fallback on Node 20) and ships `evalvcr serve` for local inspection, plus optional [`@evalvcr/storage-neon`](/ci-and-action#optional-neon-pr-branch-storage) for self-hosted [Neon](https://neon.com) Postgres PR-branch evaluation run history.
 
 ## Explore Live
 
-- **[Interactive Playground](https://evalvcr.vercel.app):** Inspect trace waterfalls, strict drift diffs, SARIF findings, CSV exports, and SVG badges locally in your browser (`connect-src 'none'`).
+- **[Interactive Playground](https://evalvcr.vercel.app):** Inspect trace waterfalls, strict drift diffs, SARIF findings, CSV/Markdown/JSON exports, and SVG badges locally in your browser (`connect-src 'none'`).
 - **[Quickstart](/quickstart):** Record your first cassette and enforce `--mode strict` in under 2 minutes.
 - **[Packages](/ci-and-action):** Available on [npm](https://www.npmjs.com/package/evalvcr), [PyPI](https://pypi.org/project/evalvcr/), [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr), and [GHCR](https://github.com/evalvcr/evalvcr/pkgs/container/evalvcr).
 
