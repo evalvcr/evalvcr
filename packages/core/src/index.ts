@@ -4,6 +4,7 @@
 export * from "./types.js";
 export * from "./schemas.js";
 export * from "./scrub.js";
+export * from "./normalizers.js";
 export * from "./cassette.js";
 export * from "./scorer-utils.js";
 export * from "./runner.js";

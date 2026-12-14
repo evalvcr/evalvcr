@@ -90,6 +90,14 @@ from evalvcr.scrub import (
 )
 
 from evalvcr._version import __version__
+from evalvcr.normalizers import (
+    apply_request_normalizers,
+    field_normalizer,
+    iso8601_normalizer,
+    pattern_normalizer,
+    unix_timestamp_normalizer,
+    uuid_normalizer,
+)
 from evalvcr.diff import (
     diff_cassettes,
     format_cassette_diff,
@@ -116,6 +124,12 @@ __all__ = [
     "scrub_value",
     "scrub_value_detailed",
     "scrub_cassette",
+    "apply_request_normalizers",
+    "field_normalizer",
+    "iso8601_normalizer",
+    "pattern_normalizer",
+    "unix_timestamp_normalizer",
+    "uuid_normalizer",
     "canonical_json",
     "build_fingerprint_envelope",
     "compute_fingerprint",

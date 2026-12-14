@@ -301,6 +301,27 @@ export interface DriftDiffItem {
   actual: unknown;
 }
 
+export interface RequestNormalizerContext {
+  kind: InteractionKind;
+  provider: string;
+}
+
+export interface ValueNormalizerContext {
+  kind: InteractionKind;
+  provider: string;
+  path: string;
+}
+
+export type RequestNormalizer = (
+  request: CassetteInteractionRequestV1,
+  context: RequestNormalizerContext
+) => CassetteInteractionRequestV1;
+
+export type ValueNormalizer = (
+  value: unknown,
+  context: ValueNormalizerContext
+) => unknown;
+
 export interface VCRInteractionInput {
   kind: InteractionKind;
   provider: string;
@@ -375,6 +396,7 @@ export interface EvalOptions<
   cassette?: string;
   cassetteDir?: string;
   mode?: VCRMode;
+  requestNormalizers?: RequestNormalizer[];
   columns?: (
     ctx: EvalColumnContext<TInput, TOutput, TExpected>
   ) => Array<{ label: string; value: unknown }>;

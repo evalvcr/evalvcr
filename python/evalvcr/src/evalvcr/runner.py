@@ -14,7 +14,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from evalvcr.cassette import (
     CassetteDriftError,
@@ -22,6 +22,7 @@ from evalvcr.cassette import (
     CassetteVCR,
     sanitize_cassette_name,
 )
+from evalvcr.normalizers import RequestNormalizer
 from evalvcr.report import build_report
 from evalvcr.scorers import Scorer, ScorerInput
 from evalvcr.scrub import scrub_text
@@ -95,6 +96,7 @@ def define_eval(
     cassette: str | None = None,
     cassette_dir: str | None = None,
     mode: str | None = None,
+    request_normalizers: Sequence[RequestNormalizer] | None = None,
     columns: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     file: str | None = None,
 ) -> dict[str, Any]:
@@ -115,6 +117,7 @@ def define_eval(
             "cassette": cassette,
             "cassetteDir": cassette_dir,
             "mode": mode,
+            "requestNormalizers": list(request_normalizers) if request_normalizers else None,
             "columns": columns,
         },
     }
@@ -300,6 +303,7 @@ def _run_case(
             sanitize_cassette_name(trial_cassette_name),
             cassette_dir=resolved_cassette_dir,
             mode=effective_mode,
+            request_normalizers=opts.get("requestNormalizers"),
         )
         last_cassette_path = str(vcr.cassette_path)
 

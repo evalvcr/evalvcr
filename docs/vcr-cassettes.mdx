@@ -47,3 +47,29 @@ evalvcr scrub <dir> --write
 ```
 
 Re-record once with `--mode record` if an older Python `wrap_client` cassette used a different default provider name, or if an older cassette still does not replay after `evalvcr scrub <dir> --write`.
+
+## Shape-Preserving Request Normalizers (Opt-in)
+
+When an agent harness generates fresh UUIDs, nonces, or timestamps locally between runs, you can pass opt-in `requestNormalizers` to `defineEval(...)` or `VCREngine` to replace only matching values with typed placeholders (`<uuid>`, `<iso8601>`, `<unix-s>`, `<unix-ms>`) before SHA-256 fingerprinting.
+
+```ts
+import {
+  defineEval,
+  iso8601Normalizer,
+  unixTimestampNormalizer,
+  uuidNormalizer,
+} from "evalvcr";
+
+defineEval("multi-turn-agent", {
+  requestNormalizers: [
+    uuidNormalizer({ paths: ["body.requestId"] }),
+    iso8601Normalizer({ paths: ["body.sentAt"] }),
+    unixTimestampNormalizer({ paths: ["body.messages[*].ts"], unit: "milliseconds" }),
+  ],
+  data: [{ input: { prompt: "Check order" } }],
+  task: async ({ prompt }, ctx) => { /* ... */ },
+});
+```
+
+- Valid fresh values of the expected shape replay deterministically in `--mode strict`, while malformed values (such as `"not-a-uuid"` or `"2026-02-30T00:00:00Z"`) still fail with a field-level `CassetteDriftError` (`expected="<uuid>"`).
+- Custom boundaries can use `patternNormalizer({ pattern, placeholder, paths, inline })` or `fieldNormalizer(paths, transform)`. Secret/PII scrubbing still runs before and after custom normalizers.

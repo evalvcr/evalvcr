@@ -9,6 +9,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { CassetteDriftError, VCREngine, withVCR } from "../src/cassette.js";
+import {
+  iso8601Normalizer,
+  unixTimestampNormalizer,
+  uuidNormalizer,
+} from "../src/normalizers.js";
 import { wrapMCPClient } from "../src/interceptors/mcp.js";
 import {
   canonicalJson,
@@ -707,5 +712,147 @@ print("PY_MIGRATION_REPLAY_OK")`,
     ]);
     expect(pyReplay.status, pyReplay.stderr).toBe(0);
     expect(pyReplay.stdout).toContain("PY_MIGRATION_REPLAY_OK");
+  });
+
+  it("shares shape-preserving normalizer fingerprints and drift parity between TS and Python", async () => {
+    const dir = makeTempDir();
+    const tsCassette = join(dir, "ts-norm.evalvcr.json");
+    const pyCassette = join(dir, "py-norm.evalvcr.json");
+
+    await withVCR(
+      {
+        name: "ts-norm",
+        cassettePath: tsCassette,
+        mode: "record",
+        requestNormalizers: [
+          uuidNormalizer({ paths: ["body.requestId"] }),
+          iso8601Normalizer({ paths: ["body.sentAt"] }),
+        ],
+      },
+      async (vcr) => {
+        await vcr.interact({
+          kind: "http.fetch",
+          provider: "example.test",
+          request: {
+            method: "POST",
+            target: "https://api.example.test/v1/turn",
+            body: {
+              requestId: "11111111-2222-4333-8444-555555555555",
+              sentAt: "2026-12-14T10:00:00.000Z",
+              prompt: "hello",
+            },
+          },
+          execute: () => ({ response: { status: 200, body: { reply: "ok-from-ts" } } }),
+        });
+      }
+    );
+
+    const pyReplayTs = runPython([
+      "-c",
+      `from evalvcr import CassetteDriftError, CassetteVCR, iso8601_normalizer, uuid_normalizer
+norms = [uuid_normalizer(paths=["body.requestId"]), iso8601_normalizer(paths=["body.sentAt"])]
+with CassetteVCR("ts-norm", cassette_path=${JSON.stringify(tsCassette)}, mode="strict", request_normalizers=norms) as vcr:
+    res = vcr.interact(
+        "http.fetch",
+        "example.test",
+        {"method": "POST", "target": "https://api.example.test/v1/turn", "body": {"requestId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "sentAt": "2026-12-14T19:05:00+07:00", "prompt": "hello"}},
+        lambda: (_ for _ in ()).throw(AssertionError("live call forbidden")),
+    )
+    assert res["response"]["body"] == {"reply": "ok-from-ts"}
+try:
+    with CassetteVCR("ts-norm", cassette_path=${JSON.stringify(tsCassette)}, mode="strict", request_normalizers=norms) as vcr:
+        vcr.interact(
+            "http.fetch",
+            "example.test",
+            {"method": "POST", "target": "https://api.example.test/v1/turn", "body": {"requestId": "bad-id", "sentAt": "2026-12-14T19:05:00Z", "prompt": "hello"}},
+            lambda: {"response": {"status": 200}},
+        )
+    raise AssertionError("expected CassetteDriftError")
+except CassetteDriftError as exc:
+    assert exc.diffs == [{"path": "body.requestId", "expected": "<uuid>", "actual": "bad-id"}], exc.diffs
+print("PY_REPLAYS_TS_NORM_OK")`,
+    ]);
+    expect(pyReplayTs.status, pyReplayTs.stderr).toBe(0);
+    expect(pyReplayTs.stdout).toContain("PY_REPLAYS_TS_NORM_OK");
+
+    const pyRecord = runPython([
+      "-c",
+      `from evalvcr import CassetteVCR, unix_timestamp_normalizer, uuid_normalizer
+norms = [uuid_normalizer(paths=["body.requestId"]), unix_timestamp_normalizer(paths=["body.ts"], unit="milliseconds")]
+with CassetteVCR("py-norm", cassette_path=${JSON.stringify(pyCassette)}, mode="record", request_normalizers=norms) as vcr:
+    vcr.interact(
+        "http.fetch",
+        "example.test",
+        {"method": "POST", "target": "https://api.example.test/v1/turn", "body": {"requestId": "11111111-2222-4333-8444-555555555555", "ts": 1797243330123, "prompt": "hello"}},
+        lambda: {"response": {"status": 200, "body": {"reply": "ok-from-py"}}},
+    )
+print("PY_RECORD_NORM_OK")`,
+    ]);
+    expect(pyRecord.status, pyRecord.stderr).toBe(0);
+    expect(pyRecord.stdout).toContain("PY_RECORD_NORM_OK");
+
+    await withVCR(
+      {
+        name: "py-norm",
+        cassettePath: pyCassette,
+        mode: "strict",
+        requestNormalizers: [
+          uuidNormalizer({ paths: ["body.requestId"] }),
+          unixTimestampNormalizer({ paths: ["body.ts"], unit: "milliseconds" }),
+        ],
+      },
+      async (vcr) => {
+        const hit = await vcr.interact({
+          kind: "http.fetch",
+          provider: "example.test",
+          request: {
+            method: "POST",
+            target: "https://api.example.test/v1/turn",
+            body: {
+              requestId: "ffffffff-eeee-4ddd-8ccc-bbbbbbbbbbbb",
+              ts: 1797299999000,
+              prompt: "hello",
+            },
+          },
+          execute: () => {
+            throw new Error("live call forbidden");
+          },
+        });
+        expect(hit.response.body).toEqual({ reply: "ok-from-py" });
+      }
+    );
+
+    await expect(
+      withVCR(
+        {
+          name: "py-norm",
+          cassettePath: pyCassette,
+          mode: "strict",
+          requestNormalizers: [
+            uuidNormalizer({ paths: ["body.requestId"] }),
+            unixTimestampNormalizer({ paths: ["body.ts"], unit: "milliseconds" }),
+          ],
+        },
+        async (vcr) => {
+          await vcr.interact({
+            kind: "http.fetch",
+            provider: "example.test",
+            request: {
+              method: "POST",
+              target: "https://api.example.test/v1/turn",
+              body: {
+                requestId: "ffffffff-eeee-4ddd-8ccc-bbbbbbbbbbbb",
+                ts: 42,
+                prompt: "hello",
+              },
+            },
+            execute: () => ({ response: { status: 200 } }),
+          });
+        }
+      )
+    ).rejects.toMatchObject({
+      name: "CassetteDriftError",
+      diffs: [{ path: "body.ts", expected: "<unix-ms>", actual: 42 }],
+    });
   });
 });

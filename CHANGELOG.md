@@ -5,6 +5,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- **Opt-in Shape-Preserving Request Normalizers** across TypeScript (`uuidNormalizer`, `iso8601Normalizer`, `unixTimestampNormalizer`, `patternNormalizer`, `fieldNormalizer`) and Python (`uuid_normalizer`, `iso8601_normalizer`, `unix_timestamp_normalizer`, `pattern_normalizer`, `field_normalizer`) with full TS↔Python SHA-256 parity and `CassetteDriftError` enforcement on malformed shapes ([#98](https://github.com/evalvcr/evalvcr/issues/98)).
+- **AWS Bedrock Converse Offline Example** (`examples/aws-bedrock`) using zero-dependency `node:crypto` SigV4 + Bearer auth ([#100](https://github.com/evalvcr/evalvcr/pull/100), thanks `@andrewcb22`).
+
 ## [0.2.1] - 2026-12-11
 
 ### Added

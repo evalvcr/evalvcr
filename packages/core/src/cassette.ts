@@ -12,12 +12,15 @@ import {
   computeFingerprintFromScrubbed,
   validateCassetteV1,
 } from "./schemas.js";
+import { applyRequestNormalizers } from "./normalizers.js";
 import { scrubValue, scrubValueDetailed } from "./scrub.js";
 import type {
+  CassetteInteractionRequestV1,
   CassetteInteractionV1,
   CassetteV1,
   DriftDiffItem,
   InteractionKind,
+  RequestNormalizer,
   VCRController,
   VCRInteractionInput,
   VCRMode,
@@ -32,6 +35,7 @@ export interface VCREngineOptions {
   scrub?: boolean;
   saveOnError?: boolean;
   allowFallbackMatch?: boolean;
+  requestNormalizers?: RequestNormalizer[];
   sdkVersion?: string;
   metadata?: Record<string, unknown>;
 }
@@ -268,6 +272,7 @@ export class VCREngine implements VCRController {
   private readonly scrubEnabled: boolean;
   private readonly saveOnError: boolean;
   private readonly allowFallbackMatch: boolean;
+  private readonly requestNormalizers: readonly RequestNormalizer[];
   private readonly sdkVersion: string;
   private readonly metadata?: Record<string, unknown>;
 
@@ -288,6 +293,9 @@ export class VCREngine implements VCRController {
     this.scrubEnabled = options.scrub ?? true;
     this.saveOnError = options.saveOnError ?? false;
     this.allowFallbackMatch = options.allowFallbackMatch ?? false;
+    this.requestNormalizers = options.requestNormalizers
+      ? [...options.requestNormalizers]
+      : [];
     this.sdkVersion = options.sdkVersion ?? EVALVCR_VERSION;
     this.metadata = options.metadata;
 
@@ -337,6 +345,49 @@ export class VCREngine implements VCRController {
     return false;
   }
 
+  private normalizeRequestForMatching(
+    kind: InteractionKind,
+    provider: string,
+    request: CassetteInteractionRequestV1
+  ): CassetteInteractionRequestV1 {
+    if (this.requestNormalizers.length === 0) {
+      return request;
+    }
+    const normalized = applyRequestNormalizers(request, this.requestNormalizers, {
+      kind,
+      provider,
+    });
+    return this.scrubEnabled ? scrubValue(normalized) : normalized;
+  }
+
+  private recordedComparison(recordedItem: CassetteInteractionV1): {
+    request: CassetteInteractionRequestV1;
+    fingerprint: string;
+  } {
+    if (this.requestNormalizers.length === 0) {
+      return {
+        request: recordedItem.request,
+        fingerprint: recordedItem.fingerprint,
+      };
+    }
+    const baseReq = this.scrubEnabled
+      ? scrubValue(recordedItem.request)
+      : recordedItem.request;
+    const normalized = this.normalizeRequestForMatching(
+      recordedItem.kind,
+      recordedItem.provider,
+      baseReq
+    );
+    return {
+      request: normalized,
+      fingerprint: computeFingerprintFromScrubbed(
+        recordedItem.kind,
+        recordedItem.provider,
+        normalized
+      ),
+    };
+  }
+
   async interact(input: VCRInteractionInput): Promise<CassetteInteractionV1> {
     const snapshotRequest = <T>(val: T): T => {
       try {
@@ -357,13 +408,21 @@ export class VCREngine implements VCRController {
           rulesApplied: [] as string[],
           scrubbedFields: [] as string[],
         };
-    const fingerprint = this.scrubEnabled
-      ? computeFingerprintFromScrubbed(
-          input.kind,
-          input.provider,
-          scrubbedReq.value
-        )
-      : computeFingerprint(input.kind, input.provider, input.request);
+    const effectiveReq = this.normalizeRequestForMatching(
+      input.kind,
+      input.provider,
+      scrubbedReq.value
+    );
+    const fingerprint =
+      this.requestNormalizers.length > 0
+        ? computeFingerprintFromScrubbed(input.kind, input.provider, effectiveReq)
+        : this.scrubEnabled
+          ? computeFingerprintFromScrubbed(
+              input.kind,
+              input.provider,
+              scrubbedReq.value
+            )
+          : computeFingerprint(input.kind, input.provider, input.request);
 
     if (this.isRecordingEffectiveMode()) {
       const start = performance.now();
@@ -412,7 +471,7 @@ export class VCREngine implements VCRController {
         fingerprint,
         timestamp: new Date().toISOString(),
         durationMs,
-        request: scrubbedReq.value,
+        request: effectiveReq,
         response: scrubbedResp.value,
         ...(result.usage !== undefined ? { usage: result.usage } : {}),
         ...(scrubbedFields.length > 0 ? { scrubbedFields } : {}),
@@ -428,7 +487,7 @@ export class VCREngine implements VCRController {
         cassetteName: this.name,
         kind: input.kind,
         provider: input.provider,
-        target: scrubbedReq.value.target,
+        target: effectiveReq.target,
         fingerprint,
         message: `Cassette file not found on disk: ${this.cassettePath}. Use --mode auto or --mode record to create it.`,
       });
@@ -446,10 +505,10 @@ export class VCREngine implements VCRController {
             {
               path: `interactions[${seq}]`,
               expected: undefined,
-              actual: buildFingerprintEnvelope(
+              actual: buildFingerprintEnvelopeFromScrubbed(
                 input.kind,
                 input.provider,
-                input.request
+                effectiveReq
               ),
             },
           ],
@@ -459,23 +518,31 @@ export class VCREngine implements VCRController {
 
       const recordedItem = this.recorded[seq];
       this.consumedIndices.add(seq);
+      const expectedComp = this.recordedComparison(recordedItem);
 
-      if (recordedItem.fingerprint !== fingerprint) {
+      if (expectedComp.fingerprint !== fingerprint) {
         const expectedEnv = buildFingerprintEnvelope(
           recordedItem.kind,
           recordedItem.provider,
-          recordedItem.request
+          expectedComp.request
         );
-        const actualEnv = buildFingerprintEnvelope(
-          input.kind,
-          input.provider,
-          input.request
-        );
+        const actualEnv =
+          this.requestNormalizers.length > 0
+            ? buildFingerprintEnvelopeFromScrubbed(
+                input.kind,
+                input.provider,
+                effectiveReq
+              )
+            : buildFingerprintEnvelope(
+                input.kind,
+                input.provider,
+                input.request
+              );
         const diffs = diffValues(expectedEnv, actualEnv);
         if (diffs.length === 0) {
           diffs.push({
             path: "fingerprint",
-            expected: recordedItem.fingerprint,
+            expected: expectedComp.fingerprint,
             actual: fingerprint,
           });
         }
@@ -492,19 +559,23 @@ export class VCREngine implements VCRController {
     // replay or auto (when cassette existed on disk): FIFO unconsumed match
     let matchedIndex = -1;
     for (let i = 0; i < this.recorded.length; i += 1) {
-      if (!this.consumedIndices.has(i) && this.recorded[i].fingerprint === fingerprint) {
+      if (
+        !this.consumedIndices.has(i) &&
+        this.recordedComparison(this.recorded[i]).fingerprint === fingerprint
+      ) {
         matchedIndex = i;
         break;
       }
     }
 
     if (matchedIndex === -1 && this.allowFallbackMatch) {
-      const scrubbedTarget = scrubValue(input.request.target);
+      const scrubbedTarget = scrubValue(effectiveReq.target);
       for (let i = 0; i < this.recorded.length; i += 1) {
         if (
           !this.consumedIndices.has(i) &&
           this.recorded[i].kind === input.kind &&
-          this.recorded[i].request.target === scrubbedTarget
+          this.recordedComparison(this.recorded[i]).request.target ===
+            scrubbedTarget
         ) {
           matchedIndex = i;
           break;
@@ -513,13 +584,14 @@ export class VCREngine implements VCRController {
     }
 
     if (matchedIndex === -1) {
-      const actualEnv = this.scrubEnabled
-        ? buildFingerprintEnvelopeFromScrubbed(
-            input.kind,
-            input.provider,
-            scrubbedReq.value
-          )
-        : buildFingerprintEnvelope(input.kind, input.provider, input.request);
+      const actualEnv =
+        this.scrubEnabled || this.requestNormalizers.length > 0
+          ? buildFingerprintEnvelopeFromScrubbed(
+              input.kind,
+              input.provider,
+              effectiveReq
+            )
+          : buildFingerprintEnvelope(input.kind, input.provider, input.request);
       let bestIndex = -1;
       let bestRank = 0;
       for (let i = 0; i < this.recorded.length; i += 1) {
@@ -527,11 +599,12 @@ export class VCREngine implements VCRController {
           continue;
         }
         const item = this.recorded[i];
+        const itemTarget = this.recordedComparison(item).request.target;
         let rank = 0;
         if (item.kind === input.kind) {
           rank = 1;
           if (item.provider === input.provider) {
-            rank = item.request.target === scrubbedReq.value.target ? 3 : 2;
+            rank = itemTarget === effectiveReq.target ? 3 : 2;
           }
         }
         if (rank > bestRank) {
@@ -545,7 +618,7 @@ export class VCREngine implements VCRController {
               buildFingerprintEnvelope(
                 this.recorded[bestIndex].kind,
                 this.recorded[bestIndex].provider,
-                this.recorded[bestIndex].request
+                this.recordedComparison(this.recorded[bestIndex]).request
               ),
               actualEnv
             )
@@ -561,10 +634,10 @@ export class VCREngine implements VCRController {
         cassetteName: this.name,
         kind: input.kind,
         provider: input.provider,
-        target: scrubbedReq.value.target,
+        target: effectiveReq.target,
         fingerprint,
         diffs,
-        message: `Cassette miss in "${this.name}" for ${input.kind} (${input.provider}) target "${scrubbedReq.value.target}" [fingerprint=${fingerprint}]${diffSummary ? `: ${diffSummary}` : ""}`,
+        message: `Cassette miss in "${this.name}" for ${input.kind} (${input.provider}) target "${effectiveReq.target}" [fingerprint=${fingerprint}]${diffSummary ? `: ${diffSummary}` : ""}`,
       });
     }
 

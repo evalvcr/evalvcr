@@ -616,6 +616,9 @@ export async function runEvals(
           name: cassetteName,
           cassetteDir: suiteCassetteDir,
           mode: suiteMode,
+          ...(suite.options.requestNormalizers
+            ? { requestNormalizers: suite.options.requestNormalizers }
+            : {}),
         });
         caseCassettePath = vcr.cassettePath;
 

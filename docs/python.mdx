@@ -102,3 +102,27 @@ python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty
 ## Cross-Language Interoperability
 
 Because Python and TypeScript share UTF-16 code-unit JCS canonical JSON sorting, ASCII scrubbing order, and camelCase JSON fields, cassettes recorded in TypeScript replay strictly in Python and vice versa. See [`examples/python-pytest/test_support_agent.py`](https://github.com/evalvcr/evalvcr/blob/main/examples/python-pytest/test_support_agent.py) for a live cross-language replay test.
+
+## Shape-Preserving Request Normalizers
+
+Pass `request_normalizers` to `define_eval(...)` or `CassetteVCR(...)` to normalize locally generated IDs and timestamps with the same placeholders and SHA-256 fingerprints as TypeScript:
+
+```python
+from evalvcr import (
+    CassetteVCR,
+    iso8601_normalizer,
+    unix_timestamp_normalizer,
+    uuid_normalizer,
+)
+
+with CassetteVCR(
+    "multi-turn-agent",
+    mode="strict",
+    request_normalizers=[
+        uuid_normalizer(paths=["body.requestId"]),
+        iso8601_normalizer(paths=["body.sentAt"]),
+        unix_timestamp_normalizer(paths=["body.tsMs"], unit="milliseconds"),
+    ],
+) as vcr:
+    ...
+```
