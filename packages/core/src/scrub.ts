@@ -1140,14 +1140,19 @@ export function scrubValueDetailed<T>(
     const entries: Array<{ lineIdx: number; prefix: string; payload: Record<string, unknown> }> = [];
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
-      const m = /^(\s*data:\s*)(.+)$/.exec(line);
-      if (!m) continue;
-      const rawJson = m[2].trim();
-      if (!rawJson.startsWith("{")) continue;
+      const stripped = line.trimStart();
+      if (!stripped.startsWith("data:")) continue;
+      const leadLen = line.length - stripped.length;
+      const rest = stripped.slice(5);
+      const rawJson = rest.trimStart();
+      const wsLen = rest.length - rawJson.length;
+      const prefix = `${line.slice(0, leadLen)}data:${rest.slice(0, wsLen)}`;
+      const trimmedJson = rawJson.trimEnd();
+      if (!trimmedJson.startsWith("{")) continue;
       try {
-        const parsed = JSON.parse(rawJson) as unknown;
+        const parsed = JSON.parse(trimmedJson) as unknown;
         if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-          entries.push({ lineIdx: i, prefix: m[1], payload: parsed as Record<string, unknown> });
+          entries.push({ lineIdx: i, prefix, payload: parsed as Record<string, unknown> });
         }
       } catch {
         // Ignore non-JSON SSE data lines

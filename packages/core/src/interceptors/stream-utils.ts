@@ -109,24 +109,39 @@ export function wrapUninterceptedNamespace<T extends object>(
   }
   return new Proxy(target, {
     get(obj, prop, receiver) {
-      const value = Reflect.get(obj, prop, receiver);
-      if (typeof prop === "symbol" || PASSTHROUGH_PROXY_PROPS.has(prop)) {
-        return typeof value === "function" ? value.bind(obj) : value;
-      }
-      const memberPath = namespace ? `${namespace}.${prop}` : prop;
-      if (typeof value === "function") {
-        return rejectUninterceptedMethod(wrapperName, mode, memberPath, hint);
-      }
-      if (value && typeof value === "object") {
-        return wrapUninterceptedNamespace(
-          value as object,
-          mode,
-          wrapperName,
-          memberPath,
-          hint
-        );
-      }
-      return value;
+      return getInterceptedOrFailClosed(obj, prop, receiver, mode, wrapperName, namespace, hint);
     },
   });
+}
+
+export function getInterceptedOrFailClosed(
+  targetObj: object,
+  prop: string | symbol,
+  receiver: unknown,
+  mode: string,
+  wrapperName: string,
+  namespace: string,
+  hint?: string
+): unknown {
+  const value = Reflect.get(targetObj, prop, receiver);
+  if (
+    (mode === "replay" || mode === "strict") &&
+    typeof prop === "string" &&
+    !PASSTHROUGH_PROXY_PROPS.has(prop)
+  ) {
+    const memberPath = namespace ? `${namespace}.${prop}` : prop;
+    if (typeof value === "function") {
+      return rejectUninterceptedMethod(wrapperName, mode, memberPath, hint);
+    }
+    if (value && typeof value === "object") {
+      return wrapUninterceptedNamespace(
+        value as object,
+        mode,
+        wrapperName,
+        memberPath,
+        hint
+      );
+    }
+  }
+  return typeof value === "function" ? value.bind(targetObj) : value;
 }

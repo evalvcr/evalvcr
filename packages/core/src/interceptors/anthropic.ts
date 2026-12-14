@@ -9,12 +9,11 @@ import type {
 import {
   cloneReplayValue,
   collectAsyncChunks,
+  getInterceptedOrFailClosed,
   getRecordedStreamChunks,
   isAsyncIterable,
   parseToolArgsJson,
-  rejectUninterceptedMethod,
   replayAsyncChunks,
-  wrapUninterceptedNamespace,
 } from "./stream-utils.js";
 
 export interface AnthropicClientLike {
@@ -413,70 +412,30 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
           };
         };
       }
-      const value = Reflect.get(targetObj, prop, receiver);
-      if (
-        (vcr.mode === "replay" || vcr.mode === "strict") &&
-        typeof prop === "string" &&
-        prop !== "then" &&
-        prop !== "toJSON" &&
-        prop !== "constructor" &&
-        prop !== "prototype" &&
-        prop !== "valueOf"
-      ) {
-        if (typeof value === "function") {
-          return rejectUninterceptedMethod(
-            "wrapAnthropic",
-            vcr.mode,
-            `messages.${prop}`,
-            "messages.create()"
-          );
-        }
-        if (value && typeof value === "object") {
-          return wrapUninterceptedNamespace(
-            value as object,
-            vcr.mode,
-            "wrapAnthropic",
-            `messages.${prop}`,
-            "messages.create()"
-          );
-        }
-      }
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapAnthropic",
+        "messages",
+        "messages.create()"
+      );
     },
   });
 
   return new Proxy(client, {
     get(targetObj, prop, receiver) {
       if (prop === "messages") return wrappedMessages;
-      const value = Reflect.get(targetObj, prop, receiver);
-      if (
-        (vcr.mode === "replay" || vcr.mode === "strict") &&
-        typeof prop === "string" &&
-        prop !== "then" &&
-        prop !== "toJSON" &&
-        prop !== "constructor" &&
-        prop !== "prototype" &&
-        prop !== "valueOf"
-      ) {
-        if (typeof value === "function") {
-          return rejectUninterceptedMethod(
-            "wrapAnthropic",
-            vcr.mode,
-            `client.${prop}`,
-            "messages.create()"
-          );
-        }
-        if (value && typeof value === "object") {
-          return wrapUninterceptedNamespace(
-            value as object,
-            vcr.mode,
-            "wrapAnthropic",
-            prop,
-            "messages.create()"
-          );
-        }
-      }
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapAnthropic",
+        "client",
+        "messages.create()"
+      );
     },
   });
 }
@@ -537,24 +496,15 @@ export function wrapClaudeAgent<T extends ClaudeAgentRunnerLike>(
           }
         };
       }
-      const value = Reflect.get(targetObj, prop, receiver);
-      if (
-        (vcr.mode === "replay" || vcr.mode === "strict") &&
-        typeof prop === "string" &&
-        prop !== "then" &&
-        prop !== "toJSON" &&
-        prop !== "constructor" &&
-        prop !== "prototype" &&
-        prop !== "valueOf"
-      ) {
-        if (typeof value === "function") {
-          return rejectUninterceptedMethod("wrapClaudeAgent", vcr.mode, `runner.${prop}`, "query()");
-        }
-        if (value && typeof value === "object") {
-          return wrapUninterceptedNamespace(value as object, vcr.mode, "wrapClaudeAgent", prop, "query()");
-        }
-      }
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapClaudeAgent",
+        "runner",
+        "query()"
+      );
     },
   });
 }

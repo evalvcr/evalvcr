@@ -8,10 +8,9 @@ import type {
 } from "../types.js";
 import {
   cloneReplayValue,
+  getInterceptedOrFailClosed,
   getRecordedStreamChunks,
-  rejectUninterceptedMethod,
   replayAsyncChunks,
-  wrapUninterceptedNamespace,
 } from "./stream-utils.js";
 
 export interface GoogleGenAIModelsLike {
@@ -354,70 +353,30 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
         };
       }
 
-      const value = Reflect.get(targetObj, prop, receiver);
-      if (
-        (vcr.mode === "replay" || vcr.mode === "strict") &&
-        typeof prop === "string" &&
-        prop !== "then" &&
-        prop !== "toJSON" &&
-        prop !== "constructor" &&
-        prop !== "prototype" &&
-        prop !== "valueOf"
-      ) {
-        if (typeof value === "function") {
-          return rejectUninterceptedMethod(
-            "wrapGoogleGenAI",
-            vcr.mode,
-            `models.${prop}`,
-            "models.generateContent() or models.generateContentStream()"
-          );
-        }
-        if (value && typeof value === "object") {
-          return wrapUninterceptedNamespace(
-            value as object,
-            vcr.mode,
-            "wrapGoogleGenAI",
-            `models.${prop}`,
-            "models.generateContent() or models.generateContentStream()"
-          );
-        }
-      }
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapGoogleGenAI",
+        "models",
+        "models.generateContent() or models.generateContentStream()"
+      );
     },
   });
 
   return new Proxy(client, {
     get(targetObj, prop, receiver) {
       if (prop === "models") return wrappedModels;
-      const value = Reflect.get(targetObj, prop, receiver);
-      if (
-        (vcr.mode === "replay" || vcr.mode === "strict") &&
-        typeof prop === "string" &&
-        prop !== "then" &&
-        prop !== "toJSON" &&
-        prop !== "constructor" &&
-        prop !== "prototype" &&
-        prop !== "valueOf"
-      ) {
-        if (typeof value === "function") {
-          return rejectUninterceptedMethod(
-            "wrapGoogleGenAI",
-            vcr.mode,
-            `client.${prop}`,
-            "models.generateContent() or models.generateContentStream()"
-          );
-        }
-        if (value && typeof value === "object") {
-          return wrapUninterceptedNamespace(
-            value as object,
-            vcr.mode,
-            "wrapGoogleGenAI",
-            prop,
-            "models.generateContent() or models.generateContentStream()"
-          );
-        }
-      }
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapGoogleGenAI",
+        "client",
+        "models.generateContent() or models.generateContentStream()"
+      );
     },
   });
 }

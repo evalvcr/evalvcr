@@ -9,12 +9,12 @@ import type {
 import {
   cloneReplayValue,
   collectAsyncChunks,
+  getInterceptedOrFailClosed,
   getRecordedStreamChunks,
   isAsyncIterable,
   parseToolArgsJson,
   rejectUninterceptedMethod,
   replayAsyncChunks,
-  wrapUninterceptedNamespace,
 } from "./stream-utils.js";
 
 export interface OpenAIClientLike {
@@ -443,14 +443,15 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
               String(compProp)
             );
           }
-          const val = Reflect.get(compTarget, compProp, compReceiver);
-          if (
-            (vcr.mode === "replay" || vcr.mode === "strict") &&
-            typeof val === "function"
-          ) {
-            return rejectUninterceptedOpenAIMethod(vcr, "chat.completions", String(compProp));
-          }
-          return typeof val === "function" ? val.bind(compTarget) : val;
+          return getInterceptedOrFailClosed(
+            compTarget,
+            compProp,
+            compReceiver,
+            vcr.mode,
+            "wrapOpenAI",
+            "chat.completions",
+            "chat.completions.create()"
+          );
         },
       })
     : undefined;
@@ -461,22 +462,15 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
           if (chatProp === "completions" && wrappedCompletions) {
             return wrappedCompletions;
           }
-          const val = Reflect.get(chatTarget, chatProp, chatReceiver);
-          if (vcr.mode === "replay" || vcr.mode === "strict") {
-            if (typeof val === "function") {
-              return rejectUninterceptedOpenAIMethod(vcr, "chat", String(chatProp));
-            }
-            if (val && typeof val === "object") {
-              return wrapUninterceptedNamespace(
-                val as object,
-                vcr.mode,
-                "wrapOpenAI",
-                `chat.${String(chatProp)}`,
-                "chat.completions.create() or responses.create()"
-              );
-            }
-          }
-          return typeof val === "function" ? val.bind(chatTarget) : val;
+          return getInterceptedOrFailClosed(
+            chatTarget,
+            chatProp,
+            chatReceiver,
+            vcr.mode,
+            "wrapOpenAI",
+            "chat",
+            "chat.completions.create() or responses.create()"
+          );
         },
       })
     : undefined;
@@ -556,14 +550,15 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
           ) {
             return rejectUninterceptedOpenAIMethod(vcr, "responses", String(respProp));
           }
-          const val = Reflect.get(respTarget, respProp, respReceiver);
-          if (
-            (vcr.mode === "replay" || vcr.mode === "strict") &&
-            typeof val === "function"
-          ) {
-            return rejectUninterceptedOpenAIMethod(vcr, "responses", String(respProp));
-          }
-          return typeof val === "function" ? val.bind(respTarget) : val;
+          return getInterceptedOrFailClosed(
+            respTarget,
+            respProp,
+            respReceiver,
+            vcr.mode,
+            "wrapOpenAI",
+            "responses",
+            "responses.create()"
+          );
         },
       })
     : undefined;
@@ -572,28 +567,15 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
     get(targetObj, prop, receiver) {
       if (prop === "chat" && wrappedChat) return wrappedChat;
       if (prop === "responses" && wrappedResponses) return wrappedResponses;
-      const value = Reflect.get(targetObj, prop, receiver);
-      if (
-        (vcr.mode === "replay" || vcr.mode === "strict") &&
-        typeof prop === "string" &&
-        prop !== "then" &&
-        prop !== "toJSON" &&
-        prop !== "constructor"
-      ) {
-        if (typeof value === "function") {
-          return rejectUninterceptedOpenAIMethod(vcr, "client", prop);
-        }
-        if (value && typeof value === "object") {
-          return wrapUninterceptedNamespace(
-            value as object,
-            vcr.mode,
-            "wrapOpenAI",
-            prop,
-            "chat.completions.create() or responses.create()"
-          );
-        }
-      }
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        vcr.mode,
+        "wrapOpenAI",
+        "client",
+        "chat.completions.create() or responses.create()"
+      );
     },
   });
 }
