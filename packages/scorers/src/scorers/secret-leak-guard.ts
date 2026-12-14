@@ -45,7 +45,9 @@ export function secretLeakGuard(options: SecretLeakGuardOptions = {}): Scorer {
       for (const [rawSrc, scrubbed] of pairs) {
         const secretRules = scrubbed.rulesApplied.filter((rule) => SECRET_RULES.has(rule));
         if (secretRules.length > 0) {
-          const hit = iterLeafStrings(scrubbed.value, { includeKeys: true }).find((text) => text.includes(REDACTED_SECRET));
+          const hit =
+            iterLeafStrings(scrubbed.value, { includeKeys: false }).find((text) => text.includes(REDACTED_SECRET)) ??
+            iterLeafStrings(scrubbed.value, { includeKeys: true }).find((text) => text.includes(REDACTED_SECRET));
           const safeHit = hit ? redactInlineCredentials(hit).text : undefined;
           for (const rule of secretRules) {
             remember(rule, safeHit ? sliceCenteredEvidence(safeHit, 160, REDACTED_SECRET) : REDACTED_SECRET);
