@@ -3,7 +3,14 @@
 
 import { buildBadgeSpecFromArtifact, generateSvgBadge } from "./badge";
 import { escapeHtml, highlightJson, highlightRedactedText } from "./highlight";
-import { collectReportFindings, generateMarkdownSummary } from "./markdown";
+import {
+  collectReportFindings,
+  generateMarkdownSummary,
+  serializeDriftExportJson,
+  serializeDriftExportMarkdown,
+  serializeTimelineJson,
+  serializeTimelineMarkdown,
+} from "./markdown";
 import { SAMPLE_PRESETS, type SampleId, type SamplePreset } from "./samples";
 import {
   canonicalJson,
@@ -33,6 +40,12 @@ import type {
 } from "./types";
 
 export { escapeHtml };
+export {
+  serializeDriftExportJson,
+  serializeDriftExportMarkdown,
+  serializeTimelineJson,
+  serializeTimelineMarkdown,
+} from "./markdown";
 export {
   KEYBOARD_SHORTCUTS,
   normalizeHashQuery,
@@ -1157,6 +1170,33 @@ function renderTimelineSection(state: PlaygroundState): string {
         >
           ${ICONS.download} Export CSV
         </button>
+        <button
+          type="button"
+          class="btn btn-xs"
+          data-action="copy-timeline-md"
+          title="Copy currently filtered spans as Markdown"
+          ${visible.length === 0 ? "disabled" : ""}
+        >
+          ${ICONS.copy} Copy MD
+        </button>
+        <button
+          type="button"
+          class="btn btn-xs"
+          data-action="export-timeline-md"
+          title="Download currently filtered spans as Markdown"
+          ${visible.length === 0 ? "disabled" : ""}
+        >
+          ${ICONS.download} MD
+        </button>
+        <button
+          type="button"
+          class="btn btn-xs"
+          data-action="export-timeline-json"
+          title="Download currently filtered spans as JSON"
+          ${visible.length === 0 ? "disabled" : ""}
+        >
+          ${ICONS.download} JSON
+        </button>
       </div>
     </div>
 
@@ -1275,6 +1315,13 @@ function renderDiffArtifact(diff: import("./types").EvalVcrDiffV1): string {
         </div>
         ${statusPill}
       </div>
+      <div class="diff-controls">
+        <div class="btn-group">
+          <button type="button" class="btn btn-xs" data-action="copy-diff-md">${ICONS.copy} Copy MD</button>
+          <button type="button" class="btn btn-xs" data-action="export-diff-md">${ICONS.download} Export MD</button>
+          <button type="button" class="btn btn-xs" data-action="export-diff-json">${ICONS.download} Export JSON</button>
+        </div>
+      </div>
       <div class="diff-summary-grid">
         <span>matched ${diff.summary.matchedCount}</span>
         <span>drifted ${diff.summary.driftedCount}</span>
@@ -1302,6 +1349,11 @@ function renderDiffControls(state: PlaygroundState): string {
         <input type="checkbox" data-action="toggle-ignore-response" ${state.ignoreResponseDiffs ? "checked" : ""} />
         Ignore response diffs
       </label>
+      <div class="btn-group">
+        <button type="button" class="btn btn-xs" data-action="copy-diff-md">${ICONS.copy} Copy MD</button>
+        <button type="button" class="btn btn-xs" data-action="export-diff-md">${ICONS.download} Export MD</button>
+        <button type="button" class="btn btn-xs" data-action="export-diff-json">${ICONS.download} Export JSON</button>
+      </div>
     </div>
   `;
 }
@@ -3114,9 +3166,10 @@ export function mountPlayground(root: HTMLElement): void {
               })
             );
           void copyText(svg, "SVG");
-        } else if (action === "export-csv") {
+        } else if (action === "export-csv" || action === "copy-timeline-md" || action === "export-timeline-md" || action === "export-timeline-json") {
+          const summary = getTimelineSummary(state.artifact);
           const visible = filterEntries(
-            getTimelineSummary(state.artifact).entries,
+            summary.entries,
             state.spanFilter,
             state.spanQuery
           );
@@ -3124,9 +3177,31 @@ export function mountPlayground(root: HTMLElement): void {
             setToast("No spans to export");
             return;
           }
-          const csv = serializeTimelineCsv(visible);
-          const filename = `evalvcr-${slugifyFilename(state.artifact.label)}-timeline.csv`;
-          const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+          const timelineOpts = {
+            label: state.artifact.label,
+            spanFilter: state.spanFilter,
+            spanQuery: state.spanQuery,
+            totalCount: summary.entries.length,
+          };
+          if (action === "copy-timeline-md") {
+            void copyText(serializeTimelineMarkdown(visible, timelineOpts), "Timeline Markdown");
+            return;
+          }
+          const isJson = action === "export-timeline-json";
+          const isMd = action === "export-timeline-md";
+          const ext = isJson ? "json" : isMd ? "md" : "csv";
+          const mime = isJson
+            ? "application/json;charset=utf-8"
+            : isMd
+              ? "text/markdown;charset=utf-8"
+              : "text/csv;charset=utf-8";
+          const content = isJson
+            ? serializeTimelineJson(visible, timelineOpts)
+            : isMd
+              ? serializeTimelineMarkdown(visible, timelineOpts)
+              : serializeTimelineCsv(visible);
+          const filename = `evalvcr-${slugifyFilename(state.artifact.label)}-timeline.${ext}`;
+          const blob = new Blob([content], { type: mime });
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");
           link.href = url;
@@ -3138,6 +3213,32 @@ export function mountPlayground(root: HTMLElement): void {
           setToast(
             `Exported ${visible.length} ${visible.length === 1 ? "span" : "spans"} to ${filename}`
           );
+        } else if (action === "copy-diff-md" || action === "export-diff-md" || action === "export-diff-json") {
+          const diffOpts = {
+            ignoreResponse: state.ignoreResponseDiffs,
+            customActualCassette: state.customActualCassette,
+          };
+          if (action === "copy-diff-md") {
+            void copyText(serializeDriftExportMarkdown(state.artifact, diffOpts), "Drift Markdown");
+            return;
+          }
+          const isJson = action === "export-diff-json";
+          const ext = isJson ? "json" : "md";
+          const mime = isJson ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8";
+          const content = isJson
+            ? serializeDriftExportJson(state.artifact, diffOpts)
+            : serializeDriftExportMarkdown(state.artifact, diffOpts);
+          const filename = `evalvcr-${slugifyFilename(state.artifact.label)}-diff.${ext}`;
+          const blob = new Blob([content], { type: mime });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = filename;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          setToast(`Exported ${filename}`);
         } else if (action === "download-svg") {
             const svg = generateSvgBadge(
               buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel, {

@@ -1,12 +1,13 @@
 // apps/playground/src/markdown.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | Markdown PR summary generator
 
-import { computeCassetteDrift } from "./schema";
+import { computeCassetteDrift, diffValues } from "./schema";
 import type {
   CassetteV1,
   LoadedArtifact,
   ReportV1,
   SecurityFindingV1,
+  TimelineEntry,
 } from "./types";
 
 function escapeCell(value: unknown): string {
@@ -146,6 +147,221 @@ export function generateCassetteMarkdown(cassette: CassetteV1): string {
 export interface MarkdownSummaryOptions {
   ignoreResponse?: boolean;
   customActualCassette?: CassetteV1 | null;
+}
+
+export interface TimelineExportOptions {
+  label?: string;
+  spanFilter?: string;
+  spanQuery?: string;
+  totalCount?: number;
+}
+
+export function formatDiffCell(value: unknown, maxLen = 120): string {
+  let raw: string;
+  try {
+    const serialized = JSON.stringify(value);
+    raw = serialized !== undefined ? serialized : String(value ?? "undefined");
+  } catch {
+    raw = String(value ?? "undefined");
+  }
+  const truncated = raw.length > maxLen ? `${raw.slice(0, maxLen - 3)}...` : raw;
+  return escapeCell(truncated);
+}
+
+export function serializeTimelineMarkdown(
+  entries: readonly TimelineEntry[],
+  options: TimelineExportOptions = {}
+): string {
+  const total = options.totalCount ?? entries.length;
+  const heading = options.label
+    ? `## evalvcr Trace Timeline: \`${escapeCell(options.label)}\``
+    : "## evalvcr Trace Timeline";
+  const filterParts = [`Showing ${entries.length}/${total} spans`];
+  if (options.spanFilter && options.spanFilter !== "all") {
+    filterParts.push(`filter=\`${escapeCell(options.spanFilter)}\``);
+  }
+  if (options.spanQuery && options.spanQuery.trim()) {
+    filterParts.push(`query=\`${escapeCell(options.spanQuery.trim())}\``);
+  }
+  const lines: string[] = [heading, "", `- ${filterParts.join(" | ")}`, ""];
+  if (entries.length === 0) {
+    lines.push("_No matching spans._");
+    return `${lines.join("\n")}\n`;
+  }
+  lines.push("| # | Kind | Span | Status | Start (ms) | Duration (ms) | Tokens | Cost |");
+  lines.push("| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: |");
+  entries.forEach((entry, idx) => {
+    const indent = entry.depth > 0 ? `${"↳ ".repeat(Math.min(entry.depth, 4))}` : "";
+    const spanTitle = entry.sublabel
+      ? `${indent}${escapeCell(entry.label)} (${escapeCell(entry.sublabel)})`
+      : `${indent}${escapeCell(entry.label)}`;
+    const tokens = typeof entry.tokens === "number" ? String(entry.tokens) : "-";
+    const cost = typeof entry.costUsd === "number" ? formatCost(entry.costUsd) : "-";
+    lines.push(
+      `| ${idx + 1} | \`${escapeCell(entry.kind)}\` | ${spanTitle} | **${escapeCell(entry.status.toUpperCase())}** | ${Math.round(entry.startMs)} | ${Math.round(entry.durationMs)} | ${tokens} | ${cost} |`
+    );
+  });
+  return `${lines.join("\n")}\n`;
+}
+
+export function serializeTimelineJson(
+  entries: readonly TimelineEntry[],
+  options: TimelineExportOptions = {}
+): string {
+  const payload = {
+    schemaVersion: "evalvcr.playground-timeline.v1",
+    label: options.label ?? "",
+    filter: {
+      kind: options.spanFilter ?? "all",
+      query: options.spanQuery ?? "",
+    },
+    totalSpans: options.totalCount ?? entries.length,
+    exportedSpans: entries.length,
+    entries: entries.map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      label: e.label,
+      sublabel: e.sublabel,
+      depth: e.depth,
+      startMs: e.startMs,
+      durationMs: e.durationMs,
+      status: e.status,
+      ...(e.tokens !== undefined ? { tokens: e.tokens } : {}),
+      ...(e.costUsd !== undefined ? { costUsd: e.costUsd } : {}),
+      ...(e.scrubbedCount !== undefined ? { scrubbedCount: e.scrubbedCount } : {}),
+      detail: e.detail,
+    })),
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
+}
+
+export function serializeDriftExportMarkdown(
+  artifact: LoadedArtifact,
+  options: MarkdownSummaryOptions = {}
+): string {
+  if (artifact.kind === "report") {
+    const lines: string[] = [`## evalvcr Report Diff: \`${escapeCell(artifact.label)}\``, ""];
+    let baselineCount = 0;
+    for (const suite of artifact.report.suites) {
+      for (const c of suite.cases) {
+        if (c.expected === undefined) continue;
+        baselineCount += 1;
+        const diffs = diffValues(c.expected, c.output, "output");
+        lines.push(`### ${escapeCell(suite.name)} / ${escapeCell(c.name)}`);
+        lines.push("");
+        if (diffs.length === 0) {
+          lines.push("_Exact match._");
+        } else {
+          lines.push("| Path | Expected | Actual |");
+          lines.push("| :--- | :--- | :--- |");
+          for (const d of diffs) {
+            lines.push(
+              `| \`${escapeCell(d.path)}\` | \`${formatDiffCell(d.expected)}\` | \`${formatDiffCell(d.actual)}\` |`
+            );
+          }
+        }
+        lines.push("");
+      }
+    }
+    if (baselineCount === 0) {
+      lines.push("_No expected baselines found._");
+    }
+    return `${lines.join("\n").trimEnd()}\n`;
+  }
+
+  const summaryMd = generateMarkdownSummary(artifact, options);
+  const entries =
+    artifact.kind === "diff"
+      ? artifact.diff.entries ?? []
+      : computeCassetteDrift(
+          artifact.kind === "drift-pair" ? artifact.expected : artifact.cassette,
+          artifact.kind === "drift-pair"
+            ? artifact.actual
+            : options.customActualCassette ?? artifact.cassette,
+          { ignoreResponse: options.ignoreResponse === true }
+        ).entries;
+
+  const lines = [summaryMd];
+  for (const entry of entries) {
+    if (!Array.isArray(entry.diffs) || entry.diffs.length === 0) continue;
+    const target = entry.actualTarget ?? entry.expectedTarget ?? "-";
+    lines.push("");
+    lines.push(`### seq #${entry.seq} (\`${escapeCell(target)}\`)`);
+    lines.push("");
+    lines.push("| Field Path | Expected | Actual |");
+    lines.push("| :--- | :--- | :--- |");
+    for (const d of entry.diffs) {
+      lines.push(
+        `| \`${escapeCell(d.path)}\` | \`${formatDiffCell(d.expected)}\` | \`${formatDiffCell(d.actual)}\` |`
+      );
+    }
+  }
+  return `${lines.join("\n").trimEnd()}\n`;
+}
+
+export function serializeDriftExportJson(
+  artifact: LoadedArtifact,
+  options: MarkdownSummaryOptions = {}
+): string {
+  if (artifact.kind === "diff") {
+    return `${JSON.stringify(artifact.diff, null, 2)}\n`;
+  }
+  if (artifact.kind === "report") {
+    const cases = artifact.report.suites.flatMap((suite) =>
+      suite.cases.map((c) => ({
+        suite: suite.name,
+        caseName: c.name,
+        hasExpected: c.expected !== undefined,
+        diffs: c.expected !== undefined ? diffValues(c.expected, c.output, "output") : [],
+      }))
+    );
+    return `${JSON.stringify(
+      {
+        schemaVersion: "evalvcr.report-diff.v1",
+        runId: artifact.report.runId,
+        label: artifact.label,
+        cases,
+      },
+      null,
+      2
+    )}\n`;
+  }
+  const expected = artifact.kind === "drift-pair" ? artifact.expected : artifact.cassette;
+  const actual =
+    artifact.kind === "drift-pair"
+      ? artifact.actual
+      : options.customActualCassette ?? artifact.cassette;
+  const ignoreResponse = options.ignoreResponse === true;
+  const drift = computeCassetteDrift(expected, actual, { ignoreResponse });
+  const totalDiffs = drift.entries.reduce((sum, entry) => sum + entry.diffs.length, 0);
+  const payload = {
+    schemaVersion: "evalvcr.diff.v1",
+    hasDrift: drift.hasDrift,
+    ignoreResponse,
+    baseline: {
+      name: expected.name,
+      language: expected.runtime.language,
+      sdkVersion: expected.runtime.sdkVersion,
+      interactions: expected.interactions.length,
+    },
+    actual: {
+      name: actual.name,
+      language: actual.runtime.language,
+      sdkVersion: actual.runtime.sdkVersion,
+      interactions: actual.interactions.length,
+    },
+    summary: {
+      baselineInteractions: expected.interactions.length,
+      actualInteractions: actual.interactions.length,
+      matchedCount: drift.matchedCount,
+      driftedCount: drift.driftedCount,
+      missingCount: drift.missingCount,
+      extraCount: drift.extraCount,
+      totalDiffs,
+    },
+    entries: drift.entries,
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
 export function generateDriftMarkdown(

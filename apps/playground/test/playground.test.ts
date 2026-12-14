@@ -57,8 +57,12 @@ import {
   resolveSelectedEntry,
   resolveSeqJumpTarget,
   revealTimelineEntryFilters,
+  serializeDriftExportJson,
+  serializeDriftExportMarkdown,
   serializeHashFilterState,
   serializeTimelineCsv,
+  serializeTimelineJson,
+  serializeTimelineMarkdown,
 } from "../src/viewer";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -1283,5 +1287,99 @@ describe("client-only URL hash filter state and keyboard shortcuts", () => {
     // Waterfall-only keys do nothing on other tabs
     expect(resolvePlaygroundShortcut({ ...base, key: "Home", activeTab: "diff" })).toEqual({ type: "noop" });
     expect(resolvePlaygroundShortcut({ ...base, key: "c", activeTab: "findings" })).toEqual({ type: "noop" });
+  });
+
+  it("exports filtered trace timelines and drift diffs as escaped Markdown and JSON", () => {
+    const allEntries = buildTimelineFromCassette(SAMPLE_CASSETTE_MCP_LLM).entries;
+    const mcpOnly = filterEntries(allEntries, "mcp", "tools");
+    expect(mcpOnly.length).toBeGreaterThan(0);
+
+    const md = serializeTimelineMarkdown(mcpOnly, {
+      label: "MCP <Trace> | `v1`",
+      spanFilter: "mcp",
+      spanQuery: "lookup|<script>",
+      totalCount: allEntries.length,
+    });
+    expect(md).toContain("evalvcr Trace Timeline: `MCP &lt;Trace&gt; \\| \\`v1\\``");
+    expect(md).toContain(`Showing ${mcpOnly.length}/${allEntries.length} spans | filter=\`mcp\` | query=\`lookup\\|&lt;script&gt;\``);
+    expect(md).not.toContain("<script>");
+
+    const emptyMd = serializeTimelineMarkdown([], { label: "Empty", spanFilter: "error", totalCount: 4 });
+    expect(emptyMd).toContain("Showing 0/4 spans");
+    expect(emptyMd).toContain("_No matching spans._");
+
+    const jsonOut = JSON.parse(
+      serializeTimelineJson(mcpOnly, {
+        label: "MCP Trace",
+        spanFilter: "mcp",
+        spanQuery: "lookup",
+        totalCount: allEntries.length,
+      })
+    ) as {
+      schemaVersion: string;
+      filter: { kind: string; query: string };
+      totalSpans: number;
+      exportedSpans: number;
+      entries: Array<{ kind: string }>;
+    };
+    expect(jsonOut.schemaVersion).toBe("evalvcr.playground-timeline.v1");
+    expect(jsonOut.filter).toEqual({ kind: "mcp", query: "lookup" });
+    expect(jsonOut.totalSpans).toBe(allEntries.length);
+    expect(jsonOut.exportedSpans).toBe(mcpOnly.length);
+    expect(jsonOut.entries.every((e) => e.kind === "mcp")).toBe(true);
+
+    const driftArtifact = {
+      kind: "drift-pair" as const,
+      name: SAMPLE_DRIFT_PAIR.name,
+      expected: SAMPLE_DRIFT_PAIR.expected,
+      actual: SAMPLE_DRIFT_PAIR.actual,
+      label: SAMPLE_DRIFT_PAIR.name,
+    };
+    const driftMd = serializeDriftExportMarkdown(driftArtifact);
+    expect(driftMd).toContain("Strict Replay Drift Report");
+    expect(driftMd).toContain("| Field Path | Expected | Actual |");
+    expect(driftMd).toContain("`sdk.model`");
+
+    const driftJson = JSON.parse(serializeDriftExportJson(driftArtifact, { ignoreResponse: true })) as {
+      schemaVersion: string;
+      ignoreResponse: boolean;
+      hasDrift: boolean;
+      summary: { driftedCount: number; extraCount: number; totalDiffs: number };
+    };
+    expect(driftJson.schemaVersion).toBe("evalvcr.diff.v1");
+    expect(driftJson.ignoreResponse).toBe(true);
+    expect(driftJson.hasDrift).toBe(true);
+    expect(driftJson.summary.totalDiffs).toBeGreaterThan(0);
+
+    const reportDiffMd = serializeDriftExportMarkdown({
+      kind: "report",
+      report: SAMPLE_REPORT_PASSING,
+      label: "Passing Report",
+    });
+    expect(reportDiffMd).toContain("## evalvcr Report Diff: `Passing Report`");
+
+    const reportDiffJson = JSON.parse(
+      serializeDriftExportJson({
+        kind: "report",
+        report: SAMPLE_REPORT_PASSING,
+        label: "Passing Report",
+      })
+    ) as { schemaVersion: string; runId: string; cases: unknown[] };
+    expect(reportDiffJson.schemaVersion).toBe("evalvcr.report-diff.v1");
+    expect(reportDiffJson.runId).toBe(SAMPLE_REPORT_PASSING.runId);
+    expect(reportDiffJson.cases.length).toBeGreaterThan(0);
+
+    const viewerSrc = readFileSync(resolve(playgroundRoot, "src/viewer.ts"), "utf8");
+    for (const action of [
+      "copy-timeline-md",
+      "export-timeline-md",
+      "export-timeline-json",
+      "copy-diff-md",
+      "export-diff-md",
+      "export-diff-json",
+    ]) {
+      expect(viewerSrc).toContain(action);
+    }
+    expect(viewerSrc).not.toMatch(/\bfetch\s*\(/);
   });
 });
