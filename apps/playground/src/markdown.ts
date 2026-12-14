@@ -19,7 +19,7 @@ function escapeCell(value: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/\|/g, "\\|")
     .replace(/`/g, "\\`")
-    .replace(/\r?\n/g, " ")
+    .replace(/\r\n|\r|\n/g, " ")
     .trim();
 }
 

@@ -155,7 +155,10 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
           text: stableRuleText(ruleId),
         },
         help: {
-          text: String(finding.remediation || "Review finding details and fix."),
+          text:
+            typeof finding.remediation === "string" && finding.remediation.trim().length > 0
+              ? finding.remediation
+              : stableRuleText(ruleId),
         },
         defaultConfiguration: {
           level,
@@ -183,7 +186,7 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
       ruleId,
       level: mapSeverityToSarifLevel(finding.severity),
       message: {
-        text: textParts.join(" — "),
+        text: textParts.join(" | "),
       },
       locations: [
         {
@@ -270,7 +273,7 @@ export function appendGitHubOutputs(outputFile, outputs) {
     return;
   }
   const lines = Object.entries(outputs).map(([key, value]) => {
-    const safeVal = String(value).replace(/\r?\n/g, " ");
+    const safeVal = String(value).replace(/\r\n|\r|\n/g, " ");
     return `${key}=${safeVal}`;
   });
   appendFileSync(outputFile, `${lines.join("\n")}\n`, "utf8");
@@ -284,7 +287,7 @@ function escapeCell(value) {
     .replace(/>/g, "&gt;")
     .replace(/\|/g, "\\|")
     .replace(/`/g, "\\`")
-    .replace(/\r?\n/g, " ");
+    .replace(/\r\n|\r|\n/g, " ");
 }
 
 function displayScalar(value) {

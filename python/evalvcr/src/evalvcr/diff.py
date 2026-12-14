@@ -277,7 +277,7 @@ def format_cassette_diff_markdown(report: dict[str, Any]) -> str:
 
 def format_cassette_diff(report: dict[str, Any], fmt: str = "pretty") -> str:
     if fmt == "json":
-        return json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+        return json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     if fmt == "markdown":
         return format_cassette_diff_markdown(report)
     return format_cassette_diff_pretty(report)

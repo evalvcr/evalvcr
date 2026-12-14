@@ -4,7 +4,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
-import { register as registerModule } from "node:module";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -71,16 +70,19 @@ const registryState = g[REGISTRY_KEY]!;
 const traceStorage = registryState.traceStorage;
 let resolveHookRegistered = false;
 
-function ensureResolveHook(): void {
+async function ensureResolveHook(): Promise<void> {
   if (resolveHookRegistered) {
     return;
   }
   resolveHookRegistered = true;
-  if (typeof registerModule !== "function") {
-    return;
-  }
   try {
-    registerModule(
+    const nodeMod = (await import("node:module")) as {
+      register?: (specifier: string | URL, parentURL?: string | URL) => void;
+    };
+    if (typeof nodeMod.register !== "function") {
+      return;
+    }
+    nodeMod.register(
       new URL("./resolve-hook.js", import.meta.url),
       import.meta.url
     );
@@ -287,7 +289,7 @@ async function importEvalFile(absPath: string, seq: number): Promise<void> {
   }
   const url = `${pathToFileURL(absPath).href}?t=${seq}_${Date.now()}`;
   registryState.currentLoadingFile = absPath;
-  ensureResolveHook();
+  await ensureResolveHook();
   try {
     await import(url);
   } catch (err) {
@@ -782,8 +784,12 @@ export async function runEvals(
                     ? { evidence: scrubText(f.evidence) }
                     : {}),
                 }));
+                const validScore = typeof res.score === "number" && Number.isFinite(res.score);
+                const clampedScore = validScore ? Math.min(1, Math.max(0, res.score)) : 0;
                 const normalizedRes: ScorerResultV1 = {
                   ...res,
+                  score: clampedScore,
+                  passed: validScore && res.passed,
                   ...(enrichedFindings !== undefined
                     ? { findings: enrichedFindings }
                     : {}),

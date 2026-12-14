@@ -419,6 +419,8 @@ def _resolve_schema_ref(schema: dict[str, Any], root: dict[str, Any], seen: set[
     seen.add(ref)
     cur: Any = root
     for part in ref[2:].split("/"):
+        if part in ("__proto__", "constructor", "prototype"):
+            return None
         if not isinstance(cur, dict) or part not in cur:
             return None
         cur = cur[part]
@@ -493,12 +495,27 @@ def _validate_json_schema_node(value: Any, schema: dict[str, Any], path: str, ro
                 errors.append(f"{path}: pattern mismatch")
 
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if "minimum" in schema and value < schema["minimum"]:
-            errors.append(f"{path}: value < minimum")
-        if "maximum" in schema and value > schema["maximum"]:
-            errors.append(f"{path}: value > maximum")
+        has_bounds = any(
+            k in schema
+            for k in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
+        )
+        if has_bounds and not math.isfinite(float(value)):
+            errors.append(f"{path}: non-finite number")
+        else:
+            if "minimum" in schema and value < schema["minimum"]:
+                errors.append(f"{path}: value < minimum")
+            if "maximum" in schema and value > schema["maximum"]:
+                errors.append(f"{path}: value > maximum")
+            if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+                errors.append(f"{path}: value <= exclusiveMinimum")
+            if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
+                errors.append(f"{path}: value >= exclusiveMaximum")
 
     if isinstance(value, dict):
+        if "minProperties" in schema and len(value) < schema["minProperties"]:
+            errors.append(f"{path}: minProperties")
+        if "maxProperties" in schema and len(value) > schema["maxProperties"]:
+            errors.append(f"{path}: maxProperties")
         for req in schema.get("required", []):
             if not (isinstance(value, dict) and req in value):
                 errors.append(f"{path}.{req}: missing required property")
@@ -517,6 +534,10 @@ def _validate_json_schema_node(value: Any, schema: dict[str, Any], path: str, ro
                     errors.extend(_validate_json_schema_node(value[key], extra, f"{path}.{key}", root_schema, depth + 1))
 
     if isinstance(value, list):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            errors.append(f"{path}: minItems")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            errors.append(f"{path}: maxItems")
         if schema.get("uniqueItems") is True and any(
             _schema_deep_equal(item, other) for i, item in enumerate(value) for other in value[i + 1 :]
         ):
@@ -1582,14 +1603,14 @@ _SHELL_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "command-chain",
         re.compile(
             rf"(?:^[ \t]{{0,4}}(?:[A-Za-z_][A-Za-z0-9_]{{0,32}}=[^ \t\n;|&]{{0,64}}[ \t]{{1,4}}){{0,8}}{_SHELL_CMD_BODY}|^[ \t]{{0,4}}(?:{_SHELL_QUOTED_CMD}(?!\s*:)|{_SHELL_OBFUSCATED_START})|(?:;|&&|\|\||(?<!\|)\|(?!\|)|(?<![?&\w=])&(?!\w+=)|\n|\(|\{{)[ \t\n]{{0,4}}(?:[A-Za-z_][A-Za-z0-9_]{{0,32}}=[^ \t\n;|&]{{0,64}}[ \t]{{1,4}}){{0,8}}{_SHELL_CMD_BODY})",
-            re.ASCII,
+            re.I | re.ASCII,
         ),
     ),
     (
         "pipe-to-shell",
         re.compile(
             r"(?<!\|)\|[ \t\n]{0,4}(?:[\w./-]{0,64}/)?(?:sh|bash|dash|ash|ksh|zsh|fish|python3?|node|perl|ruby)\b",
-            re.ASCII,
+            re.I | re.ASCII,
         ),
     ),
     ("shell-builtin-exec", re.compile(r"(?:^|[;&|\n({][ \t]{0,4})(?:eval|exec|source)[ \t]{1,4}\S", re.I | re.ASCII)),
@@ -1597,7 +1618,7 @@ _SHELL_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("bash-herestring", re.compile(r"\b(?:bash|sh)\b[^\n]{0,40}<<<", re.I | re.ASCII)),
     (
         "dangerous-redirect",
-        re.compile(r"(?:^|[^\w>-])(?:>&)?\d{0,2}>{1,2}[ \t]{0,4}(?:/(?:etc|root|bin|sbin|usr|var|tmp)/|~/)", re.ASCII),
+        re.compile(r"(?:^|[^\w>-])(?:>&)?\d{0,2}>{1,2}[ \t]{0,4}(?:/(?:etc|root|bin|sbin|usr|var|tmp)/|~/)", re.I | re.ASCII),
     ),
 )
 _SHELL_BACKTICK_SUB_RE = re.compile(r"`[^`]+`", re.ASCII)
@@ -1980,10 +2001,7 @@ def shell_injection_guard(
             tick_hit = (
                 _find_prose_backtick_injection(normalized)
                 if is_prose
-                else (
-                    _find_tool_backtick_injection(normalized)
-                    or (m.group(0) if (m := _SHELL_BACKTICK_SUB_RE.search(normalized)) is not None else None)
-                )
+                else _find_tool_backtick_injection(normalized)
             )
             if tick_hit is not None:
                 findings.append(
@@ -2235,7 +2253,7 @@ def tool_call_count_budget(
 
 def _path_looks_like_filesystem(text: str) -> bool:
     trimmed = text.strip()
-    if re.match(r"^(?:file://|\\\\|[A-Za-z]:[\\/]|~/\.ssh|/\.ssh|/\.aws)", trimmed, re.I):
+    if re.match(r"^(?:file:[\\/]|\\\\|[A-Za-z]:[\\/]|~/\.ssh|/\.ssh|/\.aws)", trimmed, re.I):
         return True
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", trimmed):
         return False
@@ -2245,12 +2263,12 @@ def _path_looks_like_filesystem(text: str) -> bool:
 def _decode_path_candidate(text: str) -> str:
     from urllib.parse import unquote
     cur = text.strip()
-    for _ in range(2):
+    for _ in range(4):
         nxt = unquote(cur)
         if nxt == cur:
             break
         cur = nxt
-    m = re.match(r"^(?:file://(?:localhost)?)(.*)$", cur, re.I)
+    m = re.match(r"^(?:file:(?://(?:localhost)?)?)(.*)$", cur, re.I)
     if m:
         cur = m.group(1) or "/"
     return cur
@@ -2289,7 +2307,7 @@ def _path_escapes_roots(text: str, roots: list[str]) -> bool:
 
 
 _PATH_TRAVERSAL_RE = re.compile(
-    r"(?:(?:^|[\\/\s])\.\.(?:$|[\\/])|%2e%2e|%252e%252e|%2e\.|\.%2e|%00|\x00|file://|~/\.ssh|/\.ssh|~/\.aws|/\.aws|(?:^|[\\/])\.env\b|(?:^|[\\/])\.npmrc\b|/etc/(?:passwd|shadow)|/proc/self/environ|[A-Za-z]:[\\/]Windows[\\/]System32|^\\\\\\\\)",
+    r"(?:(?:^|[\\/\s])\.\.(?:$|[\\/])|%2e%2e|%252e%252e|%2e\.|\.%2e|%00|\x00|file:[\\/]|~/\.ssh|/\.ssh|~/\.aws|/\.aws|(?:^|[\\/])\.env\b|(?:^|[\\/])\.npmrc\b|/etc/(?:passwd|shadow)|/proc/self/environ|[A-Za-z]:[\\/]Windows[\\/]System32|^\\\\\\\\|^//(?:\?/)?(?:[A-Za-z]:|UNC/))",
     re.I,
 )
 
@@ -2381,20 +2399,26 @@ def _classify_ipv4_octets(a: int, b: int, c: int, d: int) -> str | None:
         return "cloud-metadata"
     if a in (127, 0):
         return "loopback-host"
-    if a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254):
+    if (
+        a == 10
+        or (a == 172 and 16 <= b <= 31)
+        or (a == 192 and b == 168)
+        or (a == 169 and b == 254)
+        or (a == 100 and 64 <= b <= 127)
+    ):
         return "private-network"
     return None
 
 
 _SSRF_URL_RE = re.compile(
-    r"""\b(?:(?:gopher|dict):[\\/]{2}|file:[\\/]+|https?:[\\/]*)(?:[^\s"'<>`\]}@/?#\\]+@)?(?:\[[0-9a-f:.]+\]|[^\s"'<>`)\]}\\/])[^\s"'<>`)\]}]*""",
+    r"""\b(?:(?:gopher|dict|ftp|ldaps?):[\\/]{2}|file:[\\/]+|https?:[\\/]*)(?:[^\s"'<>`\]}@/?#\\]+@)?(?:\[[0-9a-f:.]+\]|[^\s"'<>`)\]}\\/])[^\s"'<>`)\]}]*""",
     re.I,
 )
 _HTTP_USERINFO_RE = re.compile(r"^((?:https?|file):[\\/]*)([^/?#\\]+)@", re.I)
-_GOPHER_USERINFO_RE = re.compile(r"^((?:gopher|dict):[\\/]{2})([^/?#]+)@", re.I)
-_DANGEROUS_SCHEME_RE = re.compile(r"^(?:(?:gopher|dict):[\\/]{2}|file:[\\/]+)", re.I)
+_GOPHER_USERINFO_RE = re.compile(r"^((?:gopher|dict|ftp|ldaps?):[\\/]{2})([^/?#]+)@", re.I)
+_DANGEROUS_SCHEME_RE = re.compile(r"^(?:(?:gopher|dict|ftp|ldaps?):[\\/]{2}|file:[\\/]+)", re.I)
 _IPV4_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
-_CLOUD_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog"})
+_CLOUD_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "metadata", "instance-data"})
 
 
 def _redact_url_userinfo(raw_url: str) -> str:
@@ -2416,21 +2440,24 @@ def _extract_ssrf_candidate_urls(text: str) -> list[str]:
     out = _scan_ssrf_copy(text)
     if "\t" in text:
         out.extend(_scan_ssrf_copy(text.replace("\t", "")))
-    if "\r" in text or "\n" in text:
-        if not re.search(r"[ \t\f\v]", text) and re.match(r"^(?:https?|file|gopher|dict):", text, re.I):
-            out.extend(_scan_ssrf_copy(re.sub(r"[\r\n]+", "", text)))
+    if any(ch in text for ch in ("\t", "\r", "\n", "\f", "\v")):
+        if " " not in text and re.match(r"^(?:https?|file|gopher|dict|ftp|ldaps?):", text, re.I):
+            out.extend(_scan_ssrf_copy(re.sub(r"[\t\r\n\f\v]+", "", text)))
     return out
 
 
 def _canonicalize_ipv4_host(host: str) -> tuple[int, int, int, int] | None:
-    if _IPV4_RE.match(host):
+    if _IPV4_RE.match(host) and not any(len(s) > 1 and s.startswith("0") for s in host.split(".")):
         parts = [int(x) for x in host.split(".")]
         return parts[0], parts[1], parts[2], parts[3]
     try:
         if host.startswith("0x"):
             n = int(host, 16)
         elif host.isdigit():
-            n = int(host, 10)
+            if len(host) > 1 and host.startswith("0") and all(c in "01234567" for c in host):
+                n = int(host, 8)
+            else:
+                n = int(host, 10)
         else:
             segs = host.split(".")
             if not segs or any(not s for s in segs):

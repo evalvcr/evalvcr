@@ -544,6 +544,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 2
         return code
+    except (OSError, ValueError, RuntimeError) as exc:
+        sys.stderr.write(f"evalvcr: {scrub_text(str(exc))}\n")
+        return 2
 
 
 if __name__ == "__main__":

@@ -130,7 +130,12 @@ export function toSarif(report: ReportV1, version = EVALVCR_VERSION): SarifLog {
         id: finding.ruleId,
         name: finding.ruleId,
         shortDescription: { text: stableRuleText(finding.ruleId) },
-        help: { text: finding.remediation },
+        help: {
+          text:
+            typeof finding.remediation === "string" && finding.remediation.trim().length > 0
+              ? finding.remediation
+              : stableRuleText(finding.ruleId),
+        },
         defaultConfiguration: { level },
         properties: {
           tags: ["security"],
@@ -147,7 +152,9 @@ export function toSarif(report: ReportV1, version = EVALVCR_VERSION): SarifLog {
     if (finding.evidence) {
       textParts.push(`Evidence: ${finding.evidence}`);
     }
-    textParts.push(`Remediation: ${finding.remediation}`);
+    if (typeof finding.remediation === "string" && finding.remediation.trim().length > 0) {
+      textParts.push(`Remediation: ${finding.remediation}`);
+    }
 
     return {
       ruleId: finding.ruleId,

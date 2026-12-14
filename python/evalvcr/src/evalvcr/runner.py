@@ -276,7 +276,7 @@ def _run_case(
     trial_count = int(opts["trialCount"])
     scorers: list[Scorer] = opts["scorers"]
     suite_threshold = float(opts["scoreThreshold"])
-    resolved_cassette_dir = str(opts.get("cassetteDir") or cassette_dir)
+    resolved_cassette_dir = cassette_dir
 
     if case_data.get("cassette"):
         base_cassette_name = case_data["cassette"]

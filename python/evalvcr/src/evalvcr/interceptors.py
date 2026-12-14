@@ -948,17 +948,17 @@ class GeminiReplayResponse(dict[str, Any]):
     @property
     def candidates(self) -> list[Any]:
         val = self.get("candidates")
-        return val if isinstance(val, list) else []
+        return _as_replay_object(val) if isinstance(val, list) else []
 
     @property
     def function_calls(self) -> list[Any]:
         val = self.get("functionCalls", self.get("function_calls"))
-        return val if isinstance(val, list) else []
+        return _as_replay_object(val) if isinstance(val, list) else []
 
     @property
-    def usage_metadata(self) -> dict[str, Any] | None:
+    def usage_metadata(self) -> Any:
         val = self.get("usageMetadata", self.get("usage_metadata"))
-        return val if isinstance(val, dict) else None
+        return _as_replay_object(val) if isinstance(val, dict) else None
 
 
 def _normalize_gemini_model(raw_model: Any) -> str:

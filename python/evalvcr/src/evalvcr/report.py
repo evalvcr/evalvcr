@@ -255,11 +255,12 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
         level = _map_sarif_level(severity)
 
         if rule_id not in rules_by_id:
+            rem = str(finding.get("remediation") or "").strip()
             rules_by_id[rule_id] = {
                 "id": rule_id,
                 "name": rule_id,
                 "shortDescription": {"text": _stable_rule_text(rule_id)},
-                "help": {"text": str(finding.get("remediation", ""))},
+                "help": {"text": rem if rem else _stable_rule_text(rule_id)},
                 "defaultConfiguration": {"level": level},
                 "properties": {
                     "tags": ["security"],
@@ -268,16 +269,20 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
             }
 
         elif {"note": 0, "warning": 1, "error": 2}[level] > {"note": 0, "warning": 1, "error": 2}[rules_by_id[rule_id]["defaultConfiguration"]["level"]]:
+            rem = str(finding.get("remediation") or "").strip()
             rules_by_id[rule_id]["defaultConfiguration"]["level"] = level
             rules_by_id[rule_id]["properties"]["security-severity"] = _sarif_security_severity(severity)
-            rules_by_id[rule_id]["help"]["text"] = str(finding.get("remediation", ""))
+            rules_by_id[rule_id]["help"]["text"] = rem if rem else _stable_rule_text(rule_id)
 
         raw_file = finding.get("file")
         uri = _sarif_artifact_uri(raw_file)
         raw_message = str(finding.get("message") or "Finding detected")
-        msg_text = raw_message
+        text_parts = [raw_message]
         if finding.get("evidence"):
-            msg_text = f"{msg_text} (evidence: {finding['evidence']})"
+            text_parts.append(f"Evidence: {finding['evidence']}")
+        if finding.get("remediation"):
+            text_parts.append(f"Remediation: {finding['remediation']}")
+        msg_text = " | ".join(text_parts)
 
         results.append(
             {
@@ -330,6 +335,22 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _escape_md_cell(value: Any) -> str:
+    text = str(value if value is not None else "")
+    return (
+        text.replace("\\", "\\\\")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("|", "\\|")
+        .replace("`", "\\`")
+        .replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .strip()
+    )
+
+
 def to_markdown(report: dict[str, Any]) -> str:
     summary = report.get("summary", {})
     status = str(report.get("status", "unknown")).upper()
@@ -348,7 +369,7 @@ def to_markdown(report: dict[str, Any]) -> str:
     for suite in report.get("suites", []):
         passed_mark = "PASS" if suite.get("passed") else "FAIL"
         lines.append(
-            f"| {suite.get('name', '')} | {passed_mark} | "
+            f"| {_escape_md_cell(suite.get('name', ''))} | {passed_mark} | "
             f"{suite.get('averageScore', 0)} | {len(suite.get('cases', []))} | "
             f"{suite.get('durationMs', 0)} |"
         )
@@ -358,8 +379,8 @@ def to_markdown(report: dict[str, Any]) -> str:
         lines.extend(["", "### Findings", ""])
         for f in findings:
             lines.append(
-                f"- **[{f.get('severity', 'info').upper()}] `{f.get('ruleId', '')}`**: "
-                f"{f.get('message', '')} — _{f.get('remediation', '')}_"
+                f"- **[{_escape_md_cell(str(f.get('severity', 'info')).upper())}] `{_escape_md_cell(f.get('ruleId', ''))}`**: "
+                f"{_escape_md_cell(f.get('message', ''))} — _{_escape_md_cell(f.get('remediation', ''))}_"
             )
 
     return "\n".join(lines) + "\n"
@@ -427,7 +448,7 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
 
 
 def to_json_pretty(data: dict[str, Any]) -> str:
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    return json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 # --- JUnit XML ---------------------------------------------------------------

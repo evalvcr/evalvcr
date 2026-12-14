@@ -646,7 +646,7 @@ class AsyncVCRHttpResponse:
     def raise_for_status(self) -> AsyncVCRHttpResponse:
         if self.status_code >= 400:
             raise RuntimeError(
-                f"HTTP error {self.status_code} {self.reason_phrase} for url {self.url!r}".strip()
+                f"HTTP error {self.status_code} {self.reason_phrase} for url {scrub_text(str(self.url))!r}".strip()
             )
         return self
 

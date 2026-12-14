@@ -1208,7 +1208,7 @@ class CassetteVCR:
         raw_interactions = (
             self._captured if self.is_recording_effective_mode() else self._recorded
         )
-        interactions = [item for item in raw_interactions if isinstance(item, dict)]
+        interactions = [copy.deepcopy(item) for item in raw_interactions if isinstance(item, dict)]
         for seq, item in enumerate(interactions):
             item["seq"] = seq
         cassette: dict[str, Any] = {
@@ -1253,7 +1253,7 @@ class CassetteVCR:
     def save(self) -> str:
         cassette = self.get_cassette()
         self.cassette_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(cassette, indent=2, ensure_ascii=False) + "\n"
+        payload = json.dumps(cassette, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".{self.cassette_path.name}.",
             suffix=".tmp",

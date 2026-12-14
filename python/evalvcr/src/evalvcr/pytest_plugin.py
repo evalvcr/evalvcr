@@ -85,11 +85,16 @@ def _cassette_context(request: Any) -> Iterator[CassetteVCR]:
     )
     yield vcr
 
+    rep_setup = getattr(getattr(request, "node", None), "rep_setup", None)
     rep_call = getattr(getattr(request, "node", None), "rep_call", None)
     test_failed = bool(getattr(rep_call, "failed", False))
 
+    setup_ok = rep_setup is None or getattr(rep_setup, "outcome", None) == "passed"
     outcome = getattr(rep_call, "outcome", None)
-    passed = outcome == "passed" or (outcome is None and not test_failed)
+    passed = setup_ok and (
+        outcome == "passed"
+        or (outcome is None and rep_setup is None and not test_failed)
+    )
 
     if mode in ("record", "auto") and passed:
         vcr.save_if_dirty()
