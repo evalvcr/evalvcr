@@ -1,7 +1,7 @@
 # Dockerfile
 # Multi-stage non-root container image for evalvcr CLI (node:22-alpine)
 
-FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS builder
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS builder
 
 WORKDIR /build
 
@@ -21,7 +21,7 @@ COPY packages/storage-neon/src packages/storage-neon/src/
 
 RUN pnpm --filter evalvcr --filter @evalvcr/scorers --filter @evalvcr/storage-neon build
 
-FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS runtime
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS runtime
 
 LABEL org.opencontainers.image.title="evalvcr"
 LABEL org.opencontainers.image.description="Local-first AI-agent & MCP evaluation and deterministic VCR cassette testing suite"
