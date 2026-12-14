@@ -5,9 +5,19 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
 ### Added
-- **Opt-in Shape-Preserving Request Normalizers** across TypeScript (`uuidNormalizer`, `iso8601Normalizer`, `unixTimestampNormalizer`, `patternNormalizer`, `fieldNormalizer`) and Python (`uuid_normalizer`, `iso8601_normalizer`, `unix_timestamp_normalizer`, `pattern_normalizer`, `field_normalizer`) with full TS↔Python SHA-256 parity and `CassetteDriftError` enforcement on malformed shapes ([#98](https://github.com/evalvcr/evalvcr/issues/98)).
-- **AWS Bedrock Converse Offline Example** (`examples/aws-bedrock`) using zero-dependency `node:crypto` SigV4 + Bearer auth ([#100](https://github.com/evalvcr/evalvcr/pull/100), thanks `@andrewcb22`).
+- **Opt-in Shape-Preserving Request Normalizers** across TypeScript (`uuidNormalizer`, `iso8601Normalizer`, `unixTimestampNormalizer`, `patternNormalizer`, `fieldNormalizer`) and Python (`uuid_normalizer`, `iso8601_normalizer`, `unix_timestamp_normalizer`, `pattern_normalizer`, `field_normalizer`) with full TS↔Python SHA-256 parity and `CassetteDriftError` enforcement on malformed shapes ([#98](https://github.com/evalvcr/evalvcr/issues/98), [#104](https://github.com/evalvcr/evalvcr/pull/104)).
+- **Python Async `httpx` Streaming Capture & Strict Replay Parity** via stdlib `wrap_async_http_client` (`AsyncVCRHttpClient`, `AsyncVCRHttpResponse`, `AsyncVCRStreamContext`), supporting live pass-through recording, cross-chunk secret scrubbing, declared charset decoding, and bidirectional TS `createVCRFetch` streaming interop ([#87](https://github.com/evalvcr/evalvcr/issues/87), [#95](https://github.com/evalvcr/evalvcr/pull/95)).
+- **Playground Shareable Client-Only URL Hash Filters & `?` Keyboard Shortcuts Dialog** preserving strict `connect-src 'none'` isolation, `Home`/`End` span navigation, and `c` JSON span copy ([#85](https://github.com/evalvcr/evalvcr/issues/85), [#96](https://github.com/evalvcr/evalvcr/pull/96)).
+- **AWS Bedrock Converse Offline VCR Recipe** (`examples/aws-bedrock`) using zero-dependency `node:crypto` SigV4 + Bearer auth ([#91](https://github.com/evalvcr/evalvcr/issues/91), [#100](https://github.com/evalvcr/evalvcr/pull/100), thanks `@andrewcb22`).
+- **Reusable Strict-Replay GitHub Actions Workflow** (`.github/workflows/reusable-evalvcr.yml`) with read-only `contents: read`, SHA-pinned actions, and `--ignore-scripts` dependency installs ([#93](https://github.com/evalvcr/evalvcr/pull/93)).
+
+### Changed
+- Shared Python launcher discovery (`python-bin.ts`) across TypeScript interop test suites ([#92](https://github.com/evalvcr/evalvcr/issues/92), [#94](https://github.com/evalvcr/evalvcr/pull/94), thanks `@forsakenhug`).
+- Expanded Neon Serverless Postgres self-hosting guide and aligned `@evalvcr/storage-neon` and `evalvcr` npm metadata and companion links ([#97](https://github.com/evalvcr/evalvcr/pull/97), [#99](https://github.com/evalvcr/evalvcr/pull/99)).
+- Upgraded dev toolchain to TypeScript `7.0.2` and Vite `8.4.2` with explicit `"types": ["node"]` in `tsconfig.base.json`, alongside updated pinned `node:22-alpine` Docker digest and `github/codeql-action` SHA ([#101](https://github.com/evalvcr/evalvcr/pull/101), [#102](https://github.com/evalvcr/evalvcr/pull/102), [#103](https://github.com/evalvcr/evalvcr/pull/103)).
 
 ## [0.2.1] - 2026-12-11
 

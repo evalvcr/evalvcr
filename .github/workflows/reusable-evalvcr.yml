@@ -47,7 +47,7 @@ on:
         description: "npm version specifier to install when evalvcr is not already installed."
         required: false
         type: string
-        default: "0.2.1"
+        default: "0.3.0"
       sarif-file:
         description: "Output path for the generated SARIF 2.1.0 report."
         required: false

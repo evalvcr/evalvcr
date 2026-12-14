@@ -258,7 +258,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: evalvcr/evalvcr@v0.2.1
+      - uses: evalvcr/evalvcr@v0.3.0
         with:
           paths: ./evals
           mode: strict

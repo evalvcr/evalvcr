@@ -26,7 +26,7 @@ jobs:
 
       - name: Run deterministic VCR evals
         id: eval
-        uses: evalvcr/evalvcr@v0.2.1
+        uses: evalvcr/evalvcr@v0.3.0
         with:
           paths: ./evals
           mode: strict
@@ -47,7 +47,7 @@ jobs:
 - **Inputs:** `paths`, `mode`, `threshold`, `cassette-dir`, `report-file`, `sarif-file`, `fail-on` (`error` | `warning` | `off`, default `off`), `comment` (`true` | `false`), `github-token`, `node-version`, `evalvcr-version`.
 - **Outputs:** `passed`, `score`, `findings-count`, `sarif-file`, `status` (`passed` | `failed` | `error` after `fail-on`), `report-file`.
 
-The same composite Action is also published as a lightweight standalone repository on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr) (`evalvcr/evalvcr-action@v0.2.1`).
+The same composite Action is also published as a lightweight standalone repository on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr) (`evalvcr/evalvcr-action@v0.3.0`).
 
 ### Reusable Workflow
 
@@ -64,7 +64,7 @@ permissions:
 
 jobs:
   evals:
-    uses: evalvcr/evalvcr/.github/workflows/reusable-evalvcr.yml@main
+    uses: evalvcr/evalvcr/.github/workflows/reusable-evalvcr.yml@v0.3.0
     with:
       paths: ./evals
       mode: strict
@@ -73,7 +73,7 @@ jobs:
       package-manager: auto
 ```
 
-*(Pin to a commit SHA or a release tag starting after `v0.2.1` once this workflow is included in a release. Use `evalvcr/evalvcr-action@v0.2.1` directly in your own job if you need custom build steps before running evals, opt-in `pull-requests: write` sticky PR comments, or `security-events: write` SARIF upload.)*
+*(Pin to a commit SHA or release tag such as `@v0.3.0`. Use `evalvcr/evalvcr-action@v0.3.0` directly in your own job if you need custom build steps before running evals, opt-in `pull-requests: write` sticky PR comments, or `security-events: write` SARIF upload.)*
 
 ## Docker Container
 
