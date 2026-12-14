@@ -18,8 +18,8 @@
     "ci": "pnpm build && pnpm typecheck && pnpm test"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0",
-    "typescript": "^5.8.0",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
     "vitest": "^4.1.12"
   },
   "pnpm": {
