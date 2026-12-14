@@ -56,8 +56,31 @@ const UNIX_MILLIS_MAX = 9_999_999_999_999;
 
 function tokenizePath(path: string): string[] {
   if (!path) return [];
-  const normalized = path.replace(/\[([^\]]+)\]/g, ".$1");
-  return normalized.split(".").filter((seg) => seg.length > 0);
+  const tokens: string[] = [];
+  let i = 0;
+  let start = 0;
+  while (i < path.length) {
+    const ch = path[i];
+    if (ch === ".") {
+      if (i > start) tokens.push(path.slice(start, i));
+      i += 1;
+      start = i;
+    } else if (ch === "[") {
+      if (i > start) tokens.push(path.slice(start, i));
+      const close = path.indexOf("]", i + 1);
+      if (close === -1) {
+        tokens.push(path.slice(i));
+        return tokens;
+      }
+      if (close > i + 1) tokens.push(path.slice(i + 1, close));
+      i = close + 1;
+      start = i;
+    } else {
+      i += 1;
+    }
+  }
+  if (start < path.length) tokens.push(path.slice(start));
+  return tokens;
 }
 
 export function matchesNormalizerPath(
@@ -344,7 +367,10 @@ export function patternNormalizer(
   const inline = options.inline ?? false;
   const paths = options.paths;
   const baseFlags = options.pattern.flags.replace(/[gy]/g, "");
-  const exactRe = new RegExp(options.pattern.source, baseFlags);
+  const exactRe = new RegExp(
+    `^(?:${options.pattern.source})$`,
+    baseFlags.replace(/m/g, "")
+  );
   const globalRe = new RegExp(options.pattern.source, `${baseFlags}g`);
 
   return (request, context) =>
@@ -357,8 +383,7 @@ export function patternNormalizer(
         return value.replace(globalRe, () => placeholder);
       }
       exactRe.lastIndex = 0;
-      const match = exactRe.exec(value);
-      return match && match[0] === value ? placeholder : value;
+      return exactRe.test(value) ? placeholder : value;
     });
 }
 

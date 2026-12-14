@@ -10,6 +10,7 @@ import {
   defineEval,
   fieldNormalizer,
   iso8601Normalizer,
+  matchesNormalizerPath,
   patternNormalizer,
   runEvals,
   scrubCassette,
@@ -322,5 +323,22 @@ describe("shape-preserving request normalizers", () => {
     seqId = "22222222-2222-4222-8222-222222222222";
     const rep = await runEvals({ mode: "strict", noPersist: true });
     expect(rep.status).toBe("passed");
+  });
+
+  it("handles pathological bracket paths in linear time and matches patternNormalizer alternations", () => {
+    const start = performance.now();
+    expect(matchesNormalizerPath("[".repeat(5000), ["body.id"])).toBe(false);
+    expect(performance.now() - start).toBeLessThan(200);
+
+    const norm = patternNormalizer({
+      pattern: /a|ab/,
+      placeholder: "<tok>",
+      paths: ["body.token"],
+    });
+    const out = norm(
+      { target: "https://api.example.test", body: { token: "ab" } },
+      { kind: "http.fetch", provider: "example.test" }
+    );
+    expect((out.body as { token: string }).token).toBe("<tok>");
   });
 });

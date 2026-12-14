@@ -20,6 +20,7 @@ from evalvcr import (
     unix_timestamp_normalizer,
     uuid_normalizer,
 )
+from evalvcr.normalizers import matches_normalizer_path
 
 
 class RequestNormalizersTests(unittest.TestCase):
@@ -231,6 +232,15 @@ class RequestNormalizersTests(unittest.TestCase):
             trace_id[0] = "22222222-2222-4222-8222-222222222222"
             rep = run_evals(mode="strict")
             self.assertEqual(rep["status"], "passed")
+
+    def test_linear_bracket_path_and_alternation_parity(self) -> None:
+        self.assertFalse(matches_normalizer_path("[" * 5000, ["body.id"]))
+        norm = pattern_normalizer(r"a|ab", "<tok>", paths=["body.token"])
+        out = norm(
+            {"target": "https://api.example.test", "body": {"token": "ab"}},
+            {"kind": "http.fetch", "provider": "example.test"},
+        )
+        self.assertEqual(out["body"]["token"], "<tok>")
 
 
 if __name__ == "__main__":

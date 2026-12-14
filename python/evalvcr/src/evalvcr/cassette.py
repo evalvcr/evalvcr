@@ -258,17 +258,15 @@ def canonical_json(value: Any) -> str:
     return _encode_canonical(_normalize_canonical(value))
 
 
-def build_fingerprint_envelope(
+def _envelope_from_scrubbed(
     kind: str,
     provider: str,
-    request: dict[str, Any],
+    scrubbed_req: dict[str, Any],
 ) -> dict[str, Any]:
-    scrubbed_req = scrub_value(request)
     method_val = scrubbed_req.get("method")
     body_val = scrubbed_req.get("body")
     mcp_val = scrubbed_req.get("mcp")
     sdk_val = scrubbed_req.get("sdk")
-
     return {
         "kind": kind,
         "provider": provider,
@@ -299,6 +297,14 @@ def build_fingerprint_envelope(
     }
 
 
+def build_fingerprint_envelope(
+    kind: str,
+    provider: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    return _envelope_from_scrubbed(kind, provider, scrub_value(request))
+
+
 def compute_fingerprint(
     kind: str,
     provider: str,
@@ -315,38 +321,7 @@ def fingerprint_from_scrubbed(
     scrubbed_request: dict[str, Any],
 ) -> str:
     """SHA-256 of an already-scrubbed request. Must match ``compute_fingerprint``."""
-    method_val = scrubbed_request.get("method")
-    body_val = scrubbed_request.get("body")
-    mcp_val = scrubbed_request.get("mcp")
-    sdk_val = scrubbed_request.get("sdk")
-    envelope = {
-        "kind": kind,
-        "provider": provider,
-        "method": method_val if method_val is not None else "",
-        "target": scrubbed_request["target"],
-        "body": body_val if body_val is not None else None,
-        "mcp": (
-            {
-                "jsonrpc": "2.0",
-                "method": mcp_val["method"],
-                "params": mcp_val["params"] if mcp_val.get("params") is not None else None,
-                "transport": mcp_val["transport"],
-            }
-            if mcp_val is not None
-            else None
-        ),
-        "sdk": (
-            {
-                "adapter": sdk_val["adapter"],
-                "model": sdk_val["model"] if sdk_val.get("model") is not None else None,
-                "operation": (
-                    sdk_val["operation"] if sdk_val.get("operation") is not None else None
-                ),
-            }
-            if sdk_val is not None
-            else None
-        ),
-    }
+    envelope = _envelope_from_scrubbed(kind, provider, scrubbed_request)
     return hashlib.sha256(canonical_json(envelope).encode("utf-8")).hexdigest()
 
 
@@ -940,12 +915,24 @@ class CassetteVCR:
         if closest is not None:
             _idx, recorded_item = closest
             comp_req, comp_fp = self._recorded_comparison(recorded_item)
-            expected_env = build_fingerprint_envelope(
-                recorded_item["kind"],
-                recorded_item["provider"],
-                comp_req,
+            expected_env = (
+                _envelope_from_scrubbed(
+                    recorded_item["kind"],
+                    recorded_item["provider"],
+                    comp_req,
+                )
+                if self._request_normalizers
+                else build_fingerprint_envelope(
+                    recorded_item["kind"],
+                    recorded_item["provider"],
+                    comp_req,
+                )
             )
-            actual_env = build_fingerprint_envelope(kind, provider, effective_req)
+            actual_env = (
+                _envelope_from_scrubbed(kind, provider, effective_req)
+                if self._request_normalizers
+                else build_fingerprint_envelope(kind, provider, effective_req)
+            )
             diffs = diff_values(expected_env, actual_env)
             if not diffs:
                 diffs.append(
@@ -1001,8 +988,12 @@ class CassetteVCR:
                         {
                             "path": f"interactions[{seq}]",
                             "expected": None,
-                            "actual": build_fingerprint_envelope(
-                                kind, provider, effective_req
+                            "actual": (
+                                _envelope_from_scrubbed(kind, provider, effective_req)
+                                if self._request_normalizers
+                                else build_fingerprint_envelope(
+                                    kind, provider, effective_req
+                                )
                             ),
                         }
                     ],
@@ -1017,15 +1008,23 @@ class CassetteVCR:
             expected_req, expected_fp = self._recorded_comparison(recorded_item)
 
             if expected_fp != fingerprint:
-                expected_env = build_fingerprint_envelope(
-                    recorded_item["kind"],
-                    recorded_item["provider"],
-                    expected_req,
+                expected_env = (
+                    _envelope_from_scrubbed(
+                        recorded_item["kind"],
+                        recorded_item["provider"],
+                        expected_req,
+                    )
+                    if self._request_normalizers
+                    else build_fingerprint_envelope(
+                        recorded_item["kind"],
+                        recorded_item["provider"],
+                        expected_req,
+                    )
                 )
-                actual_env = build_fingerprint_envelope(
-                    kind,
-                    provider,
-                    effective_req if self._request_normalizers else request,
+                actual_env = (
+                    _envelope_from_scrubbed(kind, provider, effective_req)
+                    if self._request_normalizers
+                    else build_fingerprint_envelope(kind, provider, request)
                 )
                 diffs = diff_values(expected_env, actual_env)
                 if not diffs:

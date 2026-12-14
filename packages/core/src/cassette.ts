@@ -521,11 +521,18 @@ export class VCREngine implements VCRController {
       const expectedComp = this.recordedComparison(recordedItem);
 
       if (expectedComp.fingerprint !== fingerprint) {
-        const expectedEnv = buildFingerprintEnvelope(
-          recordedItem.kind,
-          recordedItem.provider,
-          expectedComp.request
-        );
+        const expectedEnv =
+          this.requestNormalizers.length > 0
+            ? buildFingerprintEnvelopeFromScrubbed(
+                recordedItem.kind,
+                recordedItem.provider,
+                expectedComp.request
+              )
+            : buildFingerprintEnvelope(
+                recordedItem.kind,
+                recordedItem.provider,
+                expectedComp.request
+              );
         const actualEnv =
           this.requestNormalizers.length > 0
             ? buildFingerprintEnvelopeFromScrubbed(
@@ -615,11 +622,17 @@ export class VCREngine implements VCRController {
       const diffs =
         bestIndex >= 0
           ? diffValues(
-              buildFingerprintEnvelope(
-                this.recorded[bestIndex].kind,
-                this.recorded[bestIndex].provider,
-                this.recordedComparison(this.recorded[bestIndex]).request
-              ),
+              this.requestNormalizers.length > 0
+                ? buildFingerprintEnvelopeFromScrubbed(
+                    this.recorded[bestIndex].kind,
+                    this.recorded[bestIndex].provider,
+                    this.recordedComparison(this.recorded[bestIndex]).request
+                  )
+                : buildFingerprintEnvelope(
+                    this.recorded[bestIndex].kind,
+                    this.recorded[bestIndex].provider,
+                    this.recordedComparison(this.recorded[bestIndex]).request
+                  ),
               actualEnv
             )
           : [];

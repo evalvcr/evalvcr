@@ -30,8 +30,6 @@ _ISO8601_INLINE_RE = re.compile(
     re.ASCII,
 )
 
-_BRACKET_RE = re.compile(r"\[([^\]]+)\]")
-
 _UNIX_SECONDS_MIN = 1_000_000_000
 _UNIX_SECONDS_MAX = 9_999_999_999
 _UNIX_MILLIS_MIN = 1_000_000_000_000
@@ -41,8 +39,33 @@ _UNIX_MILLIS_MAX = 9_999_999_999_999
 def _tokenize_path(path: str) -> list[str]:
     if not path:
         return []
-    normalized = _BRACKET_RE.sub(r".\1", path)
-    return [seg for seg in normalized.split(".") if seg]
+    tokens: list[str] = []
+    i = 0
+    start = 0
+    n = len(path)
+    while i < n:
+        ch = path[i]
+        if ch == ".":
+            if i > start:
+                tokens.append(path[start:i])
+            i += 1
+            start = i
+        elif ch == "[":
+            if i > start:
+                tokens.append(path[start:i])
+            close = path.find("]", i + 1)
+            if close == -1:
+                tokens.append(path[i:])
+                return tokens
+            if close > i + 1:
+                tokens.append(path[i + 1 : close])
+            i = close + 1
+            start = i
+        else:
+            i += 1
+    if start < n:
+        tokens.append(path[start:])
+    return tokens
 
 
 def matches_normalizer_path(
