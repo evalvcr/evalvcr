@@ -52,7 +52,8 @@ RUN ln -s /app/packages/core/dist/cli.js /usr/local/bin/evalvcr && \
     ln -s /app/packages/core /node_modules/evalvcr && \
     ln -s /app/packages/scorers /node_modules/@evalvcr/scorers && \
     ln -s /app/packages/storage-neon /node_modules/@evalvcr/storage-neon && \
-    chown -R evalvcr:evalvcr /app /workspace
+    find /app/packages -type f \( -name "*.map" -o -name "*.d.ts" \) -delete && \
+    chown -R evalvcr:evalvcr /workspace
 
 USER evalvcr
 WORKDIR /workspace

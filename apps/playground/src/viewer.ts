@@ -379,7 +379,7 @@ export function escapeCsvField(
   }
   let str = String(value);
   // Mitigate CSV/spreadsheet formula injection (CWE-1236) on string fields.
-  if (typeof value === "string" && /^[\t\r]*[=+\-@]/.test(str)) {
+  if (typeof value === "string" && /^[\s\x00-\x1f]*[=+\-@]/.test(str)) {
     str = `'${str}`;
   }
   if (/[",\r\n]/.test(str)) {
@@ -2937,6 +2937,8 @@ export function mountPlayground(root: HTMLElement): void {
       compareDrop.addEventListener("drop", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        dragDepth = 0;
+        toggleDragOverlay(false);
         compareDrop.classList.remove("dragover");
         const file = e.dataTransfer?.files?.[0];
         if (file) loadCompareFile(file);

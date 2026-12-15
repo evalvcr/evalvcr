@@ -170,8 +170,13 @@ export function validateCassetteV1(input: unknown): ValidationResult<CassetteV1>
     if (typeof input.scrubbing.enabled !== "boolean") {
       errors.push("scrubbing.enabled must be a boolean");
     }
-    if ((typeof input.scrubbing.redactedCount !== "number" || !Number.isFinite(input.scrubbing.redactedCount))) {
-      errors.push("scrubbing.redactedCount must be a number");
+    if (
+      typeof input.scrubbing.redactedCount !== "number" ||
+      !Number.isInteger(input.scrubbing.redactedCount) ||
+      input.scrubbing.redactedCount < 0 ||
+      input.scrubbing.redactedCount > Number.MAX_SAFE_INTEGER
+    ) {
+      errors.push("scrubbing.redactedCount must be a non-negative safe integer");
     }
     if (!Array.isArray(input.scrubbing.rulesApplied)) {
       errors.push("scrubbing.rulesApplied must be an array");
@@ -209,6 +214,9 @@ export function validateCassetteV1(input: unknown): ValidationResult<CassetteV1>
       }
       if (!isRecord(item.request) || typeof item.request.target !== "string") {
         errors.push(`${prefix}.request.target must be a string`);
+      }
+      if (!isRecord(item.response)) {
+        errors.push(`${prefix}.response must be an object`);
       }
       if (Array.isArray(item.scrubbedFields) && item.scrubbedFields.some((field) => typeof field !== "string")) {
         errors.push(`${prefix}.scrubbedFields must be an array of strings`);

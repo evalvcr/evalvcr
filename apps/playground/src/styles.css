@@ -989,6 +989,7 @@ textarea.mono-input,
 .diff-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 12px;
 }
