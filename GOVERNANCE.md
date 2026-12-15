@@ -56,9 +56,7 @@ technical principles.
   (2FA) enabled and full administrative access to issue triage, pull request
   approvals, repository settings, DNS/domain configuration, and release
   environments.
-- **Keyless OIDC Trusted Publishing:** npm (`--provenance`), PyPI, GHCR, and
-  GitHub Releases publish via GitHub Actions OIDC Trusted Publishing rather than
-  personal long-lived tokens tied to a single individual.
+- **Automated CI Publishing & Provenance:** npm (`--provenance`) and PyPI publish via GitHub Actions OIDC Trusted Publishing (no personal long-lived registry tokens); GHCR and GitHub Releases publish with ephemeral `GITHUB_TOKEN` credentials and GitHub SLSA build provenance attestations.
 - **7-Day Continuity Guarantee:** If any single maintainer becomes unavailable,
   the remaining maintainer can triage issues, merge reviewed changes, and ship
   signed releases within 7 days. Offline encrypted recovery credentials are
