@@ -85,3 +85,12 @@ node packages/core/dist/cli.js run examples/aws-bedrock --mode strict --cassette
 pnpm build
 node packages/core/dist/cli.js run examples/anthropic-messages --mode strict --cassette-dir examples/anthropic-messages/cassettes --no-persist
 ```
+
+## 8. Google Gemini replay
+
+`examples/google-gemini` records one Google Gemini `POST /v1beta/models/{model}:generateContent` `functionCall` turn through `createVCRFetch` (`x-goog-api-key` header redacted to `[REDACTED:SECRET]`, no `@google/genai` dependency) and replays it with no Gemini credentials and no network:
+
+```bash
+pnpm build
+node packages/core/dist/cli.js run examples/google-gemini --mode strict --cassette-dir examples/google-gemini/cassettes --no-persist
+```
