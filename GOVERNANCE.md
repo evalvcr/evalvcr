@@ -14,6 +14,13 @@ under the MIT License.
   compatibility across TypeScript and Python, security disclosures, and
   releases.
 
+## Current Maintainers & Role Assignments
+
+| Role | GitHub Handle | Responsibilities |
+| :--- | :--- | :--- |
+| Organization Owner & Lead Maintainer | `@northgardtracker` | Core TypeScript engine (`packages/core`), Python companion (`python/evalvcr`), security triage, releases, and OpenSSF compliance |
+| Organization Owner & Co-Maintainer | `@HadesWolf` | Independent code review, CI/CD & release approvals, `@evalvcr/scorers`, Playground (`apps/playground`), and documentation |
+
 ## Decision Making
 
 - **Routine changes** (bug fixes, new atomic scorers, docs improvements, test
@@ -41,3 +48,18 @@ under the MIT License.
 New maintainers are nominated by existing maintainers based on sustained,
 high-quality contributions and alignment with the project's Code of Conduct and
 technical principles.
+
+## Access & Release Continuity
+
+- **Multiple Organization Owners:** `github.com/evalvcr` has two organization
+  owners (`@northgardtracker` and `@HadesWolf`) with two-factor authentication
+  (2FA) enabled and full administrative access to issue triage, pull request
+  approvals, repository settings, DNS/domain configuration, and release
+  environments.
+- **Keyless OIDC Trusted Publishing:** npm (`--provenance`), PyPI, GHCR, and
+  GitHub Releases publish via GitHub Actions OIDC Trusted Publishing rather than
+  personal long-lived tokens tied to a single individual.
+- **7-Day Continuity Guarantee:** If any single maintainer becomes unavailable,
+  the remaining maintainer can triage issues, merge reviewed changes, and ship
+  signed releases within 7 days. Offline encrypted recovery credentials are
+  maintained securely outside public repositories.

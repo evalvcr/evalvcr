@@ -34,6 +34,36 @@ Please include:
 - **Triage & Assessment:** Within 5 business days
 - **Fix & Advisory:** Critical issues targeted within 14 days
 
+## Reporter Recognition & Credit
+
+We credit security researchers and reporters of all resolved vulnerabilities in
+the corresponding GitHub Security Advisory and in [`CHANGELOG.md`](CHANGELOG.md),
+unless the reporter requests anonymity.
+
+## Verifying Release Signatures & Provenance
+
+Official `evalvcr` releases are published exclusively through GitHub Actions OIDC
+Trusted Publishing and include cryptographic provenance attestations:
+
+- **npm packages (`evalvcr`, `@evalvcr/scorers`, `@evalvcr/storage-neon`):**
+  ```bash
+  npm audit signatures
+  ```
+- **PyPI package (`evalvcr`):** Published via PyPI Trusted Publishing with PEP
+  740 build attestations (verifiable on `https://pypi.org/project/evalvcr/` or
+  via `pypi-attestations`).
+- **GitHub Release & SLSA Build Provenance:**
+  ```bash
+  gh attestation verify <downloaded-artifact> --repo evalvcr/evalvcr
+  ```
+- **Docker images (`ghcr.io/evalvcr/evalvcr`):**
+  ```bash
+  gh attestation verify oci://ghcr.io/evalvcr/evalvcr:latest --repo evalvcr/evalvcr
+  ```
+
+Private signing keys never reside on public distribution servers; all attestations
+are minted ephemerally by GitHub's Sigstore-backed OIDC issuer.
+
 ## Security Design Principles
 
 - **Pre-disk Scrubbing:** 7-step deterministic ASCII scrubber redacts sensitive
