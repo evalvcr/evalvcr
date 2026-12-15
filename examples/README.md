@@ -85,3 +85,24 @@ node packages/core/dist/cli.js run examples/aws-bedrock --mode strict --cassette
 pnpm build
 node packages/core/dist/cli.js run examples/anthropic-messages --mode strict --cassette-dir examples/anthropic-messages/cassettes --no-persist
 ```
+
+## 8. Python async `httpx` SSE streaming replay
+
+[`examples/python-async-httpx`](python-async-httpx/README.md) records and strictly replays one streaming `POST /chat/completions` SSE turn through `wrap_async_http_client` (`Authorization` header redacted to `[REDACTED:SECRET]`, zero required third-party dependencies offline, optional `httpx` and `pytest` support):
+
+**macOS / Linux (bash / zsh):**
+
+```bash
+PYTHONPATH=python/evalvcr/src python -B examples/python-async-httpx/stream_chat.py
+PYTHONPATH=python/evalvcr/src python -B -m unittest examples/python-async-httpx/test_stream_chat.py -v
+PYTHONPATH=python/evalvcr/src python -B -m evalvcr scrub examples/python-async-httpx/cassettes --check
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$env:PYTHONPATH = "python/evalvcr/src"
+python -B examples/python-async-httpx/stream_chat.py
+python -B -m unittest examples/python-async-httpx/test_stream_chat.py -v
+python -B -m evalvcr scrub examples/python-async-httpx/cassettes --check
+```
