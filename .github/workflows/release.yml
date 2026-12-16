@@ -161,9 +161,9 @@ jobs:
             fi
             echo "Publishing ${NAME}@${VERSION} from ${TARBALL} via OIDC Trusted Publishing..."
             if [[ "$VERSION" == *-* ]]; then
-              npm publish "${TARBALL}" --access public --provenance --tag next
+              npm publish "./${TARBALL#./}" --access public --provenance --tag next
             else
-              npm publish "${TARBALL}" --access public --provenance
+              npm publish "./${TARBALL#./}" --access public --provenance
             fi
           done
 
