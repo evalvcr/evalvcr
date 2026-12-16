@@ -86,13 +86,15 @@ pnpm build
 node packages/core/dist/cli.js run examples/anthropic-messages --mode strict --cassette-dir examples/anthropic-messages/cassettes --no-persist
 ```
 
-## 8. Google Gemini replay
+## 8. Offline CI Speed & Determinism Benchmark
 
-`examples/google-gemini` records one Google Gemini `POST /v1beta/models/{model}:generateContent` `functionCall` turn through `createVCRFetch` (`x-goog-api-key` header redacted to `[REDACTED:SECRET]`, no `@google/genai` dependency) and replays it with no Gemini credentials and no network:
+`examples/benchmark-ci-replay` replays a 25-turn agent + MCP eval suite (`50` recorded VCR interactions, `25` scrubbed `x-api-key` headers) across 3 consecutive strict offline runs, verifying zero network calls, identical SHA-256 output digests, and real p50/p95/total replay latency vs a disclosed simulated live-API reference baseline:
 
 ```bash
 pnpm build
-node packages/core/dist/cli.js run examples/google-gemini --mode strict --cassette-dir examples/google-gemini/cassettes --no-persist
+node examples/benchmark-ci-replay/run-benchmark.mjs
+```
+
 ## 8. Python async `httpx` SSE streaming replay
 
 [`examples/python-async-httpx`](python-async-httpx/README.md) records and strictly replays one streaming `POST /chat/completions` SSE turn through `wrap_async_http_client` (`Authorization` header redacted to `[REDACTED:SECRET]`, zero required third-party dependencies offline, optional `httpx` and `pytest` support):
@@ -112,4 +114,13 @@ $env:PYTHONPATH = "python/evalvcr/src"
 python -B examples/python-async-httpx/stream_chat.py
 python -B -m unittest examples/python-async-httpx/test_stream_chat.py -v
 python -B -m evalvcr scrub examples/python-async-httpx/cassettes --check
+```
+
+## 10. Google Gemini offline VCR recipe
+
+[`examples/google-gemini`](google-gemini/README.md) records one Google Gemini `POST /v1beta/models/{model}:generateContent` `functionCall` turn through `createVCRFetch` (`x-goog-api-key` header redacted to `[REDACTED:SECRET]`, no `@google/genai` dependency) and replays it with no Gemini credentials and no network:
+
+```bash
+pnpm build
+node packages/core/dist/cli.js run examples/google-gemini --mode strict --cassette-dir examples/google-gemini/cassettes --no-persist
 ```

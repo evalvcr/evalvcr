@@ -1,0 +1,2401 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "64dea9a3-de1c-4348-941b-539f97f6aa4e",
+  "name": "ci-replay-benchmark--25-turn-agent-mcp-workflow",
+  "createdAt": "2026-12-15T22:29:51.885Z",
+  "updatedAt": "2026-12-15T22:29:51.885Z",
+  "runtime": {
+    "language": "typescript",
+    "sdkVersion": "0.3.0",
+    "nodeVersion": "v24.22.3"
+  },
+  "scrubbing": {
+    "enabled": true,
+    "redactedCount": 25,
+    "rulesApplied": [
+      "sensitive-header"
+    ]
+  },
+  "interactions": [
+    {
+      "seq": 0,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "9b7e5b46f9e50e2ce552b2423a9ea80b84e62e190b2c5ad1aafdf02b6a201d85",
+      "timestamp": "2026-12-15T22:29:51.870Z",
+      "durationMs": 0.06,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup_order",
+            "arguments": {
+              "orderId": "ORD-10401"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "orderId": "ORD-10401",
+            "sku": "SKU-LAPTOP-14",
+            "status": "delivered",
+            "daysSinceDelivery": 6,
+            "amountUsd": 120
+          }
+        }
+      }
+    },
+    {
+      "seq": 1,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "2f12eadc7844fdd33545bf66cd6f160ae74d1665f692b8074776740706c6de77",
+      "timestamp": "2026-12-15T22:29:51.874Z",
+      "durationMs": 1.88,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 1
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 1: Inspect order ORD-10401 status and confirm refund/replacement window.\nTool lookup_order result: {\"orderId\":\"ORD-10401\",\"sku\":\"SKU-LAPTOP-14\",\"status\":\"delivered\",\"daysSinceDelivery\":6,\"amountUsd\":120}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_01",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Order ORD-10401 (SKU-LAPTOP-14) was delivered 6 days ago and is within the 30-day support window."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 480,
+            "output_tokens": 92
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 2,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "416bb89c5519b927676c7106022350074c20eed571963814f9db3d1440a17b20",
+      "timestamp": "2026-12-15T22:29:51.874Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/call",
+          "params": {
+            "name": "check_inventory",
+            "arguments": {
+              "sku": "SKU-LAPTOP-14",
+              "region": "us-west"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "result": {
+            "sku": "SKU-LAPTOP-14",
+            "region": "us-west",
+            "inStock": true,
+            "availableUnits": 14
+          }
+        }
+      }
+    },
+    {
+      "seq": 3,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "081e61c69ae5b22539d1452b5535ffae73c5ecbb16dde39f1ec60631530f2470",
+      "timestamp": "2026-12-15T22:29:51.875Z",
+      "durationMs": 0.12,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 2
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 2: Verify replacement stock for SKU-LAPTOP-14 in us-west.\nTool check_inventory result: {\"sku\":\"SKU-LAPTOP-14\",\"region\":\"us-west\",\"inStock\":true,\"availableUnits\":14}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_02",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Inventory confirmed: 14 units of SKU-LAPTOP-14 are available in us-west."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 504,
+            "output_tokens": 104
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 4,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "aa71ec939b00452ace311f3debb538502274c094966740afeb2161dfcc38d19c",
+      "timestamp": "2026-12-15T22:29:51.875Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "tools/call",
+          "params": {
+            "name": "verify_policy",
+            "arguments": {
+              "category": "electronics",
+              "daysSinceDelivery": 6
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "result": {
+            "category": "electronics",
+            "eligibleForRefund": true,
+            "eligibleForReplacement": true,
+            "restockingFeeUsd": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 5,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "4d7481dc4a7a7f6923fa5ee3372c1e358fa0ce4ac698c3dbfb05234e88dabf7c",
+      "timestamp": "2026-12-15T22:29:51.875Z",
+      "durationMs": 0.14,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 3
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 3: Confirm return and replacement policy for electronics (6 days post-delivery).\nTool verify_policy result: {\"category\":\"electronics\",\"eligibleForRefund\":true,\"eligibleForReplacement\":true,\"restockingFeeUsd\":0}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_03",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Policy check passed for electronics: full refund and zero-fee replacement are approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 528,
+            "output_tokens": 116
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 6,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "263894f8032b6be66599f93cadcaecdf58570b5c335ddefb2b177bbb28b33ecb",
+      "timestamp": "2026-12-15T22:29:51.875Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 4,
+          "method": "tools/call",
+          "params": {
+            "name": "query_shipment",
+            "arguments": {
+              "orderId": "ORD-10401",
+              "carrier": "FastShip"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 4,
+          "result": {
+            "orderId": "ORD-10401",
+            "carrier": "FastShip",
+            "trackingStatus": "signed",
+            "returnLabelReady": true
+          }
+        }
+      }
+    },
+    {
+      "seq": 7,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "035ce10d0d150871c1ec1f095af73b003082bde0cae30c741a9a7e7318c7ba81",
+      "timestamp": "2026-12-15T22:29:51.876Z",
+      "durationMs": 0.11,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 4
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 4: Retrieve FastShip delivery proof and return-label readiness for ORD-10401.\nTool query_shipment result: {\"orderId\":\"ORD-10401\",\"carrier\":\"FastShip\",\"trackingStatus\":\"signed\",\"returnLabelReady\":true}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_04",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "FastShip confirms signed delivery for ORD-10401; prepaid return label is ready."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 552,
+            "output_tokens": 128
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 8,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "5545648739f8e8cd4ef8758bb64c8dc267a67696430dd4ac6b2fc0a5d4f6864f",
+      "timestamp": "2026-12-15T22:29:51.876Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 5,
+          "method": "tools/call",
+          "params": {
+            "name": "create_support_ticket",
+            "arguments": {
+              "orderId": "ORD-10401",
+              "resolution": "prepaid_replacement",
+              "priority": "normal"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 5,
+          "result": {
+            "ticketId": "TKT-9001",
+            "orderId": "ORD-10401",
+            "resolution": "prepaid_replacement",
+            "state": "open"
+          }
+        }
+      }
+    },
+    {
+      "seq": 9,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "3b2bc36b673218a6ffd40e8740dede39a3fd11bf15ed7781aa84a2de05454c92",
+      "timestamp": "2026-12-15T22:29:51.876Z",
+      "durationMs": 0.14,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 5
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 5: Log the approved prepaid replacement ticket for ORD-10401.\nTool create_support_ticket result: {\"ticketId\":\"TKT-9001\",\"orderId\":\"ORD-10401\",\"resolution\":\"prepaid_replacement\",\"state\":\"open\"}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_05",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Created support ticket TKT-9001 for ORD-10401 with prepaid replacement approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 576,
+            "output_tokens": 140
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 10,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "d46b39012930f3176afb24081e71f14bfa63a2c76924ec4faa05954b0a8d37d0",
+      "timestamp": "2026-12-15T22:29:51.877Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup_order",
+            "arguments": {
+              "orderId": "ORD-10402"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "result": {
+            "orderId": "ORD-10402",
+            "sku": "SKU-HEADSET-PRO",
+            "status": "delivered",
+            "daysSinceDelivery": 7,
+            "amountUsd": 165
+          }
+        }
+      }
+    },
+    {
+      "seq": 11,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "c9d9d7263830a6bff91bec10073d575c0ee53e87fbe8d0cdd370b40c115edaee",
+      "timestamp": "2026-12-15T22:29:51.877Z",
+      "durationMs": 0.09,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 6
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 6: Inspect order ORD-10402 status and confirm refund/replacement window.\nTool lookup_order result: {\"orderId\":\"ORD-10402\",\"sku\":\"SKU-HEADSET-PRO\",\"status\":\"delivered\",\"daysSinceDelivery\":7,\"amountUsd\":165}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_06",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Order ORD-10402 (SKU-HEADSET-PRO) was delivered 7 days ago and is within the 30-day support window."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 600,
+            "output_tokens": 92
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 12,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "563d6bae96904a73193ee832cb6246efba6dcf2cb3a1eeb74cf42f54b3dc5104",
+      "timestamp": "2026-12-15T22:29:51.877Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "method": "tools/call",
+          "params": {
+            "name": "check_inventory",
+            "arguments": {
+              "sku": "SKU-HEADSET-PRO",
+              "region": "eu-central"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "result": {
+            "sku": "SKU-HEADSET-PRO",
+            "region": "eu-central",
+            "inStock": true,
+            "availableUnits": 17
+          }
+        }
+      }
+    },
+    {
+      "seq": 13,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "1f573653fe6b089e3797a13c73f4250012f275995f9644668b07421e051737c4",
+      "timestamp": "2026-12-15T22:29:51.878Z",
+      "durationMs": 0.08,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 7
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 7: Verify replacement stock for SKU-HEADSET-PRO in eu-central.\nTool check_inventory result: {\"sku\":\"SKU-HEADSET-PRO\",\"region\":\"eu-central\",\"inStock\":true,\"availableUnits\":17}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_07",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Inventory confirmed: 17 units of SKU-HEADSET-PRO are available in eu-central."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 624,
+            "output_tokens": 104
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 14,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "1e9f16f66946bb58795b26f36a3059e897b22172522b8436a3ad0d3dba378f58",
+      "timestamp": "2026-12-15T22:29:51.878Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 8,
+          "method": "tools/call",
+          "params": {
+            "name": "verify_policy",
+            "arguments": {
+              "category": "audio",
+              "daysSinceDelivery": 7
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 8,
+          "result": {
+            "category": "audio",
+            "eligibleForRefund": true,
+            "eligibleForReplacement": true,
+            "restockingFeeUsd": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 15,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "8c70b5c011d82ac4b352ec7169075928562a63fd07a659db213b3e0835d28723",
+      "timestamp": "2026-12-15T22:29:51.878Z",
+      "durationMs": 0.08,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 8
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 8: Confirm return and replacement policy for audio (7 days post-delivery).\nTool verify_policy result: {\"category\":\"audio\",\"eligibleForRefund\":true,\"eligibleForReplacement\":true,\"restockingFeeUsd\":0}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_08",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Policy check passed for audio: full refund and zero-fee replacement are approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 648,
+            "output_tokens": 116
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 16,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "8a01742c8a7dbf22f9e14c5a553397cd10ca28268db4cbb029e5b30cee0e3030",
+      "timestamp": "2026-12-15T22:29:51.878Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 9,
+          "method": "tools/call",
+          "params": {
+            "name": "query_shipment",
+            "arguments": {
+              "orderId": "ORD-10402",
+              "carrier": "EuroParcel"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 9,
+          "result": {
+            "orderId": "ORD-10402",
+            "carrier": "EuroParcel",
+            "trackingStatus": "signed",
+            "returnLabelReady": true
+          }
+        }
+      }
+    },
+    {
+      "seq": 17,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "15f9236fd22fa647ae63f0c8aa1170962ac2d27ea87a59d873b310d5b04e7dd9",
+      "timestamp": "2026-12-15T22:29:51.878Z",
+      "durationMs": 0.07,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 9
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 9: Retrieve EuroParcel delivery proof and return-label readiness for ORD-10402.\nTool query_shipment result: {\"orderId\":\"ORD-10402\",\"carrier\":\"EuroParcel\",\"trackingStatus\":\"signed\",\"returnLabelReady\":true}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_09",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "EuroParcel confirms signed delivery for ORD-10402; prepaid return label is ready."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 672,
+            "output_tokens": 128
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 18,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "31b34d5616a5a27c3e7b9795cb90a83d326a628fab2fd01ffb697cf1cd543aaf",
+      "timestamp": "2026-12-15T22:29:51.879Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 10,
+          "method": "tools/call",
+          "params": {
+            "name": "create_support_ticket",
+            "arguments": {
+              "orderId": "ORD-10402",
+              "resolution": "prepaid_replacement",
+              "priority": "normal"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 10,
+          "result": {
+            "ticketId": "TKT-9002",
+            "orderId": "ORD-10402",
+            "resolution": "prepaid_replacement",
+            "state": "open"
+          }
+        }
+      }
+    },
+    {
+      "seq": 19,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "0b7bd000a2c50e4af7bbfe39fde2a5df6ea4d9f30d5465f1fa626eab17b6e4a8",
+      "timestamp": "2026-12-15T22:29:51.879Z",
+      "durationMs": 0.08,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 10
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 10: Log the approved prepaid replacement ticket for ORD-10402.\nTool create_support_ticket result: {\"ticketId\":\"TKT-9002\",\"orderId\":\"ORD-10402\",\"resolution\":\"prepaid_replacement\",\"state\":\"open\"}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_10",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Created support ticket TKT-9002 for ORD-10402 with prepaid replacement approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 696,
+            "output_tokens": 140
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 20,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "aa470125e4f363c362fce81af3fd5115fcbdf02af69a5acf7956c063e84ab5a0",
+      "timestamp": "2026-12-15T22:29:51.879Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 11,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup_order",
+            "arguments": {
+              "orderId": "ORD-10403"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 11,
+          "result": {
+            "orderId": "ORD-10403",
+            "sku": "SKU-DOCK-USB4",
+            "status": "delivered",
+            "daysSinceDelivery": 8,
+            "amountUsd": 210
+          }
+        }
+      }
+    },
+    {
+      "seq": 21,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "880bee27d35c2e7f00216215d7bad33a7c0a279817ff742b45689b611ea76ced",
+      "timestamp": "2026-12-15T22:29:51.880Z",
+      "durationMs": 0.06,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 11
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 11: Inspect order ORD-10403 status and confirm refund/replacement window.\nTool lookup_order result: {\"orderId\":\"ORD-10403\",\"sku\":\"SKU-DOCK-USB4\",\"status\":\"delivered\",\"daysSinceDelivery\":8,\"amountUsd\":210}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_11",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Order ORD-10403 (SKU-DOCK-USB4) was delivered 8 days ago and is within the 30-day support window."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 720,
+            "output_tokens": 92
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 22,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "c4c4c74f0469f827c7608bfea4e434c61be3445fe827ec9207a3a919e804ef5f",
+      "timestamp": "2026-12-15T22:29:51.880Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 12,
+          "method": "tools/call",
+          "params": {
+            "name": "check_inventory",
+            "arguments": {
+              "sku": "SKU-DOCK-USB4",
+              "region": "ap-southeast"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 12,
+          "result": {
+            "sku": "SKU-DOCK-USB4",
+            "region": "ap-southeast",
+            "inStock": true,
+            "availableUnits": 20
+          }
+        }
+      }
+    },
+    {
+      "seq": 23,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "301f82ed7d10fe065b1f105cb449b0d803f76e683a10fd00b48b876921604bdd",
+      "timestamp": "2026-12-15T22:29:51.880Z",
+      "durationMs": 0.06,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 12
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 12: Verify replacement stock for SKU-DOCK-USB4 in ap-southeast.\nTool check_inventory result: {\"sku\":\"SKU-DOCK-USB4\",\"region\":\"ap-southeast\",\"inStock\":true,\"availableUnits\":20}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_12",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Inventory confirmed: 20 units of SKU-DOCK-USB4 are available in ap-southeast."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 744,
+            "output_tokens": 104
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 24,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "afcbe6e505f911e8fbf00f88e7f8449efc463f976b7434fbc116e50e5d9d6ae8",
+      "timestamp": "2026-12-15T22:29:51.880Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 13,
+          "method": "tools/call",
+          "params": {
+            "name": "verify_policy",
+            "arguments": {
+              "category": "accessories",
+              "daysSinceDelivery": 8
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 13,
+          "result": {
+            "category": "accessories",
+            "eligibleForRefund": true,
+            "eligibleForReplacement": true,
+            "restockingFeeUsd": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 25,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "f6a3bd3d7ad620ece0b064e613220602c3dcd6eab920ef9fc7aa9b58a4ece3c0",
+      "timestamp": "2026-12-15T22:29:51.881Z",
+      "durationMs": 0.06,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 13
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 13: Confirm return and replacement policy for accessories (8 days post-delivery).\nTool verify_policy result: {\"category\":\"accessories\",\"eligibleForRefund\":true,\"eligibleForReplacement\":true,\"restockingFeeUsd\":0}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_13",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Policy check passed for accessories: full refund and zero-fee replacement are approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 768,
+            "output_tokens": 116
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 26,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "ac887d6dcb53094a4bb37c6e806e905f6fffc7f346563a260036e348f252b422",
+      "timestamp": "2026-12-15T22:29:51.881Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 14,
+          "method": "tools/call",
+          "params": {
+            "name": "query_shipment",
+            "arguments": {
+              "orderId": "ORD-10403",
+              "carrier": "AsiaExpress"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 14,
+          "result": {
+            "orderId": "ORD-10403",
+            "carrier": "AsiaExpress",
+            "trackingStatus": "signed",
+            "returnLabelReady": true
+          }
+        }
+      }
+    },
+    {
+      "seq": 27,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "098b0d279247ff28270972c790d4b68f93742dbad356015dc1c197bddf6705db",
+      "timestamp": "2026-12-15T22:29:51.881Z",
+      "durationMs": 0.08,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 14
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 14: Retrieve AsiaExpress delivery proof and return-label readiness for ORD-10403.\nTool query_shipment result: {\"orderId\":\"ORD-10403\",\"carrier\":\"AsiaExpress\",\"trackingStatus\":\"signed\",\"returnLabelReady\":true}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_14",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "AsiaExpress confirms signed delivery for ORD-10403; prepaid return label is ready."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 792,
+            "output_tokens": 128
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 28,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "a23f7d5d4422bbc8d0d180189e3628d9688c232fe8259a0e1a21e784242d0dab",
+      "timestamp": "2026-12-15T22:29:51.881Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 15,
+          "method": "tools/call",
+          "params": {
+            "name": "create_support_ticket",
+            "arguments": {
+              "orderId": "ORD-10403",
+              "resolution": "prepaid_replacement",
+              "priority": "normal"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 15,
+          "result": {
+            "ticketId": "TKT-9003",
+            "orderId": "ORD-10403",
+            "resolution": "prepaid_replacement",
+            "state": "open"
+          }
+        }
+      }
+    },
+    {
+      "seq": 29,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "2aa4d0f14cdd61bbbb6b34e1f4a2aefb191e4553a13b6d5367e742e262c1d14c",
+      "timestamp": "2026-12-15T22:29:51.881Z",
+      "durationMs": 0.04,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 15
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 15: Log the approved prepaid replacement ticket for ORD-10403.\nTool create_support_ticket result: {\"ticketId\":\"TKT-9003\",\"orderId\":\"ORD-10403\",\"resolution\":\"prepaid_replacement\",\"state\":\"open\"}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_15",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Created support ticket TKT-9003 for ORD-10403 with prepaid replacement approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 816,
+            "output_tokens": 140
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 30,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "ddb88282c682ec4746f3eb90bdd5407c192ccff40ceb6081c3c03be987236630",
+      "timestamp": "2026-12-15T22:29:51.882Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 16,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup_order",
+            "arguments": {
+              "orderId": "ORD-10404"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 16,
+          "result": {
+            "orderId": "ORD-10404",
+            "sku": "SKU-MONITOR-27",
+            "status": "delivered",
+            "daysSinceDelivery": 9,
+            "amountUsd": 255
+          }
+        }
+      }
+    },
+    {
+      "seq": 31,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "10b206133aacdd21bf2013081752a0a8f75659781075985e7ec036bf63cbafe3",
+      "timestamp": "2026-12-15T22:29:51.882Z",
+      "durationMs": 0.04,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 16
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 16: Inspect order ORD-10404 status and confirm refund/replacement window.\nTool lookup_order result: {\"orderId\":\"ORD-10404\",\"sku\":\"SKU-MONITOR-27\",\"status\":\"delivered\",\"daysSinceDelivery\":9,\"amountUsd\":255}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_16",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Order ORD-10404 (SKU-MONITOR-27) was delivered 9 days ago and is within the 30-day support window."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 840,
+            "output_tokens": 92
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 32,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "fd40aed7fe3359b444b22a544f8e85d310b7f5ec559a0699a08afe74d26b5adc",
+      "timestamp": "2026-12-15T22:29:51.882Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 17,
+          "method": "tools/call",
+          "params": {
+            "name": "check_inventory",
+            "arguments": {
+              "sku": "SKU-MONITOR-27",
+              "region": "us-east"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 17,
+          "result": {
+            "sku": "SKU-MONITOR-27",
+            "region": "us-east",
+            "inStock": true,
+            "availableUnits": 23
+          }
+        }
+      }
+    },
+    {
+      "seq": 33,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "15e38c2a0adf7c58a0fb63f9c959715063459ec40e34b0540cc21bef56f8273f",
+      "timestamp": "2026-12-15T22:29:51.882Z",
+      "durationMs": 0.05,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 17
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 17: Verify replacement stock for SKU-MONITOR-27 in us-east.\nTool check_inventory result: {\"sku\":\"SKU-MONITOR-27\",\"region\":\"us-east\",\"inStock\":true,\"availableUnits\":23}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_17",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Inventory confirmed: 23 units of SKU-MONITOR-27 are available in us-east."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 864,
+            "output_tokens": 104
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 34,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "6e4e485467354c7ea2436a06acb930302b4bec019bc0946957a24e65bca328e3",
+      "timestamp": "2026-12-15T22:29:51.882Z",
+      "durationMs": 0,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 18,
+          "method": "tools/call",
+          "params": {
+            "name": "verify_policy",
+            "arguments": {
+              "category": "displays",
+              "daysSinceDelivery": 9
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 18,
+          "result": {
+            "category": "displays",
+            "eligibleForRefund": true,
+            "eligibleForReplacement": true,
+            "restockingFeeUsd": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 35,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "0753a16b5454e6df1cd9cb6db4826271f107db4b506ec14a754d2e7578255b8b",
+      "timestamp": "2026-12-15T22:29:51.882Z",
+      "durationMs": 0.04,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 18
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 18: Confirm return and replacement policy for displays (9 days post-delivery).\nTool verify_policy result: {\"category\":\"displays\",\"eligibleForRefund\":true,\"eligibleForReplacement\":true,\"restockingFeeUsd\":0}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_18",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Policy check passed for displays: full refund and zero-fee replacement are approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 888,
+            "output_tokens": 116
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 36,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "099e9bfdc694ea1d6ce4f6c8dd16010a91aa898a9c58e754351aac5790963e4d",
+      "timestamp": "2026-12-15T22:29:51.883Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 19,
+          "method": "tools/call",
+          "params": {
+            "name": "query_shipment",
+            "arguments": {
+              "orderId": "ORD-10404",
+              "carrier": "FastShip"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 19,
+          "result": {
+            "orderId": "ORD-10404",
+            "carrier": "FastShip",
+            "trackingStatus": "signed",
+            "returnLabelReady": true
+          }
+        }
+      }
+    },
+    {
+      "seq": 37,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "082729d2c5b3caadffd06bd02dff07558d143cf58487c35d071a8ae3563c8a76",
+      "timestamp": "2026-12-15T22:29:51.883Z",
+      "durationMs": 0.08,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 19
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 19: Retrieve FastShip delivery proof and return-label readiness for ORD-10404.\nTool query_shipment result: {\"orderId\":\"ORD-10404\",\"carrier\":\"FastShip\",\"trackingStatus\":\"signed\",\"returnLabelReady\":true}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_19",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "FastShip confirms signed delivery for ORD-10404; prepaid return label is ready."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 912,
+            "output_tokens": 128
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 38,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "861893259507d5c109cef981581c2067f3dceb4a13f1a41a8b6f1070cbbf98b7",
+      "timestamp": "2026-12-15T22:29:51.883Z",
+      "durationMs": 0,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 20,
+          "method": "tools/call",
+          "params": {
+            "name": "create_support_ticket",
+            "arguments": {
+              "orderId": "ORD-10404",
+              "resolution": "prepaid_replacement",
+              "priority": "normal"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 20,
+          "result": {
+            "ticketId": "TKT-9004",
+            "orderId": "ORD-10404",
+            "resolution": "prepaid_replacement",
+            "state": "open"
+          }
+        }
+      }
+    },
+    {
+      "seq": 39,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "8930515561e3f777a8ad2a4e42f5fc5291bc05e6b40eeff0c01860ba6c335b12",
+      "timestamp": "2026-12-15T22:29:51.883Z",
+      "durationMs": 0.05,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 20
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 20: Log the approved prepaid replacement ticket for ORD-10404.\nTool create_support_ticket result: {\"ticketId\":\"TKT-9004\",\"orderId\":\"ORD-10404\",\"resolution\":\"prepaid_replacement\",\"state\":\"open\"}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_20",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Created support ticket TKT-9004 for ORD-10404 with prepaid replacement approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 936,
+            "output_tokens": 140
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 40,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "111d0152e5fd1c630aca63f3dd69553db23339d7187d93e890a0bd46f2cb8c51",
+      "timestamp": "2026-12-15T22:29:51.883Z",
+      "durationMs": 0,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 21,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup_order",
+            "arguments": {
+              "orderId": "ORD-10405"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 21,
+          "result": {
+            "orderId": "ORD-10405",
+            "sku": "SKU-KEYBD-MECH",
+            "status": "delivered",
+            "daysSinceDelivery": 10,
+            "amountUsd": 300
+          }
+        }
+      }
+    },
+    {
+      "seq": 41,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "f3a77a90f2f8a29567c831809191146b65d3db1b56087fa7209834ad02edc4d1",
+      "timestamp": "2026-12-15T22:29:51.884Z",
+      "durationMs": 0.05,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 21
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 21: Inspect order ORD-10405 status and confirm refund/replacement window.\nTool lookup_order result: {\"orderId\":\"ORD-10405\",\"sku\":\"SKU-KEYBD-MECH\",\"status\":\"delivered\",\"daysSinceDelivery\":10,\"amountUsd\":300}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_21",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Order ORD-10405 (SKU-KEYBD-MECH) was delivered 10 days ago and is within the 30-day support window."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 960,
+            "output_tokens": 92
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 42,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "d8dc2692e893888d8b23771f3f0db3d354fdd5ea7144b920c4823726e569c52b",
+      "timestamp": "2026-12-15T22:29:51.884Z",
+      "durationMs": 0,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 22,
+          "method": "tools/call",
+          "params": {
+            "name": "check_inventory",
+            "arguments": {
+              "sku": "SKU-KEYBD-MECH",
+              "region": "eu-west"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 22,
+          "result": {
+            "sku": "SKU-KEYBD-MECH",
+            "region": "eu-west",
+            "inStock": true,
+            "availableUnits": 26
+          }
+        }
+      }
+    },
+    {
+      "seq": 43,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "b4830921f2b7c32ba2a61c0085423384159afb993e0d02f56f280a3b40a719ad",
+      "timestamp": "2026-12-15T22:29:51.884Z",
+      "durationMs": 0.06,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 22
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 22: Verify replacement stock for SKU-KEYBD-MECH in eu-west.\nTool check_inventory result: {\"sku\":\"SKU-KEYBD-MECH\",\"region\":\"eu-west\",\"inStock\":true,\"availableUnits\":26}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_22",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Inventory confirmed: 26 units of SKU-KEYBD-MECH are available in eu-west."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 984,
+            "output_tokens": 104
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 44,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "5e3fe14970996c63092a2fef493ef97012bce72c85d0f320b3185ff4896d056d",
+      "timestamp": "2026-12-15T22:29:51.884Z",
+      "durationMs": 0,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 23,
+          "method": "tools/call",
+          "params": {
+            "name": "verify_policy",
+            "arguments": {
+              "category": "peripherals",
+              "daysSinceDelivery": 10
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 23,
+          "result": {
+            "category": "peripherals",
+            "eligibleForRefund": true,
+            "eligibleForReplacement": true,
+            "restockingFeeUsd": 0
+          }
+        }
+      }
+    },
+    {
+      "seq": 45,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "08aa19779ac53c74d4c316f7e6e2c151a2fc7f6aa09722c8a972a0868ad487fb",
+      "timestamp": "2026-12-15T22:29:51.884Z",
+      "durationMs": 0.04,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 23
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 23: Confirm return and replacement policy for peripherals (10 days post-delivery).\nTool verify_policy result: {\"category\":\"peripherals\",\"eligibleForRefund\":true,\"eligibleForReplacement\":true,\"restockingFeeUsd\":0}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_23",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Policy check passed for peripherals: full refund and zero-fee replacement are approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 1008,
+            "output_tokens": 116
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 46,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "4641302ef9949467cd4ad561297553e3cb73ee3f12e4b7d5002508ed88a0d2c0",
+      "timestamp": "2026-12-15T22:29:51.885Z",
+      "durationMs": 0.01,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 24,
+          "method": "tools/call",
+          "params": {
+            "name": "query_shipment",
+            "arguments": {
+              "orderId": "ORD-10405",
+              "carrier": "EuroParcel"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 24,
+          "result": {
+            "orderId": "ORD-10405",
+            "carrier": "EuroParcel",
+            "trackingStatus": "signed",
+            "returnLabelReady": true
+          }
+        }
+      }
+    },
+    {
+      "seq": 47,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "74b1e3d6a0513fbc710bf369b31bb08719496b7e7a29ead2674ea867f2e27f46",
+      "timestamp": "2026-12-15T22:29:51.885Z",
+      "durationMs": 0.07,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 24
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 24: Retrieve EuroParcel delivery proof and return-label readiness for ORD-10405.\nTool query_shipment result: {\"orderId\":\"ORD-10405\",\"carrier\":\"EuroParcel\",\"trackingStatus\":\"signed\",\"returnLabelReady\":true}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_24",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "EuroParcel confirms signed delivery for ORD-10405; prepaid return label is ready."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 1032,
+            "output_tokens": 128
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    },
+    {
+      "seq": 48,
+      "kind": "mcp.stdio",
+      "provider": "ops-mcp",
+      "fingerprint": "ed850afe69eeedb697cf767d051c97fa50c4a4823ea57600e0bdc10bf12e846e",
+      "timestamp": "2026-12-15T22:29:51.885Z",
+      "durationMs": 0,
+      "request": {
+        "method": "POST",
+        "target": "mcp://ops-mcp",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 25,
+          "method": "tools/call",
+          "params": {
+            "name": "create_support_ticket",
+            "arguments": {
+              "orderId": "ORD-10405",
+              "resolution": "prepaid_replacement",
+              "priority": "normal"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 25,
+          "result": {
+            "ticketId": "TKT-9005",
+            "orderId": "ORD-10405",
+            "resolution": "prepaid_replacement",
+            "state": "open"
+          }
+        }
+      }
+    },
+    {
+      "seq": 49,
+      "kind": "http.fetch",
+      "provider": "api.anthropic.com",
+      "fingerprint": "9f7be3d711a7f9caa81849f07b031b519df17e3513c238d56fce3bf735e9f097",
+      "timestamp": "2026-12-15T22:29:51.885Z",
+      "durationMs": 0.05,
+      "request": {
+        "method": "POST",
+        "target": "https://api.anthropic.com/v1/messages",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-api-key": "[REDACTED:SECRET]",
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "claude-sonnet-4-20250514",
+          "max_tokens": 256,
+          "temperature": 0,
+          "metadata": {
+            "turn": 25
+          },
+          "messages": [
+            {
+              "role": "user",
+              "content": "Turn 25: Log the approved prepaid replacement ticket for ORD-10405.\nTool create_support_ticket result: {\"ticketId\":\"TKT-9005\",\"orderId\":\"ORD-10405\",\"resolution\":\"prepaid_replacement\",\"state\":\"open\"}"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "msg_bench_turn_25",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-20250514",
+          "content": [
+            {
+              "type": "text",
+              "text": "Created support ticket TKT-9005 for ORD-10405 with prepaid replacement approved."
+            }
+          ],
+          "stop_reason": "end_turn",
+          "stop_sequence": null,
+          "usage": {
+            "input_tokens": 1056,
+            "output_tokens": 140
+          }
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-api-key"
+      ]
+    }
+  ]
+}
