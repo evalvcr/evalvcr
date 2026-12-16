@@ -1,0 +1,109 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "5e4d3a01-ad0c-4e0e-ac62-8fa2cdabb2de",
+  "name": "google-gemini--weather-tool-turn",
+  "createdAt": "2026-12-15T21:59:26.085Z",
+  "updatedAt": "2026-12-15T21:59:26.085Z",
+  "runtime": {
+    "language": "typescript",
+    "sdkVersion": "0.3.0",
+    "nodeVersion": "v24.22.3"
+  },
+  "scrubbing": {
+    "enabled": true,
+    "redactedCount": 1,
+    "rulesApplied": [
+      "sensitive-header"
+    ]
+  },
+  "interactions": [
+    {
+      "seq": 0,
+      "kind": "http.fetch",
+      "provider": "generativelanguage.googleapis.com",
+      "fingerprint": "470820c93b07fa12d3361772047b6c8a061a346525b4d418baa826bb0b178b69",
+      "timestamp": "2026-12-15T21:59:26.084Z",
+      "durationMs": 1.93,
+      "request": {
+        "method": "POST",
+        "target": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "headers": {
+          "Content-Type": "application/json",
+          "x-goog-api-key": "[REDACTED:SECRET]"
+        },
+        "body": {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "Use get_weather to find the weather in Hanoi."
+                }
+              ]
+            }
+          ],
+          "tools": [
+            {
+              "functionDeclarations": [
+                {
+                  "name": "get_weather",
+                  "description": "Get the weather for a city",
+                  "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                      "city": {
+                        "type": "STRING"
+                      }
+                    },
+                    "required": [
+                      "city"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "generationConfig": {
+            "temperature": 0,
+            "maxOutputTokens": 256
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "candidates": [
+            {
+              "content": {
+                "role": "model",
+                "parts": [
+                  {
+                    "functionCall": {
+                      "name": "get_weather",
+                      "args": {
+                        "city": "Hanoi"
+                      }
+                    }
+                  }
+                ]
+              },
+              "finishReason": "STOP"
+            }
+          ],
+          "usageMetadata": {
+            "promptTokenCount": 52,
+            "candidatesTokenCount": 14,
+            "totalTokenCount": 66
+          },
+          "modelVersion": "gemini-2.5-flash"
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.x-goog-api-key"
+      ]
+    }
+  ]
+}

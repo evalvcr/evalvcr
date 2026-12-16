@@ -118,3 +118,13 @@ node packages/core/dist/cli.js run examples/anthropic-messages --mode strict --c
 ```
 
 `ANTHROPIC_MODEL` (default `claude-sonnet-4-20250514`) and `ANTHROPIC_TEMPERATURE` (default `0`) are part of the recorded request body. Changing either and rerunning with `--mode strict` exits `1` with `CassetteDriftError`.
+
+### Google Gemini
+
+`examples/google-gemini` posts one `functionCall` turn to `{GEMINI_BASE_URL}/v1beta/models/{GEMINI_MODEL}:generateContent` (default `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`) through `createVCRFetch(ctx.vcr)`, with no `@google/genai` dependency. `evalvcr` redacts `x-goog-api-key` to `[REDACTED:SECRET]` before the cassette is written and leaves headers out of the request fingerprint, so a rotated key still replays. To run this example in CI without Gemini credentials, replay the checked-in synthetic cassette:
+
+```bash
+node packages/core/dist/cli.js run examples/google-gemini --mode strict --cassette-dir examples/google-gemini/cassettes --no-persist
+```
+
+`GEMINI_MODEL` (default `gemini-2.5-flash`) is part of the recorded URL, and `GEMINI_TEMPERATURE` (default `0`) and `GEMINI_MAX_OUTPUT_TOKENS` (default `256`) are part of the recorded request body. Changing any of them and rerunning with `--mode strict` exits `1` with `CassetteDriftError`.

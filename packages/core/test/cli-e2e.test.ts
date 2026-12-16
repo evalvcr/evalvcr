@@ -620,6 +620,62 @@ defineEval("cli-fail", {
     expect(`${modelDrift.stdout}\n${modelDrift.stderr}`).toMatch(/CassetteDriftError|drift/i);
   });
 
+  it("replays examples/google-gemini strictly without a key and fails on missing functionCall or temperature/model drift", () => {
+    const example = "examples/google-gemini";
+    const cassetteName = "google-gemini--weather-tool-turn.evalvcr.json";
+    const cassetteDir = `${example}/cassettes`;
+    const baseEnv = {
+      ...process.env,
+      GEMINI_BASE_URL: "https://generativelanguage.googleapis.com",
+      GEMINI_MODEL: "gemini-2.5-flash",
+      GEMINI_API_KEY: "",
+      GEMINI_TEMPERATURE: "0",
+      GEMINI_MAX_OUTPUT_TOKENS: "256",
+    };
+    const run = (dir: string, env = baseEnv) => spawnSync(process.execPath, [
+      cliPath, "run", example, "--mode", "strict", "--cassette-dir", dir, "--no-persist", "--json",
+    ], { cwd: repoRoot, encoding: "utf8", env });
+
+    const raw = readFileSync(join(repoRoot, cassetteDir, cassetteName), "utf8");
+    const recorded = JSON.parse(raw);
+    expect(recorded.interactions[0].request.headers).toMatchObject({
+      "x-goog-api-key": "[REDACTED:SECRET]",
+    });
+
+    const positive = run(cassetteDir);
+    expect(positive.status, positive.stderr).toBe(0);
+    expect(JSON.parse(positive.stdout)).toMatchObject({ status: "passed", summary: { averageScore: 1 } });
+
+    // A rotated key is not part of the fingerprint.
+    const rotated = run(cassetteDir, { ...baseEnv, GEMINI_API_KEY: "gemini-rotated-key-123" });
+    expect(rotated.status, rotated.stderr).toBe(0);
+
+    const badDir = makeTempDir();
+    const cassette = JSON.parse(raw);
+    const parts = cassette.interactions[0].response.body.candidates[0].content.parts;
+    cassette.interactions[0].response.body.candidates[0].content.parts = parts.filter(
+      (part: Record<string, unknown>) => !("functionCall" in part)
+    );
+    writeFileSync(join(badDir, cassetteName), JSON.stringify(cassette), "utf8");
+    const negative = run(badDir);
+    expect(negative.status, negative.stderr).toBe(1);
+    expect(JSON.parse(negative.stdout)).toMatchObject({
+      status: "failed", summary: { averageScore: 0.6667 }, suites: [{ threshold: 1 }],
+    });
+
+    const tempDrift = spawnSync(process.execPath, [cliPath, "run", example, "--mode", "strict", "--cassette-dir", cassetteDir, "--no-persist"], {
+      cwd: repoRoot, encoding: "utf8", env: { ...baseEnv, GEMINI_TEMPERATURE: "0.7" },
+    });
+    expect(tempDrift.status).toBe(1);
+    expect(`${tempDrift.stdout}\n${tempDrift.stderr}`).toMatch(/CassetteDriftError|drift/i);
+
+    const modelDrift = spawnSync(process.execPath, [cliPath, "run", example, "--mode", "strict", "--cassette-dir", cassetteDir, "--no-persist"], {
+      cwd: repoRoot, encoding: "utf8", env: { ...baseEnv, GEMINI_MODEL: "gemini-2.5-pro" },
+    });
+    expect(modelDrift.status).toBe(1);
+    expect(`${modelDrift.stdout}\n${modelDrift.stderr}`).toMatch(/CassetteDriftError|drift/i);
+  });
+
   it("prints aligned version directly and via symlinked bin entry", () => {
     const direct = runCliProc(["--version"]);
     expect(direct.status).toBe(0);
