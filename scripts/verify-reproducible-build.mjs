@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { parseJsonHelpFlags } from "./cli-flags.mjs";
 // scripts/verify-reproducible-build.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | zero-dep deterministic npm + Python build verifier
 
@@ -41,26 +42,7 @@ Runs two clean builds with SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}:
      byte-identical SHA-256 digests across both runs.
 `;
 
-function failArgs(message) {
-  process.stderr.write(`evalvcr verify:reproducible: ${message}\n`);
-  process.exit(2);
-}
-
-function parseArgs(argv) {
-  let jsonOutput = false;
-  for (const arg of argv) {
-    if (arg === "--help" || arg === "-h") {
-      process.stdout.write(HELP);
-      process.exit(0);
-    }
-    if (arg === "--json") {
-      jsonOutput = true;
-      continue;
-    }
-    failArgs(`unknown flag "${arg}"`);
-  }
-  return { jsonOutput };
-}
+const parseArgs = (argv) => parseJsonHelpFlags(argv, HELP, "evalvcr verify:reproducible");
 
 function sha256Buffer(buf) {
   return createHash("sha256").update(buf).digest("hex");

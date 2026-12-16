@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { parseJsonHelpFlags } from "./cli-flags.mjs";
 // scripts/lint-check.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | zero-dep enforced coding standards & hygiene linter
 
@@ -80,26 +81,7 @@ const TLS_PATTERNS = [
   },
 ];
 
-function failArgs(message) {
-  process.stderr.write(`evalvcr lint: ${message}\n`);
-  process.exit(2);
-}
-
-function parseArgs(argv) {
-  let jsonOutput = false;
-  for (const arg of argv) {
-    if (arg === "--help" || arg === "-h") {
-      process.stdout.write(HELP);
-      process.exit(0);
-    }
-    if (arg === "--json") {
-      jsonOutput = true;
-      continue;
-    }
-    failArgs(`unknown flag "${arg}"`);
-  }
-  return { jsonOutput };
-}
+const parseArgs = (argv) => parseJsonHelpFlags(argv, HELP, "evalvcr lint");
 
 function toPosix(p) {
   return p.replace(/\\/g, "/");
