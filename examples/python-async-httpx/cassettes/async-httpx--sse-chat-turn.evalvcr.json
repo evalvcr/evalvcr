@@ -1,0 +1,67 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "70faac3b-f75d-4c34-8e64-cb22d44133f7",
+  "name": "async-httpx--sse-chat-turn",
+  "createdAt": "2026-12-15T21:49:49.276Z",
+  "updatedAt": "2026-12-15T21:49:49.276Z",
+  "runtime": {
+    "language": "python",
+    "sdkVersion": "0.3.0",
+    "pythonVersion": "3.12.4"
+  },
+  "scrubbing": {
+    "enabled": true,
+    "redactedCount": 1,
+    "rulesApplied": [
+      "sensitive-header"
+    ]
+  },
+  "interactions": [
+    {
+      "seq": 0,
+      "kind": "http.fetch",
+      "provider": "api.openai.com",
+      "fingerprint": "6ff90dc52e5715b4508ba65113739278e6ed2c197815f72f7471500754432f97",
+      "timestamp": "2026-12-15T21:49:49.276Z",
+      "durationMs": 0.56,
+      "request": {
+        "method": "POST",
+        "target": "https://api.openai.com/v1/chat/completions",
+        "headers": {
+          "accept": "text/event-stream",
+          "authorization": "[REDACTED:SECRET]"
+        },
+        "body": {
+          "model": "gpt-4o-mini",
+          "temperature": 0,
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "Give a concise one-sentence Hanoi weather summary."
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream; charset=utf-8"
+        },
+        "body": "data: {\"id\":\"chatcmpl-evalvcr-sse-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hanoi is \"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-evalvcr-sse-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"28C and partly cloudy \"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-evalvcr-sse-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"with a light breeze.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-evalvcr-sse-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        "sdk": {
+          "chunks": [
+            "data: {\"id\":\"chatcmpl-evalvcr-sse-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hanoi is \"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-evalvcr-sse-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"28C and partly cloudy \"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-evalvcr-sse-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"with a light breeze.\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-evalvcr-sse-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+          ]
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.authorization"
+      ]
+    }
+  ]
+}
