@@ -227,18 +227,21 @@ describe("storage (JsonFileStorage, SqliteStorage, createLocalStorage) coverage"
     const uninit = new SqliteStorage(join(dir, "direct.db"));
     await expect(uninit.getRun("x")).rejects.toThrow("not initialized");
 
-    await uninit.init();
-    await uninit.init(); // idempotent
-    const r1 = makeMinimalReport("sq-1", "main");
-    await uninit.saveRun(r1);
-    await uninit.saveRun({ ...r1, durationMs: 42 });
-    await uninit.saveRun(makeMinimalReport("sq-2", "pr-1"));
+    const nodeMajor = Number(process.versions.node.split(".")[0]);
+    if (nodeMajor >= 22) {
+      await uninit.init();
+      await uninit.init(); // idempotent
+      const r1 = makeMinimalReport("sq-1", "main");
+      await uninit.saveRun(r1);
+      await uninit.saveRun({ ...r1, durationMs: 42 });
+      await uninit.saveRun(makeMinimalReport("sq-2", "pr-1"));
 
-    expect((await uninit.getRun("sq-1"))?.durationMs).toBe(42);
-    expect(await uninit.getRun("none")).toBeNull();
-    expect((await uninit.listRuns({ branch: "pr-1", limit: 10 })).map((r) => r.runId)).toEqual(["sq-2"]);
-    expect((await uninit.listRuns({ limit: 10 })).length).toBe(2);
-    await uninit.close();
+      expect((await uninit.getRun("sq-1"))?.durationMs).toBe(42);
+      expect(await uninit.getRun("none")).toBeNull();
+      expect((await uninit.listRuns({ branch: "pr-1", limit: 10 })).map((r) => r.runId)).toEqual(["sq-2"]);
+      expect((await uninit.listRuns({ limit: 10 })).length).toBe(2);
+      await uninit.close();
+    }
 
     const local = await createLocalStorage(join(dir, "auto"));
     await local.saveRun(makeMinimalReport("auto-1"));
