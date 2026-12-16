@@ -44,7 +44,8 @@ jobs:
 
 ### Action Inputs & Outputs
 
-- **Inputs:** `paths`, `mode`, `threshold`, `cassette-dir`, `report-file`, `sarif-file`, `fail-on` (`error` | `warning` | `off`, default `off`), `comment` (`true` | `false`), `github-token`, `node-version`, `evalvcr-version`.
+- **Inputs:** `paths`, `mode`, `threshold`, `cassette-dir`, `verify-cassettes`, `report-file`, `sarif-file`, `fail-on` (`error` | `warning` | `off`, default `off`), `comment` (`true` | `false`), `github-token`, `node-version`, `evalvcr-version`.
+- **Optional verification:** Set `verify-cassettes: "true"` (default `"false"`) to run `evalvcr verify` on `cassette-dir` before evaluation. Unscrubbed secrets, stale fingerprints or malformed recordings stop the action before it generates a report, even with `fail-on: off`. Supplying `report-file` skips both verification and evaluation.
 - **Outputs:** `passed`, `score`, `findings-count`, `sarif-file`, `status` (`passed` | `failed` | `error` after `fail-on`), `report-file`.
 
 The same composite Action is also published as a lightweight standalone repository on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr) (`evalvcr/evalvcr-action@v0.3.0`).

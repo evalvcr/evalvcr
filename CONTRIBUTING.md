@@ -151,6 +151,25 @@ Every pull request is reviewed against the following checklists before merge:
 5. **Security-Sensitive Paths:** Modifications to `packages/core/src/scrub.ts`, `python/evalvcr/src/evalvcr/scrub.py`, `verify.ts`/`verify.py`, `server.ts`, security guard scorers, `action/`, `Dockerfile`, or `.github/workflows/*` require explicit review for path traversal, SSRF, injection, least-privilege workflow permissions, and full commit-SHA pinning on third-party GitHub Actions.
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md) for component boundaries and trust invariants.
+## Coding Standards & Automated Enforcement
+
+- **TypeScript (`packages/*`, `apps/playground`):** Strict ESM (`moduleResolution: "NodeNext"`), Node `>= 20`, no implicit `any`. Enforced on every pull request by `pnpm typecheck` (`tsc --noEmit`) and static analysis (CodeQL + SonarCloud).
+- **Python (`python/evalvcr`):** Python `>= 3.10` standard library only, PEP 8 formatting, explicit type annotations on public APIs, enforced on every PR by `unittest`, `pytest`, CodeQL, and SonarCloud.
+- **GitHub Action scripts (`action/*.mjs`):** Validated on every PR with `node --check` and `node --test action/test/action.test.mjs`.
+
+## Testing Policy
+
+As a mandatory project policy, **all major new functionality MUST include automated unit and/or integration tests**, and **bug fixes SHOULD include regression tests** covering the failure mode. Pull requests cannot merge until CI checks pass.
+
+To measure statement coverage locally:
+
+```bash
+pnpm run test:coverage
+```
+
+## Contribution Licensing & Developer Certificate of Origin (DCO)
+
+By submitting a pull request, you agree that your contributions are licensed under the project's [MIT License](LICENSE) (inbound = outbound per GitHub Terms of Service) and that you have the right to submit them. We encourage signing commits with `git commit -s` (`Signed-off-by:`) per the [Developer Certificate of Origin (DCO 1.1)](https://developercertificate.org/).
 
 ## Code of Conduct
 

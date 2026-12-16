@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -676,4 +676,71 @@ test("normalizeSarifUri rejects unsafe or ambiguous paths and normalizes safe pa
     ["evals//report.json", "evals/report.json"],
     [resolve(process.cwd(), "evals", "report.json"), "evals/report.json"],
   ]) assert.equal(normalizeSarifUri(input), expected, JSON.stringify(input));
+});
+
+function findBashWithNode() {
+  const candidates = [];
+  if (process.platform === "win32") {
+    const git = spawnSync("where", ["git"], { encoding: "utf8" });
+    const gitPath = (git.stdout || "").split(/\r?\n/)[0]?.trim();
+    if (gitPath) candidates.push(resolve(dirname(gitPath), "..", "bin", "bash.exe"));
+    candidates.push("C:/Program Files/Git/bin/bash.exe");
+  }
+  candidates.push("bash");
+  for (const bin of candidates) {
+    if (bin !== "bash" && !existsSync(bin)) continue;
+    if (spawnSync(bin, ["-c", "command -v node"], { encoding: "utf8" }).status === 0) return bin;
+  }
+  return null;
+}
+
+test("cassette verification gates evaluation and skips existing reports", (t) => {
+  const action = readFileSync(join(ACTION_DIR, "../action.yml"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(action, /verify-cassettes:\n(?:    .*\n)*?    default: "false"/);
+  assert.ok(action.includes("INPUT_VERIFY_CASSETTES: ${{ inputs.verify-cassettes }}"));
+  const bashBin = findBashWithNode();
+  if (!bashBin) {
+    t.skip("No Node-capable bash binary available on this host");
+    return;
+  }
+  const script = action.split("      run: |\n")[1].split("\n    - name:")[0];
+  const cwd = mkdtempSync(join(tmpdir(), "evalvcr-action-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const dist = join(cwd, "node_modules/evalvcr/dist");
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(join(dist, "cli.js"), `
+    const fs = require("node:fs");
+    const [command, ...args] = process.argv.slice(2);
+    fs.appendFileSync("calls", command + "\\n");
+    if (command === "verify") {
+      require("node:assert/strict").deepEqual(args, ["--", "my cassettes"]);
+      process.exit(Number(process.env.VERIFY_EXIT));
+    }
+    fs.writeFileSync(process.env.REPORT_JSON, "{}");
+  `);
+  function check(enabled, exit, report, expected) {
+    writeFileSync(join(cwd, "calls"), "");
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) {
+      if (k.startsWith("INPUT_")) delete env[k];
+    }
+    const result = spawnSync(bashBin, ["-c", script], {
+      cwd, encoding: "utf8",
+      env: {
+        ...env, INPUT_VERIFY_CASSETTES: enabled,
+        VERIFY_EXIT: String(exit), INPUT_REPORT_FILE: report,
+        INPUT_CASSETTE_DIR: "my cassettes", INPUT_PATHS: "evals",
+        INPUT_THRESHOLD: "", INPUT_MODE: "strict", STORAGE_DIR: "storage",
+        REPORT_JSON: "output.json", GITHUB_OUTPUT: "outputs",
+      },
+    });
+    assert.equal(result.status, exit, result.stderr);
+    assert.equal(readFileSync(join(cwd, "calls"), "utf8").trim(), expected);
+  }
+  check("false", 0, "", "run");
+  check("true", 0, "", "verify\nrun");
+  check("true", 1, "", "verify");
+  check("true", 2, "", "verify");
+  writeFileSync(join(cwd, "existing.json"), "{}");
+  check("true", 0, "existing.json", "");
 });

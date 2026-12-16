@@ -11,6 +11,7 @@ Record LLM, Claude Agent SDK, OpenAI, Vercel AI SDK, and MCP (`stdio` + Streamab
 [![PyPI](https://img.shields.io/pypi/v/evalvcr?color=3776ab)](https://pypi.org/project/evalvcr/)
 [![Docker Hub](https://img.shields.io/docker/v/evalvcr/evalvcr?sort=semver&label=docker)](https://hub.docker.com/r/evalvcr/evalvcr)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17957/badge)](https://www.bestpractices.dev/projects/17957)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/evalvcr/evalvcr/badge)](https://securityscorecards.dev/viewer/?uri=github.com/evalvcr/evalvcr)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
 **[Documentation](https://evalvcr.mintlify.site)** · **[Interactive Playground](https://evalvcr.vercel.app)** · **[npm](https://www.npmjs.com/package/evalvcr)** · **[PyPI](https://pypi.org/project/evalvcr/)** · **[Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr)** · **[Good First Issues](https://github.com/evalvcr/evalvcr/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**
@@ -291,7 +292,7 @@ Full guides are live at **[evalvcr.mintlify.site](https://evalvcr.mintlify.site)
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, writing new scorers, and maintaining TS/Python schema parity. Security disclosures follow [SECURITY.md](SECURITY.md), and releases are tracked in [CHANGELOG.md](CHANGELOG.md).
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, coding standards, testing policy, writing new scorers, and maintaining TS/Python schema parity. Project direction is tracked in [ROADMAP.md](ROADMAP.md), maintainer roles and decision-making in [GOVERNANCE.md](GOVERNANCE.md), security disclosures and release verification in [SECURITY.md](SECURITY.md), threat modeling in [ASSURANCE_CASE.md](ASSURANCE_CASE.md), and releases in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
