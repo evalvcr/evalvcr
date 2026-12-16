@@ -12,11 +12,13 @@
   "scripts": {
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
+    "lint": "node scripts/lint-check.mjs",
+    "verify:reproducible": "node scripts/verify-reproducible-build.mjs",
     "test": "pnpm -r test",
     "test:coverage": "pnpm -r test:coverage",
     "demo": "node packages/core/dist/cli.js run examples/ts-agent-eval --mode strict --cassette-dir examples/ts-agent-eval/cassettes --storage-dir .evalvcr/demo",
     "bench": "node scripts/benchmark.mjs",
-    "ci": "pnpm build && pnpm typecheck && pnpm test"
+    "ci": "pnpm build && pnpm typecheck && pnpm run lint && pnpm test"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

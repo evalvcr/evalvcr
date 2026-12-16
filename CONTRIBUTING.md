@@ -140,6 +140,17 @@ or browse open `good first issue` issues for ideas.
 - Never commit real API keys, tokens, or unscrubbed PII in cassettes or tests.
 - Keep `README.md` and `docs/` strictly accurate to implemented behavior.
 
+## Code Review Standards
+
+Every pull request is reviewed against the following checklists before merge:
+
+1. **Schema & Cross-Language Parity:** Changes touching `evalvcr.cassette.v1`, `evalvcr.report.v1`, `evalvcr.diff.v1`, `evalvcr.verify.v1`, JUnit XML, or SARIF 2.1.0 must keep TypeScript (`packages/core`) and Python (`python/evalvcr`) byte-identical (camelCase keys, RFC 8785 JCS sorting, SHA-256 fingerprints) and pass `packages/core/test/interop.test.ts` and `python/evalvcr/tests/test_interop.py`.
+2. **Scrubber & Secret-Safety Invariants:** Any new interceptor, reporter, diff formatter, or security guard must pass emitted strings and finding `evidence` through `scrubText()` / `scrubValueDetailed()`. Pattern scanners must run in linear `O(N)` time without catastrophic regex backtracking, and every security finding must include actionable `remediation`.
+3. **Automated Style, Build & Reproducibility Checks:** PRs must pass `pnpm build`, `pnpm typecheck`, `pnpm run lint`, `pnpm run verify:reproducible`, `pnpm test`, `node --test action/test/action.test.mjs`, and the Python `unittest` suite without warnings or unguarded TLS bypasses.
+4. **Regression Tests for Fixes:** Every bug fix or security fix (`fix(...)`) must include at least one automated regression test that fails before the fix and passes after it, indexed in [`REGRESSION_TESTS.md`](REGRESSION_TESTS.md).
+5. **Security-Sensitive Paths:** Modifications to `packages/core/src/scrub.ts`, `python/evalvcr/src/evalvcr/scrub.py`, `verify.ts`/`verify.py`, `server.ts`, security guard scorers, `action/`, `Dockerfile`, or `.github/workflows/*` require explicit review for path traversal, SSRF, injection, least-privilege workflow permissions, and full commit-SHA pinning on third-party GitHub Actions.
+
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for component boundaries and trust invariants.
 ## Coding Standards & Automated Enforcement
 
 - **TypeScript (`packages/*`, `apps/playground`):** Strict ESM (`moduleResolution: "NodeNext"`), Node `>= 20`, no implicit `any`. Enforced on every pull request by `pnpm typecheck` (`tsc --noEmit`) and static analysis (CodeQL + SonarCloud).

@@ -17,6 +17,7 @@ jobs:
   ts-and-action:
     name: TypeScript & Action (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +45,12 @@ jobs:
 
       - name: Typecheck workspace
         run: pnpm typecheck
+
+      - name: Enforce coding standards and hygiene lint
+        run: pnpm run lint
+
+      - name: Verify reproducible npm and Python package builds
+        run: pnpm run verify:reproducible
 
       - name: Run workspace unit & integration tests
         run: pnpm test
@@ -79,6 +86,7 @@ jobs:
   composite-action-e2e:
     name: Composite GitHub Action E2E
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,6 +133,7 @@ jobs:
   python:
     name: Python Companion & Interop (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -184,6 +193,7 @@ jobs:
   playground:
     name: Playground Static Build (Vercel)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
