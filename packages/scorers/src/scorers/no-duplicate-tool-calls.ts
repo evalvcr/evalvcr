@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/src/scorers/no-duplicate-tool-calls.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | detects repeated agent tool-call loops
 

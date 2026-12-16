@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/runner.py
 # language: Python >= 3.10 | zero external deps | deterministic eval runner & suite registry
 

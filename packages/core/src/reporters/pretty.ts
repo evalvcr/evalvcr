@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/reporters/pretty.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | human-readable report formatter
 

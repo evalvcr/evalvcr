@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/storage-neon/src/branch.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | PR-branch context resolution for Neon
 

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/__main__.py
 # language: Python >= 3.10 | module entry point for `python -m evalvcr`
 

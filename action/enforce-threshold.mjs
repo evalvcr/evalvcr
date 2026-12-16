@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // action/enforce-threshold.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | enforces fail-on threshold against evalvcr.report.v1
 

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/scrub.py
 # language: Python >= 3.10 | zero external deps | deterministic 7-step ASCII scrubber (100% TS parity)
 

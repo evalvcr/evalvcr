@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/src/scorers/levenshtein-similarity.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | normalized edit-distance scorer
 

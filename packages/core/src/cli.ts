@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/cli.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | evalvcr CLI entrypoint
 

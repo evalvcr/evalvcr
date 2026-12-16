@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // action/lib.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | shared GitHub Action helpers for evalvcr
 

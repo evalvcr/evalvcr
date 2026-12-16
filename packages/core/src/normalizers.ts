@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/normalizers.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | opt-in shape-preserving request normalizers
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // apps/playground/src/highlight.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | XSS-safe JSON & redaction syntax highlighter
 

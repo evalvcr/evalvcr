@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/normalizers.py
 # language: Python >= 3.10 | zero external deps | opt-in shape-preserving request normalizers
 

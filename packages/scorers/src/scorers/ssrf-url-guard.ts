@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/src/scorers/ssrf-url-guard.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | SSRF URL guard scorer
 

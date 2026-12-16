@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/storage/json-file.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | pure-JS JSON file history storage
 

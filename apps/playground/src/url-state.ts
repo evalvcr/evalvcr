@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // apps/playground/src/url-state.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | pure URL hash filter & keyboard shortcut helpers
 

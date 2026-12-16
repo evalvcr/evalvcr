@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/diff.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic Cassette v1 diff & formatters
 

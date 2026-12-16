@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/cli.py
 # language: Python >= 3.10 | zero external deps | CLI entrypoint (`evalvcr` / `python -m evalvcr`)
 

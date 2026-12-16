@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/interceptors/stream-utils.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | shared async-stream capture & replay helpers
 

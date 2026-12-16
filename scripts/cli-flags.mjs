@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 export function parseJsonHelpFlags(argv, helpText, commandName) {
   let jsonOutput = false;
   for (const arg of argv) {

@@ -1,4 +1,4 @@
-// packages/scorers/src/scorers/prompt-injection-guard.ts
+// Copyright (c) 2026 evalvcr contributors | SPDX-License-Identifier: MIT
 // language: TypeScript | runtime: Node >= 20 (ESM) | prompt injection guard scorer
 
 import { createScorer } from "evalvcr/scorer";

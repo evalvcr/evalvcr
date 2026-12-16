@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // scripts/benchmark.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | reproducible offline strict VCR replay benchmark
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/resolve-hook.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | zero-install specifier resolve hook
 // At runtime this file ships from dist/ and resolves against its own directory.

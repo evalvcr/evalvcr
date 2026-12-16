@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // apps/playground/src/sha256.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | pure-TS synchronous SHA-256 (RFC 6234)
 
