@@ -137,3 +137,9 @@ cassette without an API key.
 [Replay the inventory graph](langgraph-offline-vcr/README.md) to run a local
 stock lookup between two recorded model turns. The example normalizes the
 graph run ID and shows how strict replay catches a changed question.
+
+## 13. Claude Agent SDK with MCP stdio
+
+[Replay a library lookup](claude-agent-sdk-stdio/README.md) to check a tool
+name, its arguments and the returned shelf. The second test records a call
+to a local Claude Agent SDK tool over stdio and checks for argument drift.

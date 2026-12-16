@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "5d3329f8-d649-4c6b-8501-7054d8e32d9c",
+  "name": "library",
+  "createdAt": "2026-12-16T23:07:10.300Z",
+  "updatedAt": "2026-12-16T23:07:10.300Z",
+  "runtime": {
+    "language": "python",
+    "sdkVersion": "0.5.0",
+    "pythonVersion": "3.14.7"
+  },
+  "scrubbing": {
+    "enabled": true,
+    "redactedCount": 0,
+    "rulesApplied": []
+  },
+  "interactions": [
+    {
+      "seq": 0,
+      "kind": "mcp.stdio",
+      "provider": "mcp-stdio",
+      "fingerprint": "4a6f2c2fd2150a631c7774c80ed39bb8b8fc47ccc7a26c63efcd1550bcef56c2",
+      "timestamp": "2026-12-16T23:07:10.300Z",
+      "durationMs": 2062.49,
+      "request": {
+        "method": "POST",
+        "target": "stdio://library",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": "use_1",
+          "method": "tools/call",
+          "params": {
+            "name": "find_shelf",
+            "arguments": {
+              "title": "Dune"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": "use_1",
+          "result": {
+            "content": [
+              {
+                "type": "text",
+                "text": "B4"
+              }
+            ],
+            "isError": false,
+            "resultType": "complete"
+          }
+        }
+      }
+    }
+  ]
+}
