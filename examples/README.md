@@ -131,3 +131,9 @@ node packages/core/dist/cli.js run examples/google-gemini --mode strict --casset
 two Chat Completions requests, execute a local tool and check its argument
 and the final answer. The recipe also shows how to record a fresh synthetic
 cassette without an API key.
+
+## 12. LangGraph tool call with pytest
+
+[Replay the inventory graph](langgraph-offline-vcr/README.md) to run a local
+stock lookup between two recorded model turns. The example normalizes the
+graph run ID and shows how strict replay catches a changed question.

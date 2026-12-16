@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "7e932f21-1063-450c-bc35-17e304683e31",
+  "name": "inventory",
+  "createdAt": "2026-12-16T05:24:56.403Z",
+  "updatedAt": "2026-12-16T05:24:56.403Z",
+  "runtime": {
+    "language": "python",
+    "sdkVersion": "0.4.1",
+    "pythonVersion": "3.14.7"
+  },
+  "scrubbing": {
+    "enabled": true,
+    "redactedCount": 0,
+    "rulesApplied": []
+  },
+  "interactions": [
+    {
+      "seq": 0,
+      "kind": "llm.chat",
+      "provider": "offline",
+      "fingerprint": "a78813918ce2a6d36914da1aad05bcd119715f962ade2d70349f3c9dcc66fa9a",
+      "timestamp": "2026-12-16T05:24:56.399Z",
+      "durationMs": 0.02,
+      "request": {
+        "target": "inventory-assistant",
+        "body": {
+          "run_id": "<uuid>",
+          "messages": [
+            {
+              "role": "user",
+              "content": "How many pencils are in stock?"
+            }
+          ]
+        }
+      },
+      "response": {
+        "body": {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "stock",
+              "args": {
+                "item": "pencils"
+              },
+              "id": "call_stock"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "seq": 1,
+      "kind": "llm.chat",
+      "provider": "offline",
+      "fingerprint": "2bfe923be75dec45787ba0302baf9b4f76596f95ace1cdc0f9c249a0b47744a4",
+      "timestamp": "2026-12-16T05:24:56.402Z",
+      "durationMs": 0.01,
+      "request": {
+        "target": "inventory-assistant",
+        "body": {
+          "run_id": "<uuid>",
+          "messages": [
+            {
+              "role": "user",
+              "content": "How many pencils are in stock?"
+            },
+            {
+              "role": "assistant",
+              "tool_calls": [
+                {
+                  "type": "function",
+                  "id": "call_stock",
+                  "function": {
+                    "name": "stock",
+                    "arguments": "{\"item\": \"pencils\"}"
+                  }
+                }
+              ],
+              "content": ""
+            },
+            {
+              "role": "tool",
+              "name": "stock",
+              "tool_call_id": "call_stock",
+              "content": "12"
+            }
+          ]
+        }
+      },
+      "response": {
+        "body": {
+          "content": "There are 12 pencils in stock."
+        }
+      }
+    }
+  ]
+}
