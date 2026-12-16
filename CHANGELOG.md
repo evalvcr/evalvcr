@@ -13,6 +13,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 - Updated `.github/workflows/reusable-evalvcr.yml` to pin `evalvcr/evalvcr-action` to its `v0.3.0` commit SHA.
 
+## [0.4.1] - 2026-12-16
+
+### Fixed
+- **GitHub Marketplace Action Metadata:** Updated `action.yml` display name (`evalvcr Agent & MCP Eval`) to satisfy unique Marketplace naming rules and shortened `description` to `107` characters (`< 125` char Marketplace limit).
+- **npm 11 OIDC Release Packaging:** Prefixed local tarball paths with `./` in `.github/workflows/release.yml` (#134).
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

@@ -1,5 +1,5 @@
-name: evalvcr
-description: >-
+name: "evalvcr Agent & MCP Eval"
+description: "Deterministic offline VCR cassette replay and security eval runner for AI agents and MCP with SARIF output."
   Deterministic VCR cassette replay and evaluation runner for AI agents and MCP
   servers. Writes Job Summary, SARIF 2.1.0 output, and optional sticky PR comment.
 author: evalvcr contributors
@@ -56,7 +56,7 @@ inputs:
   evalvcr-version:
     description: "npm version specifier to install when running evalvcr from npm (ignored if report-file is set)."
     required: false
-    default: "0.4.0"
+    default: "0.4.1"
 
 outputs:
   passed:
