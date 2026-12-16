@@ -3,7 +3,7 @@
   "name": "io.github.evalvcr/evalvcr",
   "title": "evalvcr",
   "description": "Inspect, verify, and scrub-check evalvcr VCR cassettes and diff evaluation reports locally.",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "websiteUrl": "https://evalvcr.mintlify.site",
   "repository": {
     "url": "https://github.com/evalvcr/evalvcr",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "evalvcr",
-      "version": "0.4.1",
+      "version": "0.5.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

@@ -29,12 +29,12 @@ describe("PR 4 Playground polish & security", () => {
     expect(validateCassetteV1(sample).valid).toBe(false);
   });
 
-  it("keeps sample versions aligned with 0.4.1", () => {
+  it("keeps sample versions aligned with 0.5.0", () => {
     for (const preset of SAMPLE_PRESETS) {
       const data = preset.payload as { runtime?: { sdkVersion?: string; version?: string } };
       const ver = data.runtime?.sdkVersion ?? data.runtime?.version;
       if (ver !== undefined) {
-        expect(ver).toBe("0.4.1");
+        expect(ver).toBe("0.5.0");
       }
     }
   });

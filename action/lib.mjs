@@ -7,7 +7,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, relative } from "node:path";
 
-export const ACTION_EVALVCR_VERSION = "0.4.1";
+export const ACTION_EVALVCR_VERSION = "0.5.0";
 
 const SARIF_URI_DEFAULT = "evalvcr.report.json";
 

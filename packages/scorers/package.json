@@ -1,6 +1,6 @@
 {
   "name": "@evalvcr/scorers",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Atomic, deterministic AI-agent, MCP, and security scorers for evalvcr",
   "type": "module",
   "license": "MIT",

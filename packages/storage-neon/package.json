@@ -1,6 +1,6 @@
 {
   "name": "@evalvcr/storage-neon",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Neon Serverless Postgres PR-branch evaluation run history storage adapter for evalvcr",
   "type": "module",
   "license": "MIT",

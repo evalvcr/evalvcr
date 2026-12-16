@@ -77,7 +77,7 @@ function stableRuleText(ruleId: string): string {
   return `evalvcr: ${ruleId.replace(/^evalvcr\//, "")}`;
 }
 
-export function reportToSarif(report: ReportV1, toolVersion = "0.4.1") {
+export function reportToSarif(report: ReportV1, toolVersion = "0.5.0") {
   const findings = collectReportFindings(report);
   const rulesMap = new Map<string, {
     id: string;

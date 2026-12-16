@@ -60,6 +60,8 @@ jobs:
               pythonVersion: quoted("python/evalvcr/src/evalvcr/_version.py", /__version__\s*=\s*"([^"]+)"/),
               actionYml: quoted("action.yml", /evalvcr-version:[\s\S]*?default:\s*"([^"]+)"/),
               actionLib: quoted("action/lib.mjs", /ACTION_EVALVCR_VERSION\s*=\s*"([^"]+)"/),
+              serverJson: JSON.parse(fs.readFileSync("server.json", "utf8")).version,
+              serverJsonPkg: JSON.parse(fs.readFileSync("server.json", "utf8")).packages?.[0]?.version,
             };
             const unique = new Set(Object.values(versions));
             if (unique.size !== 1) {
@@ -357,3 +359,89 @@ jobs:
               --generate-notes \
               "${EXTRA_FLAGS[@]}"
           fi
+
+  publish-mcp-registry:
+    name: Publish server.json to Official MCP Registry (OIDC)
+    needs: [publish-npm]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.33
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        shell: bash
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Wait for npm package version in server.json
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from "node:fs";
+          import { setTimeout as sleep } from "node:timers/promises";
+
+          const { packages = [] } = JSON.parse(readFileSync("server.json", "utf8"));
+          const npm = "https://registry.npmjs.org";
+          for (const { registryType, identifier, version, registryBaseUrl } of packages) {
+            if (registryType !== "npm") continue;
+            if (registryBaseUrl && registryBaseUrl !== npm) throw new Error("Expected public npm");
+            if (!identifier || !version) throw new Error("Missing npm package name or version");
+            const url = `${npm}/${encodeURIComponent(identifier)}/${encodeURIComponent(version)}`;
+            console.log("Checking", url);
+            while (true) {
+              const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) });
+              if (res.status === 404) {
+                await res.body?.cancel();
+                await sleep(15000);
+                continue;
+              }
+              if (!res.ok) throw new Error(`npm returned HTTP ${res.status}`);
+              const meta = await res.json();
+              if (meta.name !== identifier || meta.version !== version) {
+                throw new Error("Expected exact npm release");
+              }
+              console.log(`Confirmed ${identifier}@${version} on npm.`);
+              break;
+            }
+          }
+          JS
+
+      - name: Authenticate to Official MCP Registry via GitHub OIDC
+        shell: bash
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server.json to Official MCP Registry
+        shell: bash
+        run: ./mcp-publisher publish

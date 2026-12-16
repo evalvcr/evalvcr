@@ -10,7 +10,7 @@ Record LLM, Claude Agent SDK, OpenAI, Vercel AI SDK, and MCP (`stdio` + Streamab
 [![npm](https://img.shields.io/npm/v/evalvcr?color=10b981)](https://www.npmjs.com/package/evalvcr)
 [![PyPI](https://img.shields.io/pypi/v/evalvcr?color=3776ab)](https://pypi.org/project/evalvcr/)
 [![Docker Hub](https://img.shields.io/docker/v/evalvcr/evalvcr?sort=semver&label=docker)](https://hub.docker.com/r/evalvcr/evalvcr)
-[![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-v0.4.1-2ea44f?logo=github)](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval)
+[![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-v0.5.0-2ea44f?logo=github)](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17957/badge)](https://www.bestpractices.dev/projects/17957)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/evalvcr/evalvcr/badge)](https://securityscorecards.dev/viewer/?uri=github.com/evalvcr/evalvcr)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
@@ -264,7 +264,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: evalvcr/evalvcr@v0.4.1
+      - uses: evalvcr/evalvcr@v0.5.0
         with:
           paths: ./evals
           mode: strict

@@ -1,6 +1,6 @@
 {
   "name": "evalvcr",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "mcpName": "io.github.evalvcr/evalvcr",
   "description": "Local-first AI-agent & MCP evaluation and deterministic VCR cassette testing suite",
   "type": "module",

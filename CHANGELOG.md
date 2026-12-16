@@ -13,6 +13,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 - Updated `.github/workflows/reusable-evalvcr.yml` to pin `evalvcr/evalvcr-action` to its `v0.3.0` commit SHA.
 
+## [0.5.0] - 2026-12-16
+
+### Added
+- **Zero-Dependency `evalvcr mcp` Stdio Server & Official MCP Registry Manifest:** Added local JSON-RPC 2.0 MCP server (`evalvcr mcp [--root <dir>]`) exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports`, alongside root `server.json` (`io.github.evalvcr/evalvcr`) and automated OIDC MCP Registry publishing in `release.yml` (#143).
+- **Compact CI Diff Summaries (`evalvcr diff --compact`):** Added a concise `--compact` output mode for CI logs and PR summaries with unchanged exit codes (#144, thanks `@abubokkor-cse`).
+- **Offline Framework Recipes (OpenAI Agents SDK & LangGraph):** Added runnable offline pytest recipes for OpenAI Agents SDK (`examples/openai-agents-sdk-pytest`, #146) and LangGraph `ToolNode` (`examples/langgraph-offline-vcr`, #147, thanks `@osirisnasbre`).
+- **Deterministic Seeded Property Tests & Gold Coverage Suite:** Added seeded zero-dependency property tests for RFC 8785 JCS `canonicalJson` and `scrubValue` (#145, thanks `@abubokkor-cse`) plus 12 behavioral test suites across `@evalvcr/playground`, `@evalvcr/scorers`, and `evalvcr` raising weighted TypeScript coverage to `95.97%` statements (`8331/8681`) and `89.88%` branches (`7494/8338`) (#148).
+- **OpenSSF Gold Security Hygiene:** Added per-file SPDX/copyright headers across source files and published `SECURITY_REVIEW.md` (#142), advancing OpenSSF Best Practices (`#17957`) to Silver `100%` and Gold `91%`.
+
 ## [0.4.1] - 2026-12-16
 
 ### Fixed
