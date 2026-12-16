@@ -43,8 +43,8 @@ describe("evalvcr verify", () => {
     expect(summary).toMatchObject({
       schemaVersion: "evalvcr.verify.v1",
       ok: true,
-      checked: 8,
-      passed: 8,
+      checked: 9,
+      passed: 9,
       failed: 0,
     });
   });

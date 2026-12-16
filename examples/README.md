@@ -93,6 +93,8 @@ node packages/core/dist/cli.js run examples/anthropic-messages --mode strict --c
 ```bash
 pnpm build
 node examples/benchmark-ci-replay/run-benchmark.mjs
+```
+
 ## 8. Python async `httpx` SSE streaming replay
 
 [`examples/python-async-httpx`](python-async-httpx/README.md) records and strictly replays one streaming `POST /chat/completions` SSE turn through `wrap_async_http_client` (`Authorization` header redacted to `[REDACTED:SECRET]`, zero required third-party dependencies offline, optional `httpx` and `pytest` support):

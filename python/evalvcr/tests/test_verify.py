@@ -34,8 +34,8 @@ class VerifyCommandTests(unittest.TestCase):
         data = json.loads(res.stdout)
         self.assertEqual(data["schemaVersion"], "evalvcr.verify.v1")
         self.assertTrue(data["ok"])
-        self.assertEqual(data["checked"], 8)
-        self.assertEqual(data["passed"], 8)
+        self.assertEqual(data["checked"], 9)
+        self.assertEqual(data["passed"], 9)
         self.assertEqual(data["failed"], 0)
 
     def test_detects_dirty_cassette_stale_fp_and_dirty_report_without_mutating(self) -> None:
