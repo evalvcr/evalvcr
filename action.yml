@@ -21,6 +21,10 @@ inputs:
     description: "Minimum average score threshold (0..1). Leave empty to preserve the suite scoreThreshold."
     required: false
     default: ""
+  verify-cassettes:
+    description: "Verify the cassette directory before evaluation. Ignored when report-file is provided."
+    required: false
+    default: "false"
   cassette-dir:
     description: "Directory containing .evalvcr.json cassettes."
     required: false
@@ -89,6 +93,7 @@ runs:
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
+        INPUT_VERIFY_CASSETTES: ${{ inputs.verify-cassettes }}
         INPUT_CASSETTE_DIR: ${{ inputs.cassette-dir }}
         INPUT_REPORT_FILE: ${{ inputs.report-file }}
         INPUT_EVALVCR_VERSION: ${{ inputs.evalvcr-version }}
@@ -118,6 +123,9 @@ runs:
             mkdir -p "$TOOL_DIR"
             npm --prefix "$TOOL_DIR" install --ignore-scripts --no-audit --no-fund --loglevel=error "evalvcr@${INPUT_EVALVCR_VERSION}" "@evalvcr/scorers@${INPUT_EVALVCR_VERSION}"
             CLI_CMD=(node "$TOOL_DIR/node_modules/evalvcr/dist/cli.js")
+          fi
+          if [ "$INPUT_VERIFY_CASSETTES" = "true" ]; then
+            "${CLI_CMD[@]}" verify -- "$INPUT_CASSETTE_DIR"
           fi
           PATH_ARGS=()
           set -f

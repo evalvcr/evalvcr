@@ -14,6 +14,20 @@ under the MIT License.
   compatibility across TypeScript and Python, security disclosures, and
   releases.
 
+## Current Maintainers & Role Assignments
+
+| Role | GitHub Handle | Responsibilities |
+| :--- | :--- | :--- |
+| Organization Owner & Lead Maintainer | `@northgardtracker` | Core TypeScript engine (`packages/core`), `@evalvcr/scorers`, Python companion (`python/evalvcr`), Playground (`apps/playground`), security triage, releases, and OpenSSF compliance |
+
+> **Bus Factor Transparency:** `evalvcr` currently operates with a single active
+> lead maintainer (`bus_factor = 1`). External pull requests are reviewed by the
+> lead maintainer, while owner-authored pull requests pass full automated CI
+> (TypeScript matrix, Python interop, Action E2E, CodeQL, SonarCloud, OpenSSF
+> Scorecard) and are transparently self-merged. We actively welcome repeat
+> external contributors to join as co-maintainers under the nomination path
+> below.
+
 ## Decision Making
 
 - **Routine changes** (bug fixes, new atomic scorers, docs improvements, test
@@ -38,6 +52,21 @@ under the MIT License.
 
 ## Succession & Maintainer Changes
 
-New maintainers are nominated by existing maintainers based on sustained,
-high-quality contributions and alignment with the project's Code of Conduct and
+New co-maintainers are nominated based on sustained, verifiable technical
+contributions (for example, `>= 3` merged non-trivial pull requests and `>= 3`
+constructive code reviews) and alignment with the project's Code of Conduct and
 technical principles.
+
+## Access & Release Continuity
+
+- **Two-Factor Authentication (2FA):** Repository administration requires 2FA
+  on the lead maintainer's GitHub account.
+- **Automated CI Publishing & Provenance:** npm (`--provenance`) and PyPI
+  publish via GitHub Actions OIDC Trusted Publishing (zero personal long-lived
+  registry publish tokens); GHCR and GitHub Releases publish with ephemeral
+  `GITHUB_TOKEN` credentials and GitHub SLSA build provenance attestations.
+- **Continuity Plan:** Because `evalvcr` currently has one active maintainer
+  (`bus_factor = 1`), offline recovery instructions for domain, registry, and
+  organization administration are maintained securely outside public
+  repositories, and repeat external contributors are invited onto the
+  co-maintainer path to establish multi-person operational continuity.
