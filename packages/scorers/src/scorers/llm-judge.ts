@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/src/scorers/llm-judge.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | SHA-256 cached LLM-as-judge scorer
 

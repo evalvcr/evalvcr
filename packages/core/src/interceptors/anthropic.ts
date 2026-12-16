@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/interceptors/anthropic.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | Anthropic SDK & Claude Agent SDK VCR wrappers
 

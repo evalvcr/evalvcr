@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/scorers.py
 # language: Python >= 3.10 | zero external deps | 19 deterministic scorers + create_scorer
 

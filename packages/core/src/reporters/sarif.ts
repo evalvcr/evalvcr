@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/reporters/sarif.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | SARIF 2.1.0 report formatter
 

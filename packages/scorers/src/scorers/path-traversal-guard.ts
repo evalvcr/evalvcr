@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/src/scorers/path-traversal-guard.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | path traversal guard scorer
 

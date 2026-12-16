@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 import { parseJsonHelpFlags } from "./cli-flags.mjs";
 // scripts/verify-reproducible-build.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | zero-dep deterministic npm + Python build verifier

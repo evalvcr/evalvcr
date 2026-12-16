@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/cassette.py
 # language: Python >= 3.10 | zero external deps | JCS canonical JSON, SHA-256 fingerprint, VCR engine
 

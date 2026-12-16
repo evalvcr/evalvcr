@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // action/pr-comment.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | posts/updates opt-in sticky PR comment
 

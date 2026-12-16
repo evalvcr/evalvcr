@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/interceptors/fetch.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | generic Web fetch VCR interceptor
 

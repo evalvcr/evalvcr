@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // action/write-summary.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | writes Markdown report into $GITHUB_STEP_SUMMARY
 

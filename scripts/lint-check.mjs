@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 import { parseJsonHelpFlags } from "./cli-flags.mjs";
 // scripts/lint-check.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | zero-dep enforced coding standards & hygiene linter
@@ -17,6 +19,7 @@ Usage:
   node scripts/lint-check.mjs --help
 
 Checks:
+  - SPDX-License-Identifier: MIT and Copyright header in source files
   - No trailing whitespace or leading tab indentation in TS/JS/Python source files
   - No stray console.log() calls in core library modules outside CLI/action/scripts
   - No unguarded TLS verification bypass patterns
@@ -115,6 +118,27 @@ function lintSourceFile(absPath, issues) {
   const rel = toPosix(relative(repoRoot, absPath));
   const raw = readFileSync(absPath, "utf8");
   const lines = raw.split(/\r?\n/);
+
+  const requiresSpdxHeader = !rel.startsWith("action/test/");
+  if (requiresSpdxHeader) {
+    const headerWindow = lines.slice(0, 6).join("\n");
+    if (!headerWindow.includes("SPDX-License-Identifier: MIT")) {
+      issues.push({
+        file: rel,
+        line: 1,
+        rule: "spdx-license-header",
+        message: 'Missing "SPDX-License-Identifier: MIT" header in top lines',
+      });
+    }
+    if (!headerWindow.includes("Copyright")) {
+      issues.push({
+        file: rel,
+        line: 1,
+        rule: "copyright-header",
+        message: 'Missing "Copyright" header in top lines',
+      });
+    }
+  }
 
   const checkConsoleLog =
     NO_CONSOLE_LOG_ROOTS.some((root) => rel.startsWith(`${root}/`)) &&

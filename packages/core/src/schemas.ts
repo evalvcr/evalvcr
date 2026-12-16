@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/schemas.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | JCS canonical JSON, SHA-256 fingerprint, schema validators
 

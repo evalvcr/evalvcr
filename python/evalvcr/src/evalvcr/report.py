@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/report.py
 # language: Python >= 3.10 | zero external deps | Report v1, SARIF 2.1.0, Markdown, and pretty formatters
 

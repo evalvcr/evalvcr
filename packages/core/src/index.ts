@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/index.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | public package barrel exports
 

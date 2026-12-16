@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/__init__.py
 # language: Python >= 3.10 | zero external runtime dependencies | public exports for evalvcr
 

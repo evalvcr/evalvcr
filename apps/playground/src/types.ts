@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // apps/playground/src/types.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | evalvcr Cassette v1 & Report v1 contracts
 

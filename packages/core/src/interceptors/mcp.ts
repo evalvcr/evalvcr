@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/interceptors/mcp.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | MCP JSON-RPC 2.0 client/server/stdio/HTTP VCR interceptors
 

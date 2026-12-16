@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/diff.py
 # language: Python >= 3.10 | zero external deps | deterministic Cassette v1 diff & formatters
 

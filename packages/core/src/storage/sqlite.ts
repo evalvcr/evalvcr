@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/storage/sqlite.ts
 // language: TypeScript | runtime: Node >= 22.5 (node:sqlite) | local SQLite storage adapter
 

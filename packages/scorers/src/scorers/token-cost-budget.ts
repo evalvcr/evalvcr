@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/src/scorers/token-cost-budget.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | token & cost budget scorer
 

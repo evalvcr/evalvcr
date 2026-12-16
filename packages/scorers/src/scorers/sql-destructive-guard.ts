@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/src/scorers/sql-destructive-guard.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | destructive SQL guard scorer
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // action/set-outputs.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | sets GitHub Action outputs and generates SARIF 2.1.0
 

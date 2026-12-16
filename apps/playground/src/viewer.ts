@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // apps/playground/src/viewer.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | Geist/Linear split-pane evalvcr Playground
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // apps/playground/src/schema.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | zero-dependency validation & strict drift diffing
 

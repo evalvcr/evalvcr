@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/async_http.py
 # language: Python >= 3.10 | zero external deps | async httpx-compatible streaming VCR interceptor
 

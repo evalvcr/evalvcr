@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/interceptors/openai.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | OpenAI Chat Completions & Responses VCR wrapper
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/src/scorers/contains.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic substring scorer
 

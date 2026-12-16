@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // apps/playground/src/timeline.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | timeline builders for TraceSpanV1 & CassetteV1
 

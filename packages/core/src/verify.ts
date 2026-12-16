@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/src/verify.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | read-only artifact verification for cassettes and reports
 

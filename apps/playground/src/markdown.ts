@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // apps/playground/src/markdown.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | Markdown PR summary generator
 

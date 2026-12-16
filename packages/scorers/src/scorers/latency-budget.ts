@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/src/scorers/latency-budget.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | latency budget scorer
 
