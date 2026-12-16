@@ -12,6 +12,7 @@ export * from "./reporters/index.js";
 export * from "./storage/index.js";
 export * from "./interceptors/index.js";
 export * from "./server.js";
+export * from "./mcp-server.js";
 export * from "./migrate-evalite.js";
 export * from "./init.js";
 export * from "./diff.js";

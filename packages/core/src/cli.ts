@@ -11,6 +11,7 @@ import {
   type CassetteDiffFormat,
 } from "./diff.js";
 import { initProject } from "./init.js";
+import { startMcpStdioServer } from "./mcp-server.js";
 import { migrateEvalite } from "./migrate-evalite.js";
 import { formatReport, type ReportFormat } from "./reporters/index.js";
 import { EvalVCRInputError, runEvals, startEvalWatch } from "./runner.js";
@@ -38,6 +39,7 @@ Usage:
   evalvcr run [paths...] [options]
   evalvcr migrate-evalite [dir] [--dry-run | --write] [--native]
   evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr]
+  evalvcr mcp [--root <dir>]
   evalvcr inspect <file.json> [--format pretty|json] [--json] [--output <file>]
   evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
   evalvcr scrub <cassette.json> [--write]
@@ -62,6 +64,7 @@ Options:
   --ignore-response     Compare request envelopes & fingerprints only (diff)
   --write               Apply modifications in-place (migrate-evalite, scrub)
   --dry-run             Preview migration changes without writing (default)
+  --root <dir>          Workspace root directory for MCP stdio server (default: cwd)
   -h, --help            Show help
   -v, --version         Show version
 
@@ -103,6 +106,7 @@ const ALL_VALUE_FLAGS = new Set([
   "port",
   "dir",
   "filter",
+  "root",
 ]);
 
 const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
@@ -138,6 +142,7 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
     "cassette-dir",
     "storage-dir",
   ]),
+  mcp: new Set(["help", "version", "root"]),
   inspect: new Set(["help", "version", "format", "output"]),
   diff: new Set(["help", "version", "format", "ignore-response", "output"]),
   scrub: new Set(["help", "version", "write", "format", "check"]),
@@ -513,6 +518,52 @@ async function handleServe(flags: Map<string, string | boolean>): Promise<number
   return 0;
 }
 
+async function handleMcp(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): Promise<number> {
+  if (positionals.length > 0) {
+    throw new EvalVCRInputError(
+      "Unexpected argument for mcp. Usage: evalvcr mcp [--root <dir>]"
+    );
+  }
+  const rootFlag = getStringFlag(flags, "root");
+  let rootDir = process.cwd();
+  if (rootFlag !== undefined) {
+    if (rootFlag.trim().length === 0 || rootFlag.includes("\0")) {
+      throw new EvalVCRInputError(`Invalid --root path: "${rootFlag}"`);
+    }
+    const absRoot = resolve(rootFlag);
+    if (!existsSync(absRoot)) {
+      throw new EvalVCRInputError(`Root directory not found: ${rootFlag}`);
+    }
+    if (!statSync(absRoot).isDirectory()) {
+      throw new EvalVCRInputError(
+        `Expected a directory for --root but got: ${rootFlag}`
+      );
+    }
+    rootDir = absRoot;
+  }
+
+  const handle = startMcpStdioServer({ rootDir });
+  const shutdown = () => {
+    process.off("SIGINT", shutdown);
+    process.off("SIGTERM", shutdown);
+    handle.close();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  try {
+    await handle.done;
+  } finally {
+    process.off("SIGINT", shutdown);
+    process.off("SIGTERM", shutdown);
+  }
+
+  return 0;
+}
+
 function handleInspect(
   positionals: string[],
   flags: Map<string, string | boolean>
@@ -847,6 +898,8 @@ export async function runCli(argv: string[]): Promise<number> {
         return handleMigrateEvalite(positionals, flags);
       case "serve":
         return await handleServe(flags);
+      case "mcp":
+        return await handleMcp(positionals, flags);
       case "inspect":
         return handleInspect(positionals, flags);
       case "diff":
