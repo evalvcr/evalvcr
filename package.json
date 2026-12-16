@@ -13,12 +13,14 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "test:coverage": "pnpm -r test:coverage",
     "demo": "node packages/core/dist/cli.js run examples/ts-agent-eval --mode strict --cassette-dir examples/ts-agent-eval/cassettes --storage-dir .evalvcr/demo",
     "bench": "node scripts/benchmark.mjs",
     "ci": "pnpm build && pnpm typecheck && pnpm test"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@vitest/coverage-v8": "^4.1.12",
     "typescript": "^7.0.2",
     "vitest": "^4.1.12"
   },
