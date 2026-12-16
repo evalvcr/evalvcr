@@ -13,6 +13,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 - Updated `.github/workflows/reusable-evalvcr.yml` to pin `evalvcr/evalvcr-action` to its `v0.3.0` commit SHA.
 
+## [0.4.0] - 2026-12-16
+
+### Added
+- **Verification CLI (`evalvcr verify`):** Read-only cassette, scrubbing, SHA-256 fingerprint, and report validation across TypeScript and Python (#111), plus optional `verify-cassettes` input in the Composite GitHub Action (#124, thanks @Christiansada).
+- **Diagnostics & MCP Diffs:** Structured JUnit `<properties>` on replay drift (#112) and MCP `tools/list` schema change summaries in `evalvcr diff` across TypeScript and Python (#119).
+- **Offline Recipes & CI Benchmark:** Runnable offline VCR examples for Anthropic Messages (#113), Python async `httpx` SSE streaming (#126), Google Gemini (#128), and a reproducible offline CI replay benchmark measuring `0.204 ms` p50 single-turn / `11.13 ms` 25-turn replay with `$0.00` API cost (#127).
+- **Playground Overhaul & Exports:** Rebuilt `@evalvcr/playground` (`apps/playground`) into a light-first Swiss/DevTools engineering instrument (preserving dark mode toggle and `connect-src 'none'` CSP) with Markdown/JSON trace and drift diff export (#114, #132) and refreshed `README.md` architecture SVG (#129) and screenshots.
+- **OpenSSF Silver Supply-Chain & Coverage:** Added `ARCHITECTURE.md`, `ROADMAP.md`, `ASSURANCE_CASE.md`, `REGRESSION_TESTS.md`, zero-dependency `scripts/lint-check.mjs` (`pnpm run lint`), two-pass `scripts/verify-reproducible-build.mjs` (`pnpm run verify:reproducible`), GitHub Release artifact + SLSA attestation uploads (`release.yml`), and raised TypeScript statement coverage to `85.71%` including `@evalvcr/playground` (#125, #130, #131).
+
 ## [0.3.0] - 2026-12-14
 
 ### Added
