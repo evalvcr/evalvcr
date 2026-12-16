@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { computeFingerprint, verifyArtifacts } from "../src/index.js";
+import { countExampleCassettes } from "./example-cassettes.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -40,11 +41,13 @@ describe("evalvcr verify", () => {
       passed: number;
       failed: number;
     };
+    const count = countExampleCassettes(repoRoot);
+    expect(count).toBeGreaterThan(0);
     expect(summary).toMatchObject({
       schemaVersion: "evalvcr.verify.v1",
       ok: true,
-      checked: 10,
-      passed: 10,
+      checked: count,
+      passed: count,
       failed: 0,
     });
   });

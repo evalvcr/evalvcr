@@ -32,6 +32,7 @@ import {
 import { validateCassetteV1, validateReportV1 } from "../src/schemas.js";
 import type { CassetteV1, ReportV1 } from "../src/types.js";
 import { EVALVCR_VERSION } from "../src/version.js";
+import { countExampleCassettes } from "./example-cassettes.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -507,7 +508,7 @@ describe("MCP tools on real fixtures & edge cases", () => {
       })
     );
     expect(examplesCheck.clean).toBe(true);
-    expect(examplesCheck.checkedFiles).toBe(10);
+    expect(examplesCheck.checkedFiles).toBe(countExampleCassettes(repoRoot));
     expect(examplesCheck.dirtyFiles).toBe(0);
     expect(examplesCheck.issueCount).toBe(0);
 
@@ -985,7 +986,7 @@ describe("evalvcr mcp real child-process stdio E2E", () => {
 
     const scrubbed = parseToolPayload<ScrubCheckResult>(parsed[5]);
     expect(scrubbed.clean).toBe(true);
-    expect(scrubbed.checkedFiles).toBe(10);
+    expect(scrubbed.checkedFiles).toBe(countExampleCassettes(repoRoot));
 
     const diffed = parseToolPayload<ReportDiffV1>(parsed[6]);
     expect(diffed.schemaVersion).toBe("evalvcr.report-diff.v1");

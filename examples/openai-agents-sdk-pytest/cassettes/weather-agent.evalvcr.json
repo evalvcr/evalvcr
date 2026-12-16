@@ -1,0 +1,189 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "b97f1007-7b0b-4476-aa5f-703f90070251",
+  "name": "weather-agent",
+  "createdAt": "2026-12-16T05:17:03.041Z",
+  "updatedAt": "2026-12-16T05:17:03.041Z",
+  "runtime": {
+    "language": "python",
+    "sdkVersion": "0.4.1",
+    "pythonVersion": "3.14.7"
+  },
+  "scrubbing": {
+    "enabled": true,
+    "redactedCount": 2,
+    "rulesApplied": [
+      "sensitive-header"
+    ]
+  },
+  "interactions": [
+    {
+      "seq": 0,
+      "kind": "llm.chat",
+      "provider": "openai",
+      "fingerprint": "5f99c4dd389a7dbe5c878cf235165754c77aa916b988b3bef2dbcfb76b29a3ae",
+      "timestamp": "2026-12-16T05:17:03.024Z",
+      "durationMs": 0.02,
+      "request": {
+        "method": "POST",
+        "target": "https://example.invalid/v1/chat/completions",
+        "headers": {
+          "Authorization": "[REDACTED:SECRET]"
+        },
+        "body": {
+          "model": "gpt-4o-mini",
+          "messages": [
+            {
+              "role": "user",
+              "content": "What is the weather in Hanoi?"
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Look up the weather in a city.",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "title": "City",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "title": "get_weather_args",
+                  "type": "object",
+                  "additionalProperties": false
+                },
+                "strict": true
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-tool_calls",
+          "object": "chat.completion",
+          "created": 1700000000,
+          "model": "gpt-4o-mini",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "id": "call_weather",
+                    "type": "function",
+                    "function": {
+                      "name": "get_weather",
+                      "arguments": "{\"city\":\"Hanoi\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ]
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.Authorization"
+      ]
+    },
+    {
+      "seq": 1,
+      "kind": "llm.chat",
+      "provider": "openai",
+      "fingerprint": "ab33e9bf9965434e9659d988eb1fdf70268c9525fa3a99ce70ff469ad962d838",
+      "timestamp": "2026-12-16T05:17:03.037Z",
+      "durationMs": 0.02,
+      "request": {
+        "method": "POST",
+        "target": "https://example.invalid/v1/chat/completions",
+        "headers": {
+          "Authorization": "[REDACTED:SECRET]"
+        },
+        "body": {
+          "model": "gpt-4o-mini",
+          "messages": [
+            {
+              "role": "user",
+              "content": "What is the weather in Hanoi?"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_weather",
+                  "type": "function",
+                  "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\":\"Hanoi\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "call_weather",
+              "content": "28 C and sunny"
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "description": "Look up the weather in a city.",
+                "parameters": {
+                  "properties": {
+                    "city": {
+                      "title": "City",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "city"
+                  ],
+                  "title": "get_weather_args",
+                  "type": "object",
+                  "additionalProperties": false
+                },
+                "strict": true
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "chatcmpl-stop",
+          "object": "chat.completion",
+          "created": 1700000000,
+          "model": "gpt-4o-mini",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Hanoi is 28 C and sunny."
+              },
+              "finish_reason": "stop"
+            }
+          ]
+        }
+      },
+      "scrubbedFields": [
+        "request.headers.Authorization"
+      ]
+    }
+  ]
+}

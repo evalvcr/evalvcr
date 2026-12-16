@@ -124,3 +124,10 @@ python -B -m evalvcr scrub examples/python-async-httpx/cassettes --check
 pnpm build
 node packages/core/dist/cli.js run examples/google-gemini --mode strict --cassette-dir examples/google-gemini/cassettes --no-persist
 ```
+
+## 11. OpenAI Agents SDK with pytest
+
+[Run the offline weather agent](openai-agents-sdk-pytest/README.md) to replay
+two Chat Completions requests, execute a local tool and check its argument
+and the final answer. The recipe also shows how to record a fresh synthetic
+cassette without an API key.
