@@ -112,12 +112,45 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
+let trackedListeners: Array<{
+  target: EventTarget;
+  type: string;
+  listener: EventListenerOrEventListenerObject;
+  options?: boolean | AddEventListenerOptions;
+}> = [];
+
+function trackGlobalListeners(): void {
+  trackedListeners = [];
+  for (const target of [window, document]) {
+    const origAdd = target.addEventListener.bind(target);
+    vi.spyOn(target, "addEventListener").mockImplementation(
+      (
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | AddEventListenerOptions
+      ) => {
+        trackedListeners.push({ target, type, listener, options });
+        return origAdd(type, listener, options);
+      }
+    );
+  }
+}
+
+function removeTrackedListeners(): void {
+  for (const { target, type, listener, options } of trackedListeners) {
+    target.removeEventListener(type, listener, options);
+  }
+  trackedListeners = [];
+}
+
 beforeEach(() => {
   localStorage.clear();
+  trackGlobalListeners();
   installBrowserStubs();
 });
 
 afterEach(() => {
+  removeTrackedListeners();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
