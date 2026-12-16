@@ -176,6 +176,27 @@ describe("mountPlayground initial state and URL sync", () => {
     expect(q(root, "#workbench-panel").textContent).toContain("Strict Replay Drift");
   });
 
+  it("defaults to the light theme and renders a flat telemetry ledger without decorative dots", () => {
+    const root = mount("/?sample=report-passing");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    const ledger = q(root, 'section.telemetry-ledger[aria-label="Run Telemetry"]');
+    const terms = Array.from(ledger.querySelectorAll("dt")).map((el) => el.textContent);
+    expect(terms).toEqual(["status", "score", "cases", "latency", "runtime", "tokens", "findings"]);
+    expect(q(ledger, ".ledger-ok").textContent).toBe("passed");
+    expect(root.querySelector(".dot, .kpi-strip, .privacy-pill")).toBeNull();
+    expect(q(root, ".privacy-note").textContent).toContain("connect-src 'none'");
+
+    click(root, '[data-sample-id="drift-pair"]');
+    const drift = q(root, 'section.telemetry-ledger[aria-label="Drift Telemetry"]');
+    expect(q(drift, ".ledger-err").textContent).toBe("drift");
+  });
+
+  it("restores a saved dark theme across mounts", () => {
+    localStorage.setItem("evalvcr-playground-theme", "dark");
+    mount("/");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  });
+
   it("restores a saved light theme and toggles + persists the theme on click", () => {
     localStorage.setItem("evalvcr-playground-theme", "light");
     const root = mount("/");

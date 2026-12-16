@@ -874,14 +874,6 @@ export function revealTimelineEntryFilters(
   };
 }
 
-function sampleDotClass(id: SampleId): string {
-  if (id === "report-passing") return "dot-ok";
-  if (id === "report-findings") return "dot-err";
-  if (id === "cassette-mcp") return "dot-mcp";
-  if (id === "streaming-gemini-guard") return "dot-info";
-  return "dot-warn";
-}
-
 function sampleShortTag(id: SampleId): string {
   if (id === "report-findings") return "report.v1";
   if (id === "report-passing") return "report.v1";
@@ -892,9 +884,25 @@ function sampleShortTag(id: SampleId): string {
 
 function formatCostKpi(costUsd: number, hasCost: boolean): string {
   if (!hasCost) {
-    return "\u2014";
+    return "n/a";
   }
   return `$${costUsd.toFixed(4)}`;
+}
+
+type LedgerTone = "ok" | "warn" | "err";
+
+function ledgerItem(label: string, value: string, tone?: LedgerTone, note?: string): string {
+  const toneClass = tone ? ` class="ledger-${tone}"` : "";
+  const noteHtml = note ? ` <span class="ledger-note">${note}</span>` : "";
+  return `<div class="ledger-item"><dt>${label}</dt><dd><span${toneClass}>${value}</span>${noteHtml}</dd></div>`;
+}
+
+function renderLedger(ariaLabel: string, items: string[]): string {
+  return `
+      <section class="telemetry-ledger" aria-label="${ariaLabel}">
+        <dl class="ledger-list">${items.join("")}</dl>
+      </section>
+    `;
 }
 
 function cassetteHasCost(cassette: CassetteV1): boolean {
@@ -1121,7 +1129,7 @@ function renderTimelineSection(state: PlaygroundState): string {
         </div>
         <div class="metric-mini">
           <div class="metric-mini-label">Tokens</div>
-          <div class="metric-mini-val">${typeof selected.tokens === "number" ? selected.tokens.toLocaleString("en-US") : "—"}</div>
+          <div class="metric-mini-val">${typeof selected.tokens === "number" ? selected.tokens.toLocaleString("en-US") : "n/a"}</div>
         </div>
         <div class="metric-mini">
           <div class="metric-mini-label">Scrubbed</div>
@@ -1243,8 +1251,8 @@ function renderDriftFingerprints(
   }
   return `
     <div class="diff-body fp-pair">
-      <button type="button" class="fp-chip" data-action="copy-fp-chip" data-fp="${escapeHtml(expected ?? "")}">expected ${escapeHtml(expected ?? "—")}</button>
-      <button type="button" class="fp-chip" data-action="copy-fp-chip" data-fp="${escapeHtml(actual ?? "")}">actual ${escapeHtml(actual ?? "—")}</button>
+      <button type="button" class="fp-chip" data-action="copy-fp-chip" data-fp="${escapeHtml(expected ?? "")}">expected ${escapeHtml(expected ?? "n/a")}</button>
+      <button type="button" class="fp-chip" data-action="copy-fp-chip" data-fp="${escapeHtml(actual ?? "")}">actual ${escapeHtml(actual ?? "n/a")}</button>
     </div>
   `;
 }
@@ -1750,140 +1758,115 @@ function renderKpis(artifact: LoadedArtifact, state: PlaygroundState): string {
     const ok = r.status === "passed";
     const { error: errCnt, warning: warnCnt, info: infoCnt } =
       r.summary.findingsBySeverity;
-    const findingsSub =
+    const findingsNote =
       r.summary.findingsCount === 0
-        ? "Clean · 0 issues"
-        : `${errCnt} err · ${warnCnt} warn · ${infoCnt} info`;
-    return `
-      <section class="kpi-strip" aria-label="Run Telemetry">
-        <div class="kpi-cell">
-          <div class="kpi-label">Status <span class="dot ${ok ? "dot-ok" : "dot-err"}" aria-hidden="true"></span></div>
-          <div class="kpi-value"><span class="status-badge ${ok ? "status-ok" : "status-err"}">${escapeHtml(r.status)}</span></div>
-          <div class="kpi-sub">mode=${escapeHtml(r.mode)} · exit=${r.exitCode}</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Avg Score</div>
-          <div class="kpi-value">${(r.summary.averageScore * 100).toFixed(1)}%</div>
-          <div class="kpi-sub">Threshold ${(r.threshold * 100).toFixed(0)}%</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Cases Passed</div>
-          <div class="kpi-value">${r.summary.casesPassed}/${r.summary.casesTotal}</div>
-          <div class="kpi-sub">${(r.summary.passRate * 100).toFixed(1)}% pass rate</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Latency</div>
-          <div class="kpi-value">${Math.round(r.summary.totalDurationMs)} ms</div>
-          <div class="kpi-sub">${escapeHtml(r.runtime.language)} ${escapeHtml(r.runtime.version)}</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Tokens</div>
-          <div class="kpi-value">${r.summary.totalTokens.toLocaleString("en-US")}</div>
-          <div class="kpi-sub">${formatCostKpi(r.summary.totalCostUsd, r.summary.totalCostUsd > 0 || r.summary.totalTokens === 0)}</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Findings</div>
-          <div class="kpi-value">${r.summary.findingsCount}</div>
-          <div class="kpi-sub">${findingsSub}</div>
-        </div>
-      </section>
-    `;
+        ? "clean"
+        : `${errCnt} err \u00b7 ${warnCnt} warn \u00b7 ${infoCnt} info`;
+    const findingsTone: LedgerTone | undefined =
+      errCnt > 0 ? "err" : warnCnt > 0 ? "warn" : undefined;
+    return renderLedger("Run Telemetry", [
+      ledgerItem(
+        "status",
+        escapeHtml(r.status),
+        ok ? "ok" : "err",
+        `${escapeHtml(r.mode)} \u00b7 exit ${r.exitCode}`
+      ),
+      ledgerItem(
+        "score",
+        `${(r.summary.averageScore * 100).toFixed(1)}%`,
+        undefined,
+        `threshold ${(r.threshold * 100).toFixed(0)}%`
+      ),
+      ledgerItem(
+        "cases",
+        `${r.summary.casesPassed}/${r.summary.casesTotal}`,
+        undefined,
+        `${(r.summary.passRate * 100).toFixed(1)}% pass`
+      ),
+      ledgerItem("latency", `${Math.round(r.summary.totalDurationMs)} ms`),
+      ledgerItem(
+        "runtime",
+        `${escapeHtml(r.runtime.language)} ${escapeHtml(r.runtime.version)}`
+      ),
+      ledgerItem(
+        "tokens",
+        r.summary.totalTokens.toLocaleString("en-US"),
+        undefined,
+        formatCostKpi(
+          r.summary.totalCostUsd,
+          r.summary.totalCostUsd > 0 || r.summary.totalTokens === 0
+        )
+      ),
+      ledgerItem("findings", String(r.summary.findingsCount), findingsTone, findingsNote),
+    ]);
   }
 
   if (artifact.kind === "cassette") {
     const c = artifact.cassette;
     const stats = buildTimelineFromCassette(c);
-    return `
-      <section class="kpi-strip" aria-label="Cassette Telemetry">
-        <div class="kpi-cell">
-          <div class="kpi-label">Artifact <span class="dot dot-mcp" aria-hidden="true"></span></div>
-          <div class="kpi-value"><span class="status-badge status-info">CASSETTE v1</span></div>
-          <div class="kpi-sub">${escapeHtml(c.name)}</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Interactions</div>
-          <div class="kpi-value">${c.interactions.length}</div>
-          <div class="kpi-sub">${escapeHtml(c.runtime.language)} ${escapeHtml(c.runtime.sdkVersion)}${state.companionFindings?.kind === "report" ? ` · ${collectReportFindings(state.companionFindings.report).length} companion finding(s)` : ""}</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Redacted</div>
-          <div class="kpi-value">${c.scrubbing.redactedCount}</div>
-          <div class="kpi-sub">${escapeHtml(c.scrubbing.rulesApplied.join(", ") || "none")}</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Latency</div>
-          <div class="kpi-value">${Math.round(stats.totalDurationMs)} ms</div>
-          <div class="kpi-sub">Total recorded duration</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Tokens</div>
-          <div class="kpi-value">${stats.totalTokens.toLocaleString("en-US")}</div>
-          <div class="kpi-sub">Across LLM turns</div>
-        </div>
-        <div class="kpi-cell">
-          <div class="kpi-label">Recorded Spend</div>
-          <div class="kpi-value">${formatCostKpi(stats.totalCostUsd, cassetteHasCost(c))}</div>
-          <div class="kpi-sub">Model API estimate</div>
-        </div>
-      </section>
-    `;
+    const companionCount =
+      state.companionFindings?.kind === "report"
+        ? collectReportFindings(state.companionFindings.report).length
+        : null;
+    return renderLedger("Cassette Telemetry", [
+      ledgerItem("artifact", "cassette.v1", undefined, escapeHtml(c.name)),
+      ledgerItem(
+        "interactions",
+        String(c.interactions.length),
+        undefined,
+        `${escapeHtml(c.runtime.language)} ${escapeHtml(c.runtime.sdkVersion)}`
+      ),
+      ...(companionCount !== null
+        ? [ledgerItem("companion findings", String(companionCount), companionCount > 0 ? "err" : undefined)]
+        : []),
+      ledgerItem(
+        "redacted",
+        String(c.scrubbing.redactedCount),
+        c.scrubbing.redactedCount > 0 ? "warn" : undefined,
+        escapeHtml(c.scrubbing.rulesApplied.join(", ") || "none")
+      ),
+      ledgerItem("latency", `${Math.round(stats.totalDurationMs)} ms`, undefined, "recorded"),
+      ledgerItem("tokens", stats.totalTokens.toLocaleString("en-US")),
+      ledgerItem("spend", formatCostKpi(stats.totalCostUsd, cassetteHasCost(c)), undefined, "estimate"),
+    ]);
   }
 
   if (artifact.kind === "diff") {
     const diff = artifact.diff;
-    return `
-      <section class="kpi-strip" aria-label="Imported Diff Telemetry">
-        <div class="kpi-cell">
-          <div class="kpi-label">Imported Diff</div>
-          <div class="kpi-value"><span class="status-badge ${diff.hasDrift ? "status-err" : "status-ok"}">${diff.hasDrift ? "DRIFT" : "MATCH"}</span></div>
-          <div class="kpi-sub">${escapeHtml(diff.baseline.name)} \u2192 ${escapeHtml(diff.actual.name)}</div>
-        </div>
-        <div class="kpi-cell"><div class="kpi-label">Matched</div><div class="kpi-value">${diff.summary.matchedCount}</div></div>
-        <div class="kpi-cell"><div class="kpi-label">Drifted</div><div class="kpi-value">${diff.summary.driftedCount}</div></div>
-        <div class="kpi-cell"><div class="kpi-label">Missing</div><div class="kpi-value">${diff.summary.missingCount}</div></div>
-        <div class="kpi-cell"><div class="kpi-label">Extra</div><div class="kpi-value">${diff.summary.extraCount}</div></div>
-        <div class="kpi-cell"><div class="kpi-label">Field Diffs</div><div class="kpi-value">${diff.summary.totalDiffs}</div></div>
-      </section>
-    `;
+    return renderLedger("Imported Diff Telemetry", [
+      ledgerItem(
+        "imported diff",
+        diff.hasDrift ? "drift" : "match",
+        diff.hasDrift ? "err" : "ok",
+        `${escapeHtml(diff.baseline.name)} \u2192 ${escapeHtml(diff.actual.name)}`
+      ),
+      ledgerItem("matched", String(diff.summary.matchedCount)),
+      ledgerItem("drifted", String(diff.summary.driftedCount), diff.summary.driftedCount > 0 ? "err" : undefined),
+      ledgerItem("missing", String(diff.summary.missingCount), diff.summary.missingCount > 0 ? "warn" : undefined),
+      ledgerItem("extra", String(diff.summary.extraCount), diff.summary.extraCount > 0 ? "warn" : undefined),
+      ledgerItem("field diffs", String(diff.summary.totalDiffs)),
+    ]);
   }
 
   const drift = computeCassetteDrift(artifact.expected, artifact.actual, {
     ignoreResponse: state.ignoreResponseDiffs,
   });
-  return `
-    <section class="kpi-strip" aria-label="Drift Telemetry">
-      <div class="kpi-cell">
-        <div class="kpi-label">Strict Replay <span class="dot ${drift.hasDrift ? "dot-err" : "dot-ok"}" aria-hidden="true"></span></div>
-        <div class="kpi-value"><span class="status-badge ${drift.hasDrift ? "status-err" : "status-ok"}">${drift.hasDrift ? "DRIFT" : "MATCH"}</span></div>
-        <div class="kpi-sub">${escapeHtml(artifact.name)}</div>
-      </div>
-      <div class="kpi-cell">
-        <div class="kpi-label">Matched</div>
-        <div class="kpi-value">${drift.matchedCount}</div>
-        <div class="kpi-sub">Exact SHA-256</div>
-      </div>
-      <div class="kpi-cell">
-        <div class="kpi-label">Drifted</div>
-        <div class="kpi-value">${drift.driftedCount}</div>
-        <div class="kpi-sub">Field / hash mismatch</div>
-      </div>
-      <div class="kpi-cell">
-        <div class="kpi-label">Missing</div>
-        <div class="kpi-value">${drift.missingCount}</div>
-        <div class="kpi-sub">Unconsumed baseline</div>
-      </div>
-      <div class="kpi-cell">
-        <div class="kpi-label">Extra</div>
-        <div class="kpi-value">${drift.extraCount}</div>
-        <div class="kpi-sub">Unexpected calls</div>
-      </div>
-      <div class="kpi-cell">
-        <div class="kpi-label">Runtimes</div>
-        <div class="kpi-value">${escapeHtml(artifact.expected.runtime.language)} → ${escapeHtml(artifact.actual.runtime.language)}</div>
-        <div class="kpi-sub">Cross-language parity</div>
-      </div>
-    </section>
-  `;
+  return renderLedger("Drift Telemetry", [
+    ledgerItem(
+      "strict replay",
+      drift.hasDrift ? "drift" : "match",
+      drift.hasDrift ? "err" : "ok",
+      escapeHtml(artifact.name)
+    ),
+    ledgerItem("matched", String(drift.matchedCount), undefined, "exact SHA-256"),
+    ledgerItem("drifted", String(drift.driftedCount), drift.driftedCount > 0 ? "err" : undefined, "field or hash"),
+    ledgerItem("missing", String(drift.missingCount), drift.missingCount > 0 ? "warn" : undefined, "unconsumed"),
+    ledgerItem("extra", String(drift.extraCount), drift.extraCount > 0 ? "warn" : undefined, "unexpected"),
+    ledgerItem(
+      "runtimes",
+      `${escapeHtml(artifact.expected.runtime.language)} \u2192 ${escapeHtml(artifact.actual.runtime.language)}`
+    ),
+  ]);
 }
 
 export function mountPlayground(root: HTMLElement): void {
@@ -1894,10 +1877,7 @@ export function mountPlayground(root: HTMLElement): void {
   const initialSample: SampleId = matchedPreset ? matchedPreset.id : "report-passing";
   const initialTab: ActiveTab = resolveInitialTab(sampleParam, tabParam);
   const initial = artifactFromPreset(initialSample);
-  const prefersLight =
-    typeof window !== "undefined" &&
-    window.matchMedia?.("(prefers-color-scheme: light)").matches;
-  let storedTheme: "dark" | "light" = prefersLight ? "light" : "dark";
+  let storedTheme: "dark" | "light" = "light";
   try {
     const saved = window.localStorage.getItem("evalvcr-playground-theme");
     if (saved === "light" || saved === "dark") {
@@ -2040,7 +2020,7 @@ export function mountPlayground(root: HTMLElement): void {
         await navigator.clipboard.writeText(text);
         setToast(`${label} copied`);
       } else {
-        setToast(`Clipboard unavailable — select and copy ${label}`);
+        setToast(`Clipboard unavailable. Select and copy ${label}`);
       }
     } catch {
       setToast(`Select and copy ${label}`);
@@ -2415,7 +2395,6 @@ export function mountPlayground(root: HTMLElement): void {
         aria-pressed="${state.activeSampleId === preset.id ? "true" : "false"}"
         title="${escapeHtml(preset.subtitle)}"
       >
-        <span class="dot ${sampleDotClass(preset.id)}" aria-hidden="true"></span>
         <span>${escapeHtml(preset.title)}</span>
         <span class="scenario-tag">${sampleShortTag(preset.id)}</span>
       </button>
@@ -2428,7 +2407,7 @@ export function mountPlayground(root: HTMLElement): void {
           <div class="section-head" style="margin-bottom:10px">
             <div>
               <h2 class="section-title">Load Local Artifact or Paste JSON</h2>
-              <div class="section-hint">Supports <code>evalvcr.report.v1</code>, <code>evalvcr.cassette.v1</code>, <code>evalvcr.diff.v1</code>, and <code>evalvcr.drift-pair.v1</code>. Drop two cassette files to open a drift pair — parsed entirely in-browser.</div>
+              <div class="section-hint">Supports <code>evalvcr.report.v1</code>, <code>evalvcr.cassette.v1</code>, <code>evalvcr.diff.v1</code>, and <code>evalvcr.drift-pair.v1</code>. Drop two cassette files to open a drift pair. Parsed entirely in-browser.</div>
             </div>
             <button type="button" class="btn btn-ghost btn-icon" data-action="toggle-loader" aria-label="Close loader">
               ${ICONS.close}
@@ -2438,7 +2417,7 @@ export function mountPlayground(root: HTMLElement): void {
             <label class="dropzone" id="file-dropzone" tabindex="0">
               <div class="dropzone-icon">${ICONS.upload}</div>
               <p class="dropzone-title">Drop <code>.evalvcr.json</code> or <code>report.json</code></p>
-              <p class="dropzone-sub">Press Enter or Space to browse, or drop two cassettes for a drift pair — data never leaves your browser</p>
+              <p class="dropzone-sub">Press Enter or Space to browse. Drop two cassettes for a drift pair. Data never leaves your browser.</p>
               <input id="file-picker" class="file-input-hidden" type="file" accept=".json,application/json" multiple />
             </label>
             <div>
@@ -2560,8 +2539,8 @@ export function mountPlayground(root: HTMLElement): void {
           </a>
           <span class="crumb-sep" aria-hidden="true">/</span>
           <h1 class="crumb-page">Playground</h1>
-          <span class="privacy-pill" title="Strict Content-Security-Policy (connect-src 'none') ensures cassettes and reports never leave your browser.">
-            ${ICONS.lock} Local Browser · No Uploads
+          <span class="privacy-note" title="Strict Content-Security-Policy (connect-src 'none') ensures cassettes and reports never leave your browser.">
+            local only · connect-src 'none'
           </span>
         </div>
 
@@ -2600,9 +2579,9 @@ export function mountPlayground(root: HTMLElement): void {
       <div class="workspace">
         <div class="scenario-bar" role="region" aria-label="Sample Scenarios">
           <div class="scenario-pills">
-            <span class="scenario-label">Samples</span>
+            <span class="scenario-label">sample</span>
             ${samplePills}
-            ${state.activeSampleId === "custom" ? `<span class="sample-pill active"><span class="dot dot-ok" aria-hidden="true"></span><span>${escapeHtml(state.artifact.label)}</span><span class="scenario-tag">custom</span></span>` : ""}
+            ${state.activeSampleId === "custom" ? `<span class="sample-pill active"><span>${escapeHtml(state.artifact.label)}</span><span class="scenario-tag">custom</span></span>` : ""}
           </div>
           <div class="scenario-meta">
             <span class="section-hint">Drop any <code>.evalvcr.json</code> file anywhere</span>
