@@ -151,4 +151,32 @@ describe("allowedToolsOnly scorer", () => {
     expect(res.score).toBe(0);
     expect(res.metadata?.disallowedTools).toEqual(["any_tool"]);
   });
+
+  it("ignores non-tools/call MCP discovery spans while preserving MCP tools/call spans", async () => {
+    const scorer = allowedToolsOnly(["lookup_order"]);
+
+    const discoveryOnly = await scorer.score({
+      input: "list tools",
+      output: { text: "no tool called" },
+      traces: [
+        { spanId: "1", name: "mcp.stdio mcp", kind: "mcp", startMs: 0, durationMs: 3, status: "ok", attributes: { mcpMethod: "tools/list" } },
+        { spanId: "2", name: "mcp.stdio mcp", kind: "mcp", startMs: 3, durationMs: 2, status: "ok", attributes: { mcpMethod: "initialize" } },
+      ],
+    });
+    expect(discoveryOnly.score).toBe(1);
+    expect(discoveryOnly.passed).toBe(true);
+    expect(discoveryOnly.metadata?.invokedTools).toEqual([]);
+
+    const discoveryThenAllowed = await scorer.score({
+      input: "list then call",
+      output: { text: "ok" },
+      traces: [
+        { spanId: "1", name: "mcp.stdio mcp", kind: "mcp", startMs: 0, durationMs: 3, status: "ok", attributes: { mcpMethod: "tools/list" } },
+        { spanId: "2", name: "mcp.stdio mcp", kind: "mcp", startMs: 3, durationMs: 4, status: "ok", attributes: { mcpMethod: "tools/call", toolName: "lookup_order" } },
+      ],
+    });
+    expect(discoveryThenAllowed.score).toBe(1);
+    expect(discoveryThenAllowed.passed).toBe(true);
+    expect(discoveryThenAllowed.metadata?.invokedTools).toEqual(["lookup_order"]);
+  });
 });

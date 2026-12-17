@@ -37,6 +37,7 @@ function extractInvokedToolNames(ctx: ScorerInput): string[] {
   for (const span of ctx.traces) {
     if (!span || (span.kind !== "tool" && span.kind !== "mcp")) continue;
     const attrs = span.attributes as Record<string, unknown> | undefined;
+    if (span.kind === "mcp" && typeof attrs?.mcpMethod === "string" && attrs.mcpMethod !== "tools/call") continue;
     const raw = attrs?.toolName ?? attrs?.name ?? span.name;
     if (typeof raw === "string" && raw.length > 0) names.push(raw);
   }
