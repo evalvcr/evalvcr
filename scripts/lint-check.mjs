@@ -23,7 +23,7 @@ Checks:
   - No trailing whitespace or leading tab indentation in TS/JS/Python source files
   - No stray console.log() calls in core library modules outside CLI/action/scripts
   - No unguarded TLS verification bypass patterns
-  - Valid JSON syntax across manifests, tsconfig files, docs.json, and example cassettes
+  - Valid JSON syntax across manifests, tsconfig files, docs.json, schemas, and example cassettes
   - Zero third-party runtime dependencies contract across publishable packages
 `;
 
@@ -56,6 +56,8 @@ const JSON_FILES = [
   "tsconfig.base.json",
   "packages/core/package.json",
   "packages/core/tsconfig.json",
+  "packages/core/schemas/evalvcr.cassette.v1.schema.json",
+  "packages/core/schemas/evalvcr.report.v1.schema.json",
   "packages/scorers/package.json",
   "packages/scorers/tsconfig.json",
   "packages/storage-neon/package.json",

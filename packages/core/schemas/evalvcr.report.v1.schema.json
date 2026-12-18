@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "evalvcr Report v1",
+  "description": "Matches the v1 runtime checks. Use #/$defs/ReportV1 to also check suites, trials and findings against the TypeScript interfaces.",
+  "type": "object",
+  "required": [
+    "schemaVersion", "runId", "createdAt", "durationMs", "mode", "runtime",
+    "threshold", "status", "exitCode", "summary", "suites", "findings"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "evalvcr.report.v1" },
+    "runId": { "type": "string", "minLength": 1 },
+    "createdAt": { "type": "string" },
+    "durationMs": { "type": "number", "minimum": 0 },
+    "mode": { "enum": ["record", "replay", "auto", "strict"] },
+    "runtime": {
+      "type": "object",
+      "required": ["language", "version"],
+      "properties": {
+        "language": { "enum": ["typescript", "python"] },
+        "version": { "type": "string" }
+      }
+    },
+    "threshold": { "type": "number" },
+    "status": { "enum": ["passed", "failed", "error"] },
+    "exitCode": { "enum": [0, 1, 2] },
+    "summary": {
+      "type": "object",
+      "required": [
+        "suitesTotal", "suitesPassed", "casesTotal", "casesPassed", "casesFailed",
+        "trialsTotal", "averageScore", "passRate", "totalDurationMs", "totalTokens",
+        "totalCostUsd", "findingsCount", "findingsBySeverity"
+      ],
+      "properties": {
+        "suitesTotal": { "type": "number" },
+        "suitesPassed": { "type": "number" },
+        "casesTotal": { "type": "number" },
+        "casesPassed": { "type": "number" },
+        "casesFailed": { "type": "number" },
+        "trialsTotal": { "type": "number" },
+        "averageScore": { "type": "number" },
+        "passRate": { "type": "number" },
+        "totalDurationMs": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "totalCostUsd": { "type": "number" },
+        "findingsCount": { "type": "number" },
+        "findingsBySeverity": { "type": "object" }
+      }
+    },
+    "suites": {
+      "type": "array",
+      "description": "The runtime accepts any entries. See #/$defs/ReportSuiteV1 for the expected shape."
+    },
+    "findings": {
+      "type": "array",
+      "description": "The runtime accepts any entries. See #/$defs/SecurityFindingV1 for the expected shape."
+    }
+  },
+  "$defs": {
+    "ReportV1": {
+      "allOf": [{ "$ref": "#" }],
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "gitSha": { "type": "string" },
+            "branch": { "type": "string" }
+          }
+        },
+        "summary": {
+          "type": "object",
+          "properties": {
+            "findingsBySeverity": {
+              "type": "object",
+              "required": ["error", "warning", "info"],
+              "properties": {
+                "error": { "type": "number" },
+                "warning": { "type": "number" },
+                "info": { "type": "number" }
+              }
+            }
+          }
+        },
+        "suites": { "type": "array", "items": { "$ref": "#/$defs/ReportSuiteV1" } },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/SecurityFindingV1" } }
+      }
+    },
+    "ReportSuiteV1": {
+      "type": "object",
+      "required": ["id", "name", "file", "threshold", "averageScore", "passed", "durationMs", "cases"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "file": { "type": "string" },
+        "threshold": { "type": "number" },
+        "averageScore": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "durationMs": { "type": "number" },
+        "cases": { "type": "array", "items": { "$ref": "#/$defs/ReportCaseV1" } }
+      }
+    },
+    "ReportCaseV1": {
+      "type": "object",
+      "required": ["id", "name", "input", "averageScore", "passed", "durationMs", "trials"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "input": {},
+        "expected": {},
+        "output": {},
+        "averageScore": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "durationMs": { "type": "number" },
+        "cassettePath": { "type": "string" },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "value"],
+            "properties": { "label": { "type": "string" }, "value": {} }
+          }
+        },
+        "trials": { "type": "array", "items": { "$ref": "#/$defs/ReportTrialV1" } }
+      }
+    },
+    "ReportTrialV1": {
+      "type": "object",
+      "required": ["trialIndex", "score", "passed", "durationMs", "output", "scores", "traces"],
+      "properties": {
+        "trialIndex": { "type": "number" },
+        "score": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "durationMs": { "type": "number" },
+        "output": {},
+        "error": { "type": "string" },
+        "drift": {
+          "type": "object",
+          "properties": {
+            "cassette": { "type": "string" },
+            "seq": { "type": "number" },
+            "firstDiffPath": { "type": "string" }
+          }
+        },
+        "scores": { "type": "array", "items": { "$ref": "#/$defs/ScorerResultV1" } },
+        "traces": { "type": "array", "items": { "$ref": "#/$defs/TraceSpanV1" } },
+        "usage": {
+          "type": "object",
+          "required": ["inputTokens", "outputTokens", "totalTokens", "costUsd"],
+          "properties": {
+            "inputTokens": { "type": "number" },
+            "outputTokens": { "type": "number" },
+            "totalTokens": { "type": "number" },
+            "costUsd": { "type": "number" }
+          }
+        }
+      }
+    },
+    "ScorerResultV1": {
+      "type": "object",
+      "required": ["name", "score"],
+      "properties": {
+        "name": { "type": "string" },
+        "score": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "metadata": { "type": "object" },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/SecurityFindingV1" } }
+      }
+    },
+    "TraceSpanV1": {
+      "type": "object",
+      "required": ["spanId", "name", "kind", "startMs", "durationMs", "status"],
+      "properties": {
+        "spanId": { "type": "string" },
+        "parentSpanId": { "type": "string" },
+        "name": { "type": "string" },
+        "kind": { "enum": ["llm", "tool", "mcp", "eval", "custom"] },
+        "startMs": { "type": "number" },
+        "durationMs": { "type": "number" },
+        "status": { "enum": ["ok", "error"] },
+        "attributes": { "type": "object" }
+      }
+    },
+    "SecurityFindingV1": {
+      "type": "object",
+      "required": ["ruleId", "severity", "message", "remediation"],
+      "properties": {
+        "ruleId": { "type": "string" },
+        "severity": { "enum": ["error", "warning", "info"] },
+        "message": { "type": "string" },
+        "file": { "type": "string" },
+        "suite": { "type": "string" },
+        "caseName": { "type": "string" },
+        "evidence": { "type": "string" },
+        "remediation": { "type": "string" }
+      }
+    }
+  }
+}
