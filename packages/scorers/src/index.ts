@@ -37,6 +37,10 @@ export {
   type AllowedToolsOnlyOptions,
 } from "./scorers/allowed-tools-only.js";
 export {
+  forbiddenTools,
+  type ForbiddenToolsOptions,
+} from "./scorers/forbidden-tools.js";
+export {
   latencyBudget,
   type LatencyBudgetOptions,
 } from "./scorers/latency-budget.js";

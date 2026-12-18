@@ -608,21 +608,22 @@ def _tool_call_from_record(item: dict[str, Any]) -> dict[str, Any] | None:
     return entry
 
 
+def _tool_call_items(source: Any) -> list[Any]:
+    if isinstance(source, list):
+        return source
+    if isinstance(source, dict):
+        for key in ("toolCalls", "tool_calls"):
+            if isinstance(source.get(key), list):
+                return source[key]
+    return []
+
+
 def _extract_tool_calls(
     source: Any,
     traces: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    raw_list: list[Any] = []
-    if isinstance(source, list):
-        raw_list = source
-    elif isinstance(source, dict):
-        if isinstance(source.get("toolCalls"), list):
-            raw_list = source["toolCalls"]
-        elif isinstance(source.get("tool_calls"), list):
-            raw_list = source["tool_calls"]
-
     parsed: list[dict[str, Any]] = []
-    for item in raw_list:
+    for item in _tool_call_items(source):
         if isinstance(item, str) and item:
             parsed.append({"name": item})
         elif isinstance(item, dict):
@@ -651,6 +652,77 @@ def _extract_tool_calls(
         elif span.get("name"):
             calls.append({"name": str(span["name"])})
     return calls
+
+
+def _read_tool_name(item: Any) -> str | None:
+    if isinstance(item, dict):
+        raw = item.get("name")
+        if raw is None:
+            raw = item.get("toolName")
+        if raw is None and isinstance(item.get("function"), dict):
+            raw = item["function"].get("name")
+    else:
+        raw = item
+    return raw if isinstance(raw, str) and raw else None
+
+
+def _extract_invoked_tool_names(ctx: ScorerInput) -> list[str]:
+    # Match the TypeScript tool policies without coercing names or parsing arguments.
+    names = [name for item in _tool_call_items(ctx.output) if (name := _read_tool_name(item))]
+    if not names and isinstance(ctx.output, dict) and isinstance(ctx.output.get("content"), list):
+        for block in ctx.output["content"]:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                if name := _read_tool_name(block):
+                    names.append(name)
+    if names or not isinstance(ctx.traces, list):
+        return names
+    for span in ctx.traces:
+        if not isinstance(span, dict) or span.get("kind") not in ("tool", "mcp"):
+            continue
+        attrs = span.get("attributes") if isinstance(span.get("attributes"), dict) else {}
+        method = attrs.get("mcpMethod")
+        if span["kind"] == "mcp" and isinstance(method, str) and method != "tools/call":
+            continue
+        raw = attrs.get("toolName")
+        if raw is None:
+            raw = attrs.get("name")
+        if raw is None:
+            raw = span.get("name")
+        if isinstance(raw, str) and raw:
+            names.append(raw)
+    return names
+
+
+def forbidden_tools(
+    blocked_tools: list[str] | tuple[str, ...],
+    *,
+    name: str = "forbidden_tools",
+    case_insensitive: bool = False,
+) -> Scorer:
+    def normalize(tool: str) -> str:
+        return tool.lower() if case_insensitive else tool
+
+    items = blocked_tools if isinstance(blocked_tools, (list, tuple)) else []
+    forbidden_list = [tool for tool in items if isinstance(tool, str) and tool]
+    blocked = {normalize(tool) for tool in forbidden_list}
+
+    def _score(ctx: ScorerInput) -> dict[str, Any]:
+        invoked = _extract_invoked_tool_names(ctx)
+        violations = [tool for tool in invoked if normalize(tool) in blocked]
+        matched = list(dict.fromkeys(violations))
+        metadata: dict[str, Any] = {
+            "forbiddenTools": forbidden_list,
+            "invokedTools": invoked,
+            "matchedForbiddenTools": matched,
+            "totalCalls": len(invoked),
+        }
+        if not violations:
+            return {"score": 1.0, "passed": True, "metadata": metadata}
+        metadata["violationCount"] = len(violations)
+        metadata["reason"] = f"Forbidden tool(s) invoked: {', '.join(matched)}"
+        return {"score": 0.0, "passed": False, "metadata": metadata}
+
+    return create_scorer(name, _score, "Fails whenever an agent invokes a tool on the configured denylist")
 
 
 def tool_call_accuracy(
