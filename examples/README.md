@@ -165,3 +165,9 @@ run a local tool call between two synthetic model turns and assert the structure
 ```bash
 PYTHONPATH=python/evalvcr/src pytest -p evalvcr.pytest_plugin examples/pydantic-ai-offline-vcr/ -v
 ```
+
+## 16. Multi-agent handoff with pytest
+
+[Replay a CrewAI-style handoff](multi-agent-offline-vcr/README.md) from a
+researcher to a reviewer. Check the order and count of local tool calls and
+see how strict replay catches a change to the reviewer's instructions.

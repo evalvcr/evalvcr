@@ -1,0 +1,79 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "a636b973-e477-4c88-81ea-05a02758b5d2",
+  "name": "multi-agent-handoff",
+  "createdAt": "2026-12-18T23:11:05.603Z",
+  "updatedAt": "2026-12-18T23:11:05.603Z",
+  "runtime": {
+    "language": "python",
+    "sdkVersion": "0.6.0",
+    "pythonVersion": "3.14.10"
+  },
+  "scrubbing": {
+    "enabled": true,
+    "redactedCount": 0,
+    "rulesApplied": []
+  },
+  "interactions": [
+    {
+      "seq": 0,
+      "kind": "agent.turn",
+      "provider": "offline",
+      "fingerprint": "538d111b30217843ca6d84382fc9b31b1a68d29158107505319a6c2f33df7864",
+      "timestamp": "2026-12-18T23:11:05.603Z",
+      "durationMs": 0.02,
+      "request": {
+        "target": "researcher",
+        "body": {
+          "report": "reef-survey"
+        }
+      },
+      "response": {
+        "body": {
+          "tool_calls": [
+            {
+              "name": "lookup_sources",
+              "args": {
+                "report": "reef-survey"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "seq": 1,
+      "kind": "agent.turn",
+      "provider": "offline",
+      "fingerprint": "0989a3ea2a50319c8baf6994420ed3779a91c55a9a73fd50f42701c6e1b9f590",
+      "timestamp": "2026-12-18T23:11:05.603Z",
+      "durationMs": 0.01,
+      "request": {
+        "target": "reviewer",
+        "body": {
+          "prompt": "Approve the report only if it cites two distinct sources.",
+          "notes": {
+            "report": "reef-survey",
+            "sources": [
+              "field-notes",
+              "dive-log"
+            ]
+          }
+        }
+      },
+      "response": {
+        "body": {
+          "tool_calls": [
+            {
+              "name": "sign_off",
+              "args": {
+                "report": "reef-survey",
+                "approved": true
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
