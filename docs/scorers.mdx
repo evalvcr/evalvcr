@@ -1,6 +1,6 @@
 ---
 title: "Scorers & Security Guards"
-description: "23 atomic scorers (22 deterministic + cached llmJudge) and 9 SARIF security/integrity guards in @evalvcr/scorers."
+description: "24 atomic scorers in @evalvcr/scorers, including 9 SARIF security/integrity guards and a cached llmJudge."
 ---
 
 Install `@evalvcr/scorers` alongside `evalvcr`:
@@ -23,10 +23,45 @@ npm install -D @evalvcr/scorers
 | `noDuplicateToolCalls` | Flags repeated tool calls (`maxRepeats`, optional `ignoreArgs`) |
 | `toolCallCountBudget` | Upper bound on total calls, optional `minCalls` and `perToolMax` |
 | `allowedToolsOnly` | Deterministic allowlist that fails whenever any tool outside the approved set is invoked (`requireAtLeastOne`, `caseInsensitive`) |
+| `forbiddenTools` | Fails if the agent invokes any tool on a denylist |
 | `latencyBudget` | Enforces `durationMs` budget thresholds |
 | `tokenCostBudget` | Enforces `usage.totalTokens` and `usage.costUsd` budgets |
 | `levenshteinSimilarity` | Normalized edit-distance similarity (`0..1`) |
 | `llmJudge` | SHA-256 cached wrapper around a caller-supplied `judgeFn` |
+
+### Check for forbidden tool calls
+
+Use `forbiddenTools` or its Python equivalent `forbidden_tools` to flag specific
+tools while allowing all others. The scorer passes with a score of 1 when the
+agent makes no calls or uses only permitted tools. A single forbidden call
+drops the score to 0.
+
+```ts
+import { forbiddenTools } from "@evalvcr/scorers";
+
+const scorer = forbiddenTools(["delete_db", "shell_exec"], { caseInsensitive: true });
+const result = await scorer.score({ input: "Check status", output: ["read", "Shell_Exec", "Shell_Exec"] });
+```
+
+```python
+from evalvcr import forbidden_tools
+
+scorer = forbidden_tools(["delete_db", "shell_exec"], case_insensitive=True)
+result = scorer.score({"input": "Check status", "output": ["read", "Shell_Exec", "Shell_Exec"]})
+```
+
+Both examples report `totalCalls` of 3, `violationCount` of 2 and
+`matchedForbiddenTools` of `["Shell_Exec"]`. The metadata preserves the configured
+`forbiddenTools` and all `invokedTools` in call order. Only failures include
+`violationCount` and a `reason` listing the distinct matches.
+
+Matching is case-sensitive by default. Use the `name` option to override the
+default scorer name (`forbiddenTools` or `forbidden_tools`).
+
+The scorer reads calls from an output array, `toolCalls`, `tool_calls` or
+`tool_use` content blocks. If none yield a name, it checks tool and MCP trace
+spans. MCP spans with an explicit method other than `tools/call`, such as
+`tools/list` and `initialize`, are ignored.
 
 ## Deterministic Security & Integrity Guards
 
@@ -44,7 +79,7 @@ All 9 security/integrity guards emit `SecurityFindingV1` objects with scrubbed `
 | `ssrfUrlGuard` | `evalvcr/ssrf-url` | `error` | Loopback, link-local, and private-network URL targets |
 | `testIntegrityGuard` | `evalvcr/test-integrity` | `error` | Disabled/skipped assertions or tampered test signals |
 
-Python ships the same 22 scorers under snake_case names (`regex_match`, `shell_injection_guard`, `path_traversal_guard`, `mcp_tool_poisoning_guard`, `ssrf_url_guard`, and the rest) and emits the same `SecurityFindingV1` schema.
+Python ships 23 scorers under snake_case names (`regex_match`, `shell_injection_guard`, `path_traversal_guard`, `mcp_tool_poisoning_guard`, `ssrf_url_guard`, and the rest) and emits the same `SecurityFindingV1` schema.
 
 ## Custom Scorers
 

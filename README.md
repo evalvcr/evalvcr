@@ -34,7 +34,7 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 - **Strict Drift Detection & Opt-In Normalizers:** `strict` mode enforces exact `seq` ordering and canonical JSON (JCS-aligned) SHA-256 fingerprints, emitting field-level diffs when prompts, tools, or MCP parameters drift, structured JUnit `<properties>` (`evalvcr.cassette`, `evalvcr.seq`, `evalvcr.firstDiffPath`), and opt-in shape-preserving request normalizers (`uuidNormalizer`, `iso8601Normalizer`, `unixTimestampNormalizer`, `patternNormalizer`, `fieldNormalizer`) across TypeScript and Python.
 - **Read-Only Artifact Verification:** `evalvcr verify` validates Cassette v1 and Report v1 schemas, scrubbing state, canonical SHA-256 fingerprints, and finding evidence across TypeScript and Python without mutating disk.
 - **MCP + Multi-SDK Native:** Intercepts MCP Client & Server (`stdio` and Streamable HTTP JSON-RPC 2.0), Vercel AI SDK (`wrapAISDKModel`), Anthropic / Claude Agent SDK (`wrapAnthropic`, `wrapClaudeAgent`), OpenAI (`wrapOpenAI`), Google Gemini (`wrapGoogleGenAI`), and `fetch` (`createVCRFetch`), including streaming replay.
-- **22 Atomic Scorers (21 Deterministic + Cached `llmJudge`):** 12 quality, tool, and budget scorers, 9 SARIF-compatible security/integrity guards, and SHA-256 cached `llmJudge`.
+- **24 Atomic Scorers (23 Deterministic + Cached `llmJudge`):** 14 quality, tool, and budget scorers, 9 SARIF-compatible security/integrity guards, and SHA-256 cached `llmJudge`.
 - **Smooth `evalite` Migration:** Ships `evalvcr/evalite-compat` and `evalvcr migrate-evalite` (`--dry-run` / `--write`).
 
 ---
@@ -239,7 +239,7 @@ Exit codes: `0` = passed, `1` = evaluation threshold / drift / `--fail-on` failu
 | Component | Package / Path | Registry / Link | Purpose |
 | :--- | :--- | :--- | :--- |
 | Core Engine & CLI | `evalvcr` (`packages/core`) | [npm](https://www.npmjs.com/package/evalvcr) | VCR engine, 7-step scrubber, runner, interceptors, storage, local Web UI, CLI |
-| Atomic Scorers | `@evalvcr/scorers` (`packages/scorers`) | [npm](https://www.npmjs.com/package/@evalvcr/scorers) | 22 scorers (12 quality/tool/budget, 9 SARIF security/integrity guards, cached `llmJudge`) |
+| Atomic Scorers | `@evalvcr/scorers` (`packages/scorers`) | [npm](https://www.npmjs.com/package/@evalvcr/scorers) | 24 scorers (14 quality/tool/budget, 9 SARIF security/integrity guards, cached `llmJudge`) |
 | Neon Adapter | `@evalvcr/storage-neon` (`packages/storage-neon`) | [npm](https://www.npmjs.com/package/@evalvcr/storage-neon) | Optional [Neon](https://neon.com) Postgres PR-branch evaluation run history storage |
 | Python SDK | `evalvcr` (`python/evalvcr`) | [PyPI](https://pypi.org/project/evalvcr/) | Pure-Python stdlib VCR engine, scorers, CLI, and `pytest11` plugin |
 | Playground | `@evalvcr/playground` (`apps/playground`) | [Live App](https://evalvcr.vercel.app) | Browser-isolated (`connect-src 'none'`) trace waterfall, drift diff, security findings, CSV/Markdown/SVG studio |

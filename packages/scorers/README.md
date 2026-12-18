@@ -1,8 +1,8 @@
 # @evalvcr/scorers
 
-23 atomic scorers for `evalvcr` (22 deterministic + cached `llmJudge`) with zero third-party runtime dependencies:
+24 atomic scorers for `evalvcr` (23 deterministic + cached `llmJudge`) with zero third-party runtime dependencies:
 
-- **Quality, Tooling & Budgets:** `exactMatch`, `contains`, `regexMatch`, `jsonSchema`, `jsonPathEquals`, `toolCallAccuracy`, `toolCallOrder`, `noDuplicateToolCalls`, `toolCallCountBudget`, `allowedToolsOnly`, `latencyBudget`, `tokenCostBudget`, `levenshteinSimilarity`
+- **Quality, Tooling & Budgets:** `exactMatch`, `contains`, `regexMatch`, `jsonSchema`, `jsonPathEquals`, `toolCallAccuracy`, `toolCallOrder`, `noDuplicateToolCalls`, `toolCallCountBudget`, `allowedToolsOnly`, `forbiddenTools`, `latencyBudget`, `tokenCostBudget`, `levenshteinSimilarity`
 - **Security & Integrity Guards (SARIF 2.1.0 ready):** `piiLeakGuard`, `promptInjectionGuard`, `sqlDestructiveGuard`, `secretLeakGuard`, `shellInjectionGuard`, `pathTraversalGuard`, `mcpToolPoisoningGuard`, `ssrfUrlGuard`, `testIntegrityGuard`
 - **Cached LLM Judge:** `llmJudge` (SHA-256 content-keyed cache around your judge function)
 
@@ -18,6 +18,7 @@ npm install -D evalvcr @evalvcr/scorers
 import { defineEval } from "evalvcr";
 import {
   toolCallAccuracy,
+  forbiddenTools,
   secretLeakGuard,
   piiLeakGuard,
   latencyBudget,
@@ -38,12 +39,18 @@ defineEval("support-agent", {
   }),
   scorers: [
     toolCallAccuracy(),
+    forbiddenTools(["delete_order", "shell_exec"]),
     secretLeakGuard(),
     piiLeakGuard(),
     latencyBudget({ maxMs: 2500 }),
   ],
 });
 ```
+
+The `forbiddenTools` scorer fails if the agent calls `delete_order` or `shell_exec`.
+The Python equivalent is `forbidden_tools(["delete_order", "shell_exec"])` from `evalvcr`.
+Names match exactly by default. Set `caseInsensitive: true` in TypeScript or
+`case_insensitive=True` in Python to ignore case.
 
 ## Links
 
