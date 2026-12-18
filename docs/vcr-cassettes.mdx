@@ -12,6 +12,39 @@ description: "Cassette v1 schema, replay modes, canonical SHA-256 fingerprinting
 | `auto` | Replays if the cassette exists on disk; otherwise records live and saves. |
 | `strict` | Enforces exact `seq === cursor++` order and fingerprint match. Emits structured diffs via `CassetteDriftError` on mismatch or unconsumed trailing interactions. |
 
+## JSON Schema in editors
+
+The `evalvcr` npm package ships Draft 2020-12 schemas for Cassette v1 and Report v1.
+For autocompletion and validation in a JSON editor, add a `$schema` property alongside
+`schemaVersion`. This example assumes `cassettes/` and `node_modules/` are in the
+same directory.
+
+```json
+{
+  "$schema": "../node_modules/evalvcr/schemas/evalvcr.cassette.v1.schema.json",
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "demo",
+  "name": "demo",
+  "createdAt": "2026-12-01T00:00:00Z",
+  "updatedAt": "2026-12-01T00:00:00Z",
+  "runtime": { "language": "typescript", "sdkVersion": "0.6.0" },
+  "scrubbing": { "enabled": true, "redactedCount": 0, "rulesApplied": [] },
+  "interactions": []
+}
+```
+
+Adjust the relative path for your file. For a report, use
+`evalvcr.report.v1.schema.json` instead. To validate generated files without
+editing them, associate the schemas with file patterns in your editor or use
+`require.resolve("evalvcr/schemas/cassette.v1.json")` and
+`require.resolve("evalvcr/schemas/report.v1.json")` in Node.js to locate the files.
+
+The default schemas follow the TypeScript and Python runtime checks. For example,
+both runtimes require `suites` and `findings` to be arrays but leave their entries
+unchecked. For the full TypeScript shapes, append `#/$defs/CassetteV1` or
+`#/$defs/ReportV1` to the corresponding schema URL. These definitions also check
+optional SDK and MCP fields, report trials, scores, traces, and findings.
+
 ## Canonical JSON & Fingerprinting
 
 To guarantee identical fingerprints in TypeScript and Python:

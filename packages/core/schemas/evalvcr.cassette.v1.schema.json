@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "evalvcr Cassette v1",
+  "description": "Matches the v1 runtime checks. Use #/$defs/CassetteV1 to also check optional SDK and MCP fields against the TypeScript interfaces.",
+  "type": "object",
+  "required": [
+    "schemaVersion", "id", "name", "createdAt", "updatedAt",
+    "runtime", "scrubbing", "interactions"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "evalvcr.cassette.v1" },
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "createdAt": { "type": "string" },
+    "updatedAt": { "type": "string" },
+    "runtime": {
+      "type": "object",
+      "required": ["language", "sdkVersion"],
+      "properties": {
+        "language": { "enum": ["typescript", "python"] },
+        "sdkVersion": { "type": "string" }
+      }
+    },
+    "scrubbing": {
+      "type": "object",
+      "required": ["enabled", "redactedCount", "rulesApplied"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "redactedCount": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "rulesApplied": { "type": "array" }
+      }
+    },
+    "interactions": { "type": "array", "items": { "$ref": "#/$defs/interaction" } }
+  },
+  "$defs": {
+    "interaction": {
+      "type": "object",
+      "required": [
+        "seq", "kind", "provider", "fingerprint", "timestamp",
+        "durationMs", "request", "response"
+      ],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "kind": {
+          "enum": ["llm.chat", "llm.responses", "mcp.stdio", "mcp.http", "http.fetch", "agent.turn"]
+        },
+        "provider": { "type": "string", "minLength": 1 },
+        "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
+        "timestamp": { "type": "string" },
+        "durationMs": { "type": "number", "minimum": 0 },
+        "request": {
+          "type": "object",
+          "required": ["target"],
+          "properties": { "target": { "type": "string" } }
+        },
+        "response": { "type": "object" }
+      }
+    },
+    "CassetteV1": {
+      "allOf": [{ "$ref": "#" }],
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "nodeVersion": { "type": "string" },
+            "pythonVersion": { "type": "string" }
+          }
+        },
+        "scrubbing": {
+          "type": "object",
+          "properties": {
+            "rulesApplied": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "metadata": { "type": "object" },
+        "interactions": { "type": "array", "items": { "$ref": "#/$defs/interactionDetails" } }
+      }
+    },
+    "interactionDetails": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "object",
+          "properties": {
+            "method": { "type": "string" },
+            "headers": { "$ref": "#/$defs/headers" },
+            "body": {},
+            "mcp": {
+              "type": "object",
+              "required": ["jsonrpc", "method", "transport"],
+              "properties": {
+                "jsonrpc": { "const": "2.0" },
+                "id": { "type": ["string", "number", "null"] },
+                "method": { "type": "string" },
+                "params": {},
+                "transport": { "enum": ["stdio", "streamable-http"] }
+              }
+            },
+            "sdk": {
+              "type": "object",
+              "required": ["adapter"],
+              "properties": {
+                "adapter": {
+                  "enum": ["vercel-ai", "anthropic", "claude-agent", "openai", "google-genai", "custom"]
+                },
+                "model": { "type": "string" },
+                "operation": { "type": "string" },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {
+                      "name": { "type": "string" },
+                      "description": { "type": "string" },
+                      "inputSchema": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "response": {
+          "type": "object",
+          "properties": {
+            "status": { "type": "number" },
+            "headers": { "$ref": "#/$defs/headers" },
+            "body": {},
+            "mcp": {
+              "type": "object",
+              "required": ["jsonrpc"],
+              "properties": {
+                "jsonrpc": { "const": "2.0" },
+                "id": { "type": ["string", "number", "null"] },
+                "result": {},
+                "error": {
+                  "type": "object",
+                  "required": ["code", "message"],
+                  "properties": {
+                    "code": { "type": "number" },
+                    "message": { "type": "string" },
+                    "data": {}
+                  }
+                }
+              }
+            },
+            "sdk": {
+              "type": "object",
+              "properties": {
+                "text": { "type": "string" },
+                "toolCalls": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "args"],
+                    "properties": {
+                      "id": { "type": "string" },
+                      "name": { "type": "string" },
+                      "args": {}
+                    }
+                  }
+                },
+                "finishReason": { "type": "string" },
+                "chunks": { "type": "array" }
+              }
+            },
+            "error": {
+              "type": "object",
+              "required": ["name", "message"],
+              "properties": {
+                "name": { "type": "string" },
+                "message": { "type": "string" },
+                "code": { "type": "string" }
+              }
+            }
+          }
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "inputTokens": { "type": "number" },
+            "outputTokens": { "type": "number" },
+            "totalTokens": { "type": "number" },
+            "costUsd": { "type": "number" }
+          }
+        },
+        "scrubbedFields": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "headers": { "type": "object", "additionalProperties": { "type": "string" } }
+  }
+}

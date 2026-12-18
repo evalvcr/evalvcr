@@ -52,6 +52,8 @@
       "types": "./dist/schemas.d.ts",
       "import": "./dist/schemas.js"
     },
+    "./schemas/cassette.v1.json": "./schemas/evalvcr.cassette.v1.schema.json",
+    "./schemas/report.v1.json": "./schemas/evalvcr.report.v1.schema.json",
     "./scrub": {
       "types": "./dist/scrub.d.ts",
       "import": "./dist/scrub.js"
@@ -91,6 +93,7 @@
   },
   "files": [
     "dist",
+    "schemas",
     "README.md",
     "LICENSE"
   ],
