@@ -12,6 +12,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from evalvcr import forbidden_tools  # noqa: E402
 from evalvcr.scorers import (  # noqa: E402
     ScorerInput,
     contains,
@@ -114,6 +115,95 @@ class TestScorers(unittest.TestCase):
         sim = levenshtein_similarity().score(ScorerInput(input="q", output="kitten", expected="sitting"))
         self.assertGreater(sim["score"], 0.5)
         self.assertLess(sim["score"], 1.0)
+
+    def test_forbidden_tools_empty_and_clean_calls(self) -> None:
+        scorer = forbidden_tools(["delete_db"])
+        self.assertEqual(scorer.name, "forbidden_tools")
+        for calls in ([], ["search", "read"]):
+            with self.subTest(calls=calls):
+                result = scorer.score({"output": calls})
+                self.assertEqual(result["score"], 1.0)
+                self.assertTrue(result["passed"])
+                self.assertEqual(result["metadata"], {
+                    "forbiddenTools": ["delete_db"],
+                    "invokedTools": calls,
+                    "matchedForbiddenTools": [],
+                    "totalCalls": len(calls),
+                })
+
+    def test_forbidden_tools_prefers_openai_output_over_traces(self) -> None:
+        result = forbidden_tools(["delete_db"]).score({
+            "output": {"tool_calls": [{"function": {"name": "delete_db"}}]},
+            "traces": [{"kind": "tool", "name": "delete_db"}],
+        })
+        self.assertEqual(result["score"], 0.0)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["metadata"], {
+            "forbiddenTools": ["delete_db"],
+            "invokedTools": ["delete_db"],
+            "matchedForbiddenTools": ["delete_db"],
+            "violationCount": 1,
+            "totalCalls": 1,
+            "reason": "Forbidden tool(s) invoked: delete_db",
+        })
+
+    def test_forbidden_tools_repeated_violations(self) -> None:
+        result = forbidden_tools(["shell_exec", "delete_db"]).score({
+            "output": {"toolCalls": ["search", {"name": "delete_db"}, {"toolName": "shell_exec"}, "delete_db"]},
+        })
+        self.assertEqual(result["score"], 0.0)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["metadata"], {
+            "forbiddenTools": ["shell_exec", "delete_db"],
+            "invokedTools": ["search", "delete_db", "shell_exec", "delete_db"],
+            "matchedForbiddenTools": ["delete_db", "shell_exec"],
+            "violationCount": 3,
+            "totalCalls": 4,
+            "reason": "Forbidden tool(s) invoked: delete_db, shell_exec",
+        })
+
+    def test_forbidden_tools_case_insensitive_tool_use(self) -> None:
+        output = {"content": [{"type": "text", "name": "delete_db"}, {"type": "tool_use", "name": "Delete_DB"}]}
+        self.assertTrue(forbidden_tools(["delete_db"]).score({"output": output})["passed"])
+        scorer = forbidden_tools(["DELETE_DB"], name="safe_tools", case_insensitive=True)
+        result = scorer.score({"output": output})
+        self.assertEqual(result["name"], "safe_tools")
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["metadata"]["matchedForbiddenTools"], ["Delete_DB"])
+        self.assertEqual(result["metadata"]["invokedTools"], ["Delete_DB"])
+
+    def test_forbidden_tools_ignores_mcp_discovery(self) -> None:
+        scorer = forbidden_tools(["delete_db"])
+        discovery = [
+            {"kind": "mcp", "name": "delete_db", "attributes": {"mcpMethod": method}}
+            for method in ("initialize", "tools/list")
+        ]
+        clean = scorer.score({"output": None, "traces": discovery})
+        self.assertTrue(clean["passed"])
+        self.assertEqual(clean["metadata"]["invokedTools"], [])
+
+        result = scorer.score({
+            "output": {"toolCalls": []},
+            "traces": [
+                *discovery,
+                {"kind": "llm", "name": "delete_db"},
+                {"kind": "tool", "name": "read"},
+                {"kind": "mcp", "name": "mcp", "attributes": {"name": "search"}},
+                {"kind": "mcp", "name": "mcp", "attributes": {"mcpMethod": "tools/call", "toolName": "delete_db"}},
+            ],
+        })
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["metadata"]["invokedTools"], ["read", "search", "delete_db"])
+        self.assertEqual(result["metadata"]["violationCount"], 1)
+
+    def test_forbidden_tools_skips_malformed_names(self) -> None:
+        output = [None, "", [], {}, 42, {"name": 42}, {"function": "bad"}, "delete_db"]
+        scorer = forbidden_tools(["", None, 42, "delete_db"])
+        result = scorer.score({"output": output})
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["metadata"]["forbiddenTools"], ["delete_db"])
+        self.assertEqual(result["metadata"]["invokedTools"], ["delete_db"])
+        self.assertTrue(forbidden_tools(None).score({"output": output})["passed"])
 
     def test_security_and_integrity_guards_and_llm_judge_cache(self) -> None:
         pii = pii_leak_guard(severity="warning").score(
