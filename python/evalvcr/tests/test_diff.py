@@ -199,6 +199,12 @@ class TestDiffEngineAndCLI(unittest.TestCase):
         self.assertEqual(compact_json, {**report, "entries": []})
         self.assertIn("[MATCH]", format_cassette_diff(report))
 
+    def test_compact_json_rejects_integer_overflow(self) -> None:
+        report = {"entries": [], "value": 10**309}
+        with self.assertRaisesRegex(ValueError, "finite"):
+            format_cassette_diff(report, "json", compact=True)
+        self.assertEqual(json.loads(format_cassette_diff(report, "json")), report)
+
     def test_compact_drift_limits_paths_and_keeps_missing_and_extra(self) -> None:
         match = _make_interaction(0)
         before = _make_interaction(1, response={"body": [0] * 7})

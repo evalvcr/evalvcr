@@ -222,6 +222,7 @@ class TestInterop(unittest.TestCase):
             changed["fingerprint"] = compute_fingerprint("http.fetch", "api", changed["request"])
             changed["response"]["body"] = [
                 1.0, -0.0, 1e-7, 1.5e-5, 1e20, {"z": 0, "10": 1, "2": 2, "01": 3},
+                10**21, 2**53 + 1, -(2**53 + 1), 10**308, True, False,
             ]
             after["interactions"][2]["response"]["mcp"]["result"]["tools"] = [{"name": "café|new"}]
             actual.write_text(json.dumps(after), encoding="utf-8")

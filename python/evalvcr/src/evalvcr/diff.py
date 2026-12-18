@@ -376,6 +376,12 @@ def _compact_json(value: Any, indent: str = "") -> str:
     elif isinstance(value, (list, tuple)) and value:
         opening, closing = "[", "]"
         items = (_compact_json(item, child_indent) for item in value)
+    elif isinstance(value, int) and abs(value) >= 2**53:
+        # JSON.parse rounds integers outside the safe range to binary64.
+        try:
+            return canonical_json(float(value))
+        except OverflowError:
+            raise ValueError("Compact JSON requires finite numbers") from None
     elif isinstance(value, float) and math.isfinite(value):
         return canonical_json(value)
     else:
