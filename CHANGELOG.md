@@ -5,13 +5,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-### Added
-- **Playground Client-Only Markdown & JSON Exports** for filtered trace timelines and drift diffs (`copy-timeline-md`, `export-timeline-md`, `export-timeline-json`, `copy-diff-md`, `export-diff-md`, `export-diff-json`) with Markdown/HTML cell escaping and zero network calls ([#109](https://github.com/evalvcr/evalvcr/issues/109)).
-- **Structured JUnit `<properties>` on Replay Drift & Cassette Misses** across TypeScript and Python (`evalvcr.cassette`, `evalvcr.seq`, `evalvcr.firstDiffPath`), backed by `trial.drift` metadata on `ReportV1` and byte-identical shared JUnit fixtures ([#106](https://github.com/evalvcr/evalvcr/issues/106)).
-- **Read-only `evalvcr verify` CLI** across TypeScript and Python (`evalvcr.verify.v1` JSON & pretty output) validating Cassette v1 and Report v1 schemas, scrubbing state, canonical SHA-256 fingerprints, and scrubbed finding evidence without modifying files on disk.
+## [0.6.0] - 2026-12-18
 
-### Changed
-- Updated `.github/workflows/reusable-evalvcr.yml` to pin `evalvcr/evalvcr-action` to its `v0.3.0` commit SHA.
+### Added
+- **Deterministic `allowedToolsOnly` Atomic Scorer:** Added `allowedToolsOnly` to `@evalvcr/scorers` enforcing explicit tool allowlists across LLM and MCP `tools/call` spans while ignoring non-call MCP discovery spans (`tools/list`, `initialize`) ([#158](https://github.com/evalvcr/evalvcr/issues/158), [#159](https://github.com/evalvcr/evalvcr/pull/159) thanks `@abubokkor-cse`, [#160](https://github.com/evalvcr/evalvcr/pull/160)).
+- **Built-In Volatile-Fields Request Normalizer Preset:** Added `volatileFieldsPreset` (TypeScript) and `volatile_fields_preset` (Python) covering common dynamic fields (`id`, `created`, `request_id`, `timestamp`) with cross-language SHA-256 fingerprint parity ([#155](https://github.com/evalvcr/evalvcr/issues/155), [#161](https://github.com/evalvcr/evalvcr/pull/161) thanks `@JayDev-27`).
+- **Enhanced Cassette Miss Diagnostics:** Surfaced the closest candidate interaction index and scrubbed field-level diffs when strict replay encounters a cassette miss across TypeScript and Python ([#156](https://github.com/evalvcr/evalvcr/issues/156), [#162](https://github.com/evalvcr/evalvcr/pull/162) thanks `@JayDev-27`).
+- **Shared MCP Edge-Case & Streaming Normalization Conformance Vectors:** Added cross-language TypeScript and Python conformance fixtures verifying MCP transport edge cases and streaming normalization parity ([#157](https://github.com/evalvcr/evalvcr/issues/157), [#163](https://github.com/evalvcr/evalvcr/pull/163) thanks `@JayDev-27`).
+- **Three New Runnable Offline Framework VCR Recipes:** Added offline replay recipes for Claude Agent SDK over MCP `stdio` (`examples/claude-agent-sdk-stdio`, [#152](https://github.com/evalvcr/evalvcr/pull/152) thanks `@osirisnasbre`), Vercel AI SDK tool calls (`examples/vercel-ai-sdk-vcr`, [#153](https://github.com/evalvcr/evalvcr/issues/153), [#164](https://github.com/evalvcr/evalvcr/pull/164) thanks `@JayDev-27`), and PydanticAI structured tool calls with `pytest` (`examples/pydantic-ai-offline-vcr`, [#154](https://github.com/evalvcr/evalvcr/issues/154), [#165](https://github.com/evalvcr/evalvcr/pull/165) thanks `@JayDev-27`).
+- **Cryptographically Signed Git Version Tags:** Added `.github/allowed_signers` and offline SSH tag-signature verification instructions in `SECURITY.md` starting with signed release tag `v0.6.0`.
 
 ## [0.5.0] - 2026-12-16
 

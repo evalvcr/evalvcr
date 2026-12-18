@@ -8,8 +8,9 @@ recorded secrets and PII before writing `.evalvcr.json` cassettes to disk.
 
 | Version | Supported |
 | :--- | :--- |
-| `0.3.x` | Yes |
-| `<0.3.0` | No |
+| `0.6.x` | Yes |
+| `0.5.x` | Yes |
+| `<0.5.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -64,6 +65,11 @@ for GHCR and GitHub Releases — with cryptographic attestations:
 - **Docker images (`ghcr.io/evalvcr/evalvcr`):**
   ```bash
   gh attestation verify oci://ghcr.io/evalvcr/evalvcr:latest --repo evalvcr/evalvcr
+  ```
+- **Signed Git Version Tags (`v0.6.0+`):**
+  Release tags are cryptographically signed with SSH (`git tag -s`). Verify tags offline against [`.github/allowed_signers`](.github/allowed_signers):
+  ```bash
+  git -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v v0.6.0
   ```
 
 Private signing keys never reside on public distribution servers; all

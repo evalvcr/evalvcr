@@ -4,6 +4,12 @@ This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along wi
 
 ## Shipped Releases
 
+### v0.6.0 (2026-12-18) - Framework Recipes, Volatile-Field Normalizers, Miss Diagnostics & Signed Tags
+
+- **Framework Recipes & MCP Conformance:** Added runnable offline VCR recipes for Claude Agent SDK over MCP `stdio` (#152), Vercel AI SDK tool calls (#164), and PydanticAI structured tool calls with `pytest` (#165), plus shared TS/Python MCP edge-case and streaming normalization conformance vectors (#163).
+- **Normalizers, Diagnostics & Scorers:** Added built-in `volatileFieldsPreset` / `volatile_fields_preset` across TypeScript and Python (#161), closest-candidate index and scrubbed field-level diff diagnostics on cassette misses (#162), and the deterministic `allowedToolsOnly` atomic scorer in `@evalvcr/scorers` (#159, #160).
+- **Signed Release Tags:** Enabled cryptographically signed Git release tags (`git tag -s`) backed by `.github/allowed_signers` verification in `SECURITY.md`.
+
 ### v0.5.0 (2026-12-16) - MCP Server Mode, Framework Recipes & OpenSSF Gold Readiness
 
 - **Zero-Dependency MCP Stdio Server:** Added `evalvcr mcp [--root <dir>]` exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports`, published to the Official MCP Registry as `io.github.evalvcr/evalvcr` (#143).
@@ -23,11 +29,11 @@ This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along wi
 
 ## Upcoming Releases
 
-### v0.6.0 - OpenSSF Gold Completion & Ecosystem Adoption
+### v0.7.0 - OpenSSF Gold Governance, Python Parity & Multi-Agent Diagnostics
 
-- **OpenSSF Gold Governance (`91%` -> `100%`):** Onboard at least one repeat external co-maintainer with commit and release review rights (`bus_factor >= 2`) and sustain `>= 50%` independent peer review (`two_person_review`).
-- **Additional Framework & Protocol Coverage:** Runnable offline VCR recipe for Claude Agent SDK with MCP `stdio` assertions, plus expanded MCP transport edge-case fixtures and cross-language streaming conformance vectors.
-- **CLI Ergonomics:** Custom JSONPath normalizer preset for common volatile fields (`id`, `created`, `request_id`, `timestamp`) and richer cassette miss diagnostics showing the closest candidate interaction index and field diff.
+- **OpenSSF Gold Governance (`bus_factor >= 2` & `two_person_review`):** Onboard at least one repeat external co-maintainer with commit and release review rights under `GOVERNANCE.md` and sustain `>= 50%` independent peer review across pre-release changes.
+- **Python & MCP Parity:** Bring `evalvcr mcp` stdio server and `evalvcr diff --compact` parity to the Python companion package (`python/evalvcr`), plus Streamable HTTP MCP session resumption conformance fixtures.
+- **Diagnostics & Ecosystem Ergonomics:** Add deterministic `maxToolCalls` / `toolOrder` atomic scorers in `@evalvcr/scorers`, JSON Schema export for `evalvcr.cassette.v1` and `evalvcr.report.v1`, and an offline CrewAI / AutoGen multi-agent VCR recipe.
 
 ### v1.0.0 - Schema Stability & Long-Term Support
 
