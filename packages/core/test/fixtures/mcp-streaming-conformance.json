@@ -141,6 +141,152 @@
       }
     },
     {
+      "id": "mcp-streamable-http-initialize",
+      "kind": "mcp.http",
+      "provider": "search-mcp",
+      "requestA": {
+        "method": "POST",
+        "target": "https://mcp.example.test/rpc",
+        "headers": { "Authorization": "fixture-client-a" },
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "test-client", "version": "1.0" }
+          },
+          "transport": "streamable-http"
+        }
+      },
+      "requestB": {
+        "method": "POST",
+        "target": "https://mcp.example.test/rpc",
+        "headers": { "Authorization": "fixture-client-b" },
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 101,
+          "method": "initialize",
+          "params": {
+            "clientInfo": { "version": "1.0", "name": "test-client" },
+            "capabilities": {},
+            "protocolVersion": "2025-11-25"
+          },
+          "transport": "streamable-http"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Mcp-Session-Id": "session-a", "Set-Cookie": "sid=fixture" },
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "search-mcp", "version": "1.0" }
+          }
+        }
+      },
+      "expectedResponseHeaders": { "Mcp-Session-Id": "session-a", "Set-Cookie": "[REDACTED:SECRET]" },
+      "expectedFingerprint": "95b7188525f5e3b0e8a9e968e984cb4c1a51e988e7e7b065fee2e82b25351d54"
+    },
+    {
+      "id": "mcp-streamable-http-resume-tools-call",
+      "kind": "mcp.http",
+      "provider": "search-mcp",
+      "normalizers": { "uuidPaths": ["mcp.params._meta.traceId"] },
+      "requestA": {
+        "method": "POST",
+        "target": "https://mcp.example.test/rpc",
+        "headers": {
+          "Authorization": "fixture-client-a",
+          "Mcp-Session-Id": "session-a",
+          "Last-Event-ID": "event-7"
+        },
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/call",
+          "params": {
+            "name": "search",
+            "arguments": { "query": "café" },
+            "_meta": { "traceId": "aaaaaaaa-1111-4222-8333-444444444444", "progressToken": 1 }
+          },
+          "transport": "streamable-http"
+        }
+      },
+      "requestB": {
+        "method": "POST",
+        "target": "https://mcp.example.test/rpc",
+        "headers": {
+          "Last-Event-ID": "event-42",
+          "Mcp-Session-Id": "session-b",
+          "Authorization": "fixture-client-b"
+        },
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 102,
+          "method": "tools/call",
+          "params": {
+            "_meta": { "progressToken": 1, "traceId": "bbbbbbbb-1111-4222-8333-444444444444" },
+            "arguments": { "query": "café" },
+            "name": "search"
+          },
+          "transport": "streamable-http"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "text/event-stream" },
+        "stream": true,
+        "chunks": [
+          "id: event-8\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":1,\"progress\":1}}\n\n",
+          "id: event-9\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"café\"}]}}\n\n"
+        ]
+      },
+      "expectedFingerprint": "1537eb3ffd22ff38591d6631d9c6f8fa114d4ab85b4746f3bae3dd4e4c7808ea"
+    },
+    {
+      "id": "mcp-streamable-http-expired-session",
+      "kind": "mcp.http",
+      "provider": "search-mcp",
+      "requestA": {
+        "method": "POST",
+        "target": "https://mcp.example.test/rpc",
+        "headers": { "Mcp-Session-Id": "session-a", "Last-Event-ID": "event-9" },
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "tools/list",
+          "params": {},
+          "transport": "streamable-http"
+        }
+      },
+      "requestB": {
+        "method": "POST",
+        "target": "https://mcp.example.test/rpc",
+        "headers": { "Mcp-Session-Id": "session-b", "Last-Event-ID": "event-44" },
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "tools/list",
+          "params": {},
+          "transport": "streamable-http"
+        }
+      },
+      "response": {
+        "status": 404,
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "error": { "code": -32001, "message": "Session expired" }
+        }
+      },
+      "expectedFingerprint": "01f9ed1dca06991d3feb22eed97fc973da45bebc0b425e82fb8ecf18bf6b9538"
+    },
+    {
       "id": "streaming-sse-chunked-tool-calls-normalized",
       "kind": "llm.chat",
       "provider": "openai",

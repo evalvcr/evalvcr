@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/interop.test.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | bidirectional TS <-> Python Cassette v1 & Report v1 strict interop tests
 
@@ -15,6 +17,7 @@ import {
   unixTimestampNormalizer,
   uuidNormalizer,
 } from "../src/normalizers.js";
+import { REDACTED_SECRET, scrubValue } from "../src/scrub.js";
 import { wrapMCPClient } from "../src/interceptors/mcp.js";
 import {
   canonicalJson,
@@ -24,6 +27,7 @@ import {
 } from "../src/schemas.js";
 import type {
   CassetteInteractionRequestV1,
+  CassetteInteractionResponseV1,
   InteractionKind,
   RequestNormalizer,
 } from "../src/types.js";
@@ -917,7 +921,7 @@ print("PY_RECORD_NORM_OK")`,
     expect(readFileSync(pyOut)).toEqual(readFileSync(tsOut));
   });
 
-  it("matches shared MCP edge-case and normalized streaming SSE conformance vectors across TS and Python", () => {
+  it("matches MCP, Streamable HTTP session resumption and SSE vectors across TS and Python", async () => {
     const fixturePath = resolve(
       repoRoot,
       "packages/core/test/fixtures/mcp-streaming-conformance.json"
@@ -935,13 +939,17 @@ print("PY_RECORD_NORM_OK")`,
         };
         requestA: CassetteInteractionRequestV1;
         requestB: CassetteInteractionRequestV1;
-        response: Record<string, unknown>;
+        response: CassetteInteractionResponseV1;
+        expectedResponseHeaders?: Record<string, string>;
+        expectedFingerprint?: string;
       }>;
     };
     expect(fixture.schemaVersion).toBe("evalvcr.conformance.v1");
-    expect(fixture.vectors.length).toBeGreaterThanOrEqual(4);
+    expect(fixture.vectors.length).toBeGreaterThanOrEqual(7);
 
-    const tsResults = fixture.vectors.map((vec) => {
+    const cassetteDir = makeTempDir();
+    const tsResults = [];
+    for (const vec of fixture.vectors) {
       const normalizers: RequestNormalizer[] = [];
       if (vec.normalizers?.uuidPaths?.length) {
         normalizers.push(uuidNormalizer({ paths: vec.normalizers.uuidPaths }));
@@ -954,36 +962,63 @@ print("PY_RECORD_NORM_OK")`,
           unixTimestampNormalizer({ paths: vec.normalizers.unixMsPaths, unit: "milliseconds" })
         );
       }
-      const normA =
-        normalizers.length > 0
-          ? applyRequestNormalizers(vec.requestA, normalizers, {
-              kind: vec.kind,
-              provider: vec.provider,
-            })
-          : vec.requestA;
-      const normB =
-        normalizers.length > 0
-          ? applyRequestNormalizers(vec.requestB, normalizers, {
-              kind: vec.kind,
-              provider: vec.provider,
-            })
-          : vec.requestB;
+      const ctx = { kind: vec.kind, provider: vec.provider };
+      const normalize = (request: CassetteInteractionRequestV1) => {
+        const normalized = applyRequestNormalizers(scrubValue(request), normalizers, ctx);
+        if (request.headers) {
+          const headers = { ...request.headers };
+          if (headers.Authorization) headers.Authorization = REDACTED_SECRET;
+          expect(normalized.headers, vec.id).toEqual(headers);
+        }
+        return normalized;
+      };
+      const normA = normalize(vec.requestA);
+      const normB = normalize(vec.requestB);
       const fpA = computeFingerprint(vec.kind, vec.provider, normA);
       const fpB = computeFingerprint(vec.kind, vec.provider, normB);
       expect(fpA, vec.id).toBe(fpB);
-      return {
+      if (vec.expectedFingerprint) expect(fpA, vec.id).toBe(vec.expectedFingerprint);
+
+      const response = scrubValue(vec.response);
+      expect(response, vec.id).toEqual(
+        vec.expectedResponseHeaders
+          ? { ...vec.response, headers: vec.expectedResponseHeaders }
+          : vec.response
+      );
+      const options = { name: vec.id, cassetteDir, requestNormalizers: normalizers };
+      await withVCR({ ...options, mode: "record" }, (vcr) =>
+        vcr.interact({
+          ...ctx,
+          request: vec.requestA,
+          execute: () => ({ response: vec.response }),
+        })
+      );
+      const hit = await withVCR({ ...options, mode: "strict" }, (vcr) =>
+        vcr.interact({
+          ...ctx,
+          request: vec.requestB,
+          execute: () => {
+            throw new Error("unexpected live fallback on " + vec.id);
+          },
+        })
+      );
+      expect(hit.request, vec.id).toEqual(normA);
+      expect(hit.response, vec.id).toEqual(response);
+      expect(hit.fingerprint, vec.id).toBe(fpA);
+      tsResults.push({
         id: vec.id,
         canonA: canonicalJson(normA),
         canonB: canonicalJson(normB),
-        canonResponse: canonicalJson(vec.response),
+        canonResponse: canonicalJson(response),
         fp: fpA,
-      };
-    });
+      });
+    }
 
     const pyScript = [
       "import json, sys",
       "from evalvcr.cassette import canonical_json, compute_fingerprint",
       "from evalvcr.normalizers import apply_request_normalizers, iso8601_normalizer, unix_timestamp_normalizer, uuid_normalizer",
+      "from evalvcr.scrub import scrub_value",
       "fixture = json.loads(open(sys.argv[1], encoding='utf-8').read())",
       "out = []",
       "for vec in fixture['vectors']:",
@@ -993,12 +1028,12 @@ print("PY_RECORD_NORM_OK")`,
       "    if ncfg.get('iso8601Paths'): norms.append(iso8601_normalizer(paths=ncfg['iso8601Paths']))",
       "    if ncfg.get('unixMsPaths'): norms.append(unix_timestamp_normalizer(paths=ncfg['unixMsPaths'], unit='milliseconds'))",
       "    ctx = {'kind': vec['kind'], 'provider': vec['provider']}",
-      "    na = apply_request_normalizers(vec['requestA'], norms, ctx) if norms else vec['requestA']",
-      "    nb = apply_request_normalizers(vec['requestB'], norms, ctx) if norms else vec['requestB']",
+      "    na = apply_request_normalizers(scrub_value(vec['requestA']), norms, ctx)",
+      "    nb = apply_request_normalizers(scrub_value(vec['requestB']), norms, ctx)",
       "    fpa = compute_fingerprint(vec['kind'], vec['provider'], na)",
       "    fpb = compute_fingerprint(vec['kind'], vec['provider'], nb)",
       "    assert fpa == fpb, vec['id']",
-      "    out.append({'id': vec['id'], 'canonA': canonical_json(na), 'canonB': canonical_json(nb), 'canonResponse': canonical_json(vec['response']), 'fp': fpa})",
+      "    out.append({'id': vec['id'], 'canonA': canonical_json(na), 'canonB': canonical_json(nb), 'canonResponse': canonical_json(scrub_value(vec['response'])), 'fp': fpa})",
       "print(json.dumps(out))",
     ].join("\n");
 

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_interop.py
 # language: Python >= 3.10 | cross-language TS <-> Python Cassette v1 & Report v1 interop tests
 
@@ -31,6 +33,7 @@ from evalvcr.normalizers import (  # noqa: E402
 from evalvcr.interceptors import wrap_mcp_stdio  # noqa: E402
 from evalvcr.runner import clear_registered_suites, define_eval, run_evals  # noqa: E402
 from evalvcr.scorers import exact_match  # noqa: E402
+from evalvcr.scrub import REDACTED_SECRET, scrub_value  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TS_SCHEMAS_JS = REPO_ROOT / "packages" / "core" / "dist" / "schemas.js"
@@ -219,25 +222,32 @@ class TestInterop(unittest.TestCase):
                     unix_timestamp_normalizer(paths=ncfg["unixMsPaths"], unit="milliseconds")
                 )
             ctx = {"kind": vec["kind"], "provider": vec["provider"]}
-            norm_a = (
-                apply_request_normalizers(vec["requestA"], norms, ctx)
-                if norms
-                else vec["requestA"]
-            )
-            norm_b = (
-                apply_request_normalizers(vec["requestB"], norms, ctx)
-                if norms
-                else vec["requestB"]
-            )
+            norm_a = apply_request_normalizers(scrub_value(vec["requestA"]), norms, ctx)
+            norm_b = apply_request_normalizers(scrub_value(vec["requestB"]), norms, ctx)
+            for request, normalized in ((vec["requestA"], norm_a), (vec["requestB"], norm_b)):
+                if "headers" in request:
+                    headers = request["headers"].copy()
+                    if "Authorization" in headers:
+                        headers["Authorization"] = REDACTED_SECRET
+                    self.assertEqual(normalized["headers"], headers, vec["id"])
+
             fp_a = compute_fingerprint(vec["kind"], vec["provider"], norm_a)
             fp_b = compute_fingerprint(vec["kind"], vec["provider"], norm_b)
             self.assertEqual(fp_a, fp_b, vec["id"])
+            if "expectedFingerprint" in vec:
+                self.assertEqual(fp_a, vec["expectedFingerprint"], vec["id"])
+
+            response = scrub_value(vec["response"])
+            expected_response = vec["response"].copy()
+            if "expectedResponseHeaders" in vec:
+                expected_response["headers"] = vec["expectedResponseHeaders"]
+            self.assertEqual(response, expected_response, vec["id"])
             py_vectors.append(
                 {
                     "id": vec["id"],
                     "canonA": canonical_json(norm_a),
                     "canonB": canonical_json(norm_b),
-                    "canonResponse": canonical_json(vec["response"]),
+                    "canonResponse": canonical_json(response),
                     "fp": fp_a,
                 }
             )
@@ -268,42 +278,55 @@ class TestInterop(unittest.TestCase):
                         vec["requestB"],
                         lambda: self.fail("unexpected live fallback on conformance vector"),
                     )
-                    rep.verify_complete()
-                    if "error" in (vec["response"].get("mcp") or {}):
-                        self.assertEqual(
-                            hit["response"]["mcp"]["error"]["code"],
-                            vec["response"]["mcp"]["error"]["code"],
-                        )
+                    self.assertEqual(hit["request"], norm_a, vec["id"])
+                    self.assertEqual(hit["response"], response, vec["id"])
+                    self.assertEqual(hit["fingerprint"], fp_a, vec["id"])
 
         node_bin = shutil.which("node")
-        ts_norm_js = REPO_ROOT / "packages" / "core" / "dist" / "normalizers.js"
-        if node_bin and TS_SCHEMAS_JS.exists() and ts_norm_js.exists():
-            node_script = (
-                "import fs from 'node:fs';"
-                f"import {{ canonicalJson, computeFingerprint }} from {json.dumps(TS_SCHEMAS_JS.as_uri())};"
-                f"import {{ applyRequestNormalizers, iso8601Normalizer, unixTimestampNormalizer, uuidNormalizer }} from {json.dumps(ts_norm_js.as_uri())};"
-                f"const fixture = JSON.parse(fs.readFileSync({json.dumps(str(fixture_path))}, 'utf8'));"
-                "const out = fixture.vectors.map((vec) => {"
-                "  const norms = [];"
-                "  if (vec.normalizers?.uuidPaths?.length) norms.push(uuidNormalizer({ paths: vec.normalizers.uuidPaths }));"
-                "  if (vec.normalizers?.iso8601Paths?.length) norms.push(iso8601Normalizer({ paths: vec.normalizers.iso8601Paths }));"
-                "  if (vec.normalizers?.unixMsPaths?.length) norms.push(unixTimestampNormalizer({ paths: vec.normalizers.unixMsPaths, unit: 'milliseconds' }));"
-                "  const ctx = { kind: vec.kind, provider: vec.provider };"
-                "  const na = norms.length ? applyRequestNormalizers(vec.requestA, norms, ctx) : vec.requestA;"
-                "  const nb = norms.length ? applyRequestNormalizers(vec.requestB, norms, ctx) : vec.requestB;"
-                "  return { id: vec.id, canonA: canonicalJson(na), canonB: canonicalJson(nb), canonResponse: canonicalJson(vec.response), fp: computeFingerprint(vec.kind, vec.provider, na) };"
-                "});"
-                "console.log(JSON.stringify(out));"
-            )
-            proc = subprocess.run(
-                [node_bin, "--input-type=module", "-e", node_script],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=True,
-            )
-            ts_vectors = json.loads(proc.stdout.strip())
-            self.assertEqual(py_vectors, ts_vectors)
+        self.assertIsNotNone(node_bin, "Node.js is required for conformance tests")
+        self.assertTrue(TS_SCHEMAS_JS.exists(), "Run pnpm build before interop tests")
+        node_script = """
+            import assert from 'node:assert/strict';
+            import fs from 'node:fs';
+            import { canonicalJson, computeFingerprint } from './schemas.js';
+            import { scrubValue } from './scrub.js';
+            import {
+              applyRequestNormalizers, iso8601Normalizer, unixTimestampNormalizer, uuidNormalizer
+            } from './normalizers.js';
+
+            const fixture = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));
+            const out = fixture.vectors.map((vec) => {
+              const norms = [];
+              const { uuidPaths, iso8601Paths, unixMsPaths } = vec.normalizers ?? {};
+              if (uuidPaths?.length) norms.push(uuidNormalizer({ paths: uuidPaths }));
+              if (iso8601Paths?.length) norms.push(iso8601Normalizer({ paths: iso8601Paths }));
+              if (unixMsPaths?.length) {
+                norms.push(unixTimestampNormalizer({ paths: unixMsPaths, unit: 'milliseconds' }));
+              }
+              const ctx = { kind: vec.kind, provider: vec.provider };
+              const na = applyRequestNormalizers(scrubValue(vec.requestA), norms, ctx);
+              const nb = applyRequestNormalizers(scrubValue(vec.requestB), norms, ctx);
+              const fp = computeFingerprint(vec.kind, vec.provider, na);
+              assert.equal(fp, computeFingerprint(vec.kind, vec.provider, nb), vec.id);
+              return {
+                id: vec.id,
+                canonA: canonicalJson(na),
+                canonB: canonicalJson(nb),
+                canonResponse: canonicalJson(scrubValue(vec.response)),
+                fp,
+              };
+            });
+            console.log(JSON.stringify(out));
+        """
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", node_script, str(fixture_path)],
+            cwd=TS_SCHEMAS_JS.parent,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(py_vectors, json.loads(proc.stdout))
 
 
 if __name__ == "__main__":
