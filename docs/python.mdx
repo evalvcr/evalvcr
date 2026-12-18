@@ -86,7 +86,9 @@ See [`examples/python-async-httpx/`](https://github.com/evalvcr/evalvcr/tree/mai
 
 ## Using the Python CLI
 
-Run `define_eval(...)` suites or inspect/scrub/export artifacts directly:
+Run `define_eval(...)` suites or inspect, scrub, export, and compare artifacts directly.
+
+Use `--compact` with `pretty`, `markdown`, or `json` to keep the totals and omit matching interactions. In Python, pass `compact=True` to `format_cassette_diff`.
 
 ```bash
 evalvcr --version

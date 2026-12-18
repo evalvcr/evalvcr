@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 import subprocess
@@ -24,6 +25,7 @@ from evalvcr.cassette import (  # noqa: E402
     validate_cassette_v1,
     validate_report_v1,
 )
+from evalvcr.diff import diff_cassettes, format_cassette_diff  # noqa: E402
 from evalvcr.normalizers import (  # noqa: E402
     apply_request_normalizers,
     iso8601_normalizer,
@@ -38,6 +40,7 @@ from evalvcr.scrub import REDACTED_SECRET, scrub_value  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TS_SCHEMAS_JS = REPO_ROOT / "packages" / "core" / "dist" / "schemas.js"
 TS_CASSETTE_JS = REPO_ROOT / "packages" / "core" / "dist" / "cassette.js"
+TS_CLI_JS = REPO_ROOT / "packages" / "core" / "dist" / "cli.js"
 
 
 class TestInterop(unittest.TestCase):
@@ -196,6 +199,44 @@ class TestInterop(unittest.TestCase):
                 self.assertTrue(ts_res["vcValid"])
                 self.assertTrue(ts_res["vrValid"])
                 self.assertEqual(ts_res["replayedText"], "pong")
+
+    def test_compact_cassette_diff_matches_typescript_bytes(self) -> None:
+        self.assertTrue(TS_CLI_JS.exists(), "Run pnpm build before interop tests")
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / "baseline.json"
+            actual = Path(tmp) / "actual.json"
+            with CassetteVCR("diff", cassette_path=baseline, mode="record") as vcr:
+                vcr.interact(
+                    "http.fetch", "api", {"target": "/same"}, lambda: {"response": {"status": 200}}
+                )
+                vcr.interact(
+                    "http.fetch", "api", {"target": "/items|stock"},
+                    lambda: {"response": {"body": [2] * 6}},
+                )
+                mcp = wrap_mcp_stdio(vcr, lambda _: {"result": {"tools": [{"name": "old"}]}})
+                mcp("tools/list", {})
+            before = json.loads(baseline.read_text(encoding="utf-8"))
+            after = copy.deepcopy(before)
+            changed = after["interactions"][1]
+            changed["request"]["target"] = ""
+            changed["fingerprint"] = compute_fingerprint("http.fetch", "api", changed["request"])
+            changed["response"]["body"] = [
+                1.0, -0.0, 1e-7, 1.5e-5, 1e20, {"z": 0, "10": 1, "2": 2, "01": 3},
+            ]
+            after["interactions"][2]["response"]["mcp"]["result"]["tools"] = [{"name": "café|new"}]
+            actual.write_text(json.dumps(after), encoding="utf-8")
+
+            for right, data in ((baseline, before), (actual, after)):
+                report = diff_cassettes(before, data)
+                for fmt in ("pretty", "markdown", "json"):
+                    with self.subTest(actual=right.name, fmt=fmt):
+                        ts = subprocess.run(
+                            ["node", TS_CLI_JS, "diff", baseline, right, "--compact", "--format", fmt],
+                            capture_output=True,
+                        )
+                        self.assertEqual(ts.returncode, int(report["hasDrift"]), ts.stderr)
+                        rendered = format_cassette_diff(report, fmt, compact=True)
+                        self.assertEqual(rendered.encode("utf-8"), ts.stdout)
 
     def test_mcp_edge_case_and_streaming_conformance_vectors(self) -> None:
         fixture_path = (

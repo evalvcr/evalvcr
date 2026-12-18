@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_cli.py
 # language: Python >= 3.10 | unittest suite for CLI commands & exit codes 0/1/2
 
@@ -59,6 +61,48 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("evalvcr:", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
+
+    def test_diff_compact_formats_and_exit_codes(self) -> None:
+        from evalvcr import CassetteVCR
+
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = Path(tmp) / "baseline.json"
+            actual = Path(tmp) / "actual.json"
+            with CassetteVCR("baseline", cassette_path=baseline, mode="record") as vcr:
+                for target in ("/first", "/second"):
+                    vcr.interact(
+                        "http.fetch", "api", {"target": target}, lambda: {"response": {"status": 200}}
+                    )
+            changed = json.loads(baseline.read_text(encoding="utf-8"))
+            changed["interactions"][1]["response"]["status"] = 500
+            actual.write_text(json.dumps(changed), encoding="utf-8")
+
+            args = ("diff", str(baseline), str(actual), "--compact")
+            for fmt, flags in (
+                ("pretty", ()),
+                ("markdown", ("--format", "markdown")),
+                ("json", ("--json",)),
+            ):
+                with self.subTest(fmt=fmt):
+                    drift = _run_cli(*args, *flags)
+                    self.assertEqual(drift.returncode, 1, drift.stderr)
+                    clean = _run_cli(*args, *flags, "--ignore-response")
+                    self.assertEqual(clean.returncode, 0, clean.stderr)
+                    if fmt == "json":
+                        self.assertEqual([e["seq"] for e in json.loads(drift.stdout)["entries"]], [1])
+                        self.assertEqual(json.loads(clean.stdout)["entries"], [])
+                    elif fmt == "markdown":
+                        self.assertIn("| `1 diff(s): response.status` |", drift.stdout)
+                        self.assertIn("zero drift", clean.stdout)
+                    else:
+                        self.assertIn("#1 [DRIFTED] http.fetch -> /second (response.status)", drift.stdout)
+                        self.assertNotIn("[MATCH]", drift.stdout)
+                        self.assertIn("No drifted, missing, or extra interactions.", clean.stdout)
+
+            actual.write_text("{}", encoding="utf-8")
+            self.assertEqual(_run_cli(*args).returncode, 2)
+            actual.unlink()
+            self.assertEqual(_run_cli(*args).returncode, 2)
 
     def test_run_inspect_scrub_export_workflow(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -50,8 +50,10 @@ evalvcr init [dir] [--ci] [--force] [--format pretty|json] [--json]
 Compare two `evalvcr.cassette.v1` files. Output schema is `evalvcr.diff.v1`. Exit `0` when they match, `1` when `hasDrift` is true, `2` on invalid usage or a malformed cassette.
 
 ```bash
-evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
+evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--output <file>]
 ```
+
+`--compact` keeps the totals and shows only drifted, missing, or extra interactions. In `pretty` and `markdown` it summarizes the changed fields. In `json` it preserves every field diff for those interactions.
 
 `--ignore-response` compares requests only. This is an offline file diff. Strict replay drift during `evalvcr run` is a separate `CassetteDriftError` and also exits `1`.
 

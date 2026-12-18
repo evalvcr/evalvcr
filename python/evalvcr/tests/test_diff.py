@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_diff.py
 # language: Python >= 3.10 | unittest suite for `evalvcr diff` engine & CLI parity
 
@@ -110,6 +112,13 @@ class TestDiffEngineAndCLI(unittest.TestCase):
         for fmt in ("pretty", "markdown"):
             self.assertIn("Tools added: new; removed: old; inputSchema changed: edit",
                           format_cassette_diff(report, fmt))
+        tools = report["entries"][0]["toolSummary"]
+        self.assertIn(f"    {tools}\n", format_cassette_diff(report, compact=True))
+        markdown = format_cassette_diff(report, "markdown", compact=True)
+        self.assertIn(f"| `{tools}` |\n", markdown)
+        self.assertNotIn("response.mcp", markdown)
+        self.assertEqual(json.loads(format_cassette_diff(report, "json", compact=True)), report)
+
         unusual = cassette([{"name": "\ue000"}, {"name": "\U00010000"}, {"name": "safe\nline\x1b\x85"}])
         report = diff_cassettes(cassette([]), unusual)
         self.assertEqual(report["entries"][0]["toolSummary"],
@@ -174,6 +183,46 @@ class TestDiffEngineAndCLI(unittest.TestCase):
         self.assertEqual(report["summary"]["matchedCount"], 1)
         self.assertIn("evalvcr diff: CLEAN", format_cassette_diff(report, "pretty"))
         self.assertIn("zero drift", format_cassette_diff(report, "markdown"))
+
+    def test_compact_clean_preserves_summary_and_omits_matches(self) -> None:
+        cassette = _make_cassette("same", [_make_interaction(0)])
+        report = diff_cassettes(cassette, cassette, ignore_response=True)
+        pretty = format_cassette_diff(report, compact=True)
+        self.assertIn("matched=1", pretty)
+        self.assertIn("--ignore-response", pretty)
+        self.assertNotIn("[MATCH]", pretty)
+        self.assertTrue(pretty.endswith("  No drifted, missing, or extra interactions.\n"))
+        markdown = format_cassette_diff(report, "markdown", compact=True)
+        self.assertIn("1 matched", markdown)
+        self.assertTrue(markdown.endswith("\n\nAll recorded interactions match with zero drift.\n"))
+        compact_json = json.loads(format_cassette_diff(report, "json", compact=True))
+        self.assertEqual(compact_json, {**report, "entries": []})
+        self.assertIn("[MATCH]", format_cassette_diff(report))
+
+    def test_compact_drift_limits_paths_and_keeps_missing_and_extra(self) -> None:
+        match = _make_interaction(0)
+        before = _make_interaction(1, response={"body": [0] * 7})
+        after = _make_interaction(1, response={"body": [1] * 7})
+        short = _make_cassette("short", [match, before])
+        long = _make_cassette("long", [match, after, _make_interaction(2)])
+        paths = [f"response.body[{i}]" for i in range(7)]
+        for left, right, status in ((short, long, "EXTRA"), (long, short, "MISSING")):
+            with self.subTest(status=status):
+                report = diff_cassettes(left, right)
+                pretty = format_cassette_diff(report, compact=True)
+                self.assertNotIn("[MATCH]", pretty)
+                self.assertIn(f"({', '.join(paths[:5])}, +2 more)", pretty)
+                self.assertIn(f"  #2 [{status}] llm.chat -> /v1/chat/completions (interactions[2])", pretty)
+                self.assertNotIn("expected:", pretty)
+                markdown = format_cassette_diff(report, "markdown", compact=True)
+                self.assertIn("| Seq | Status | Kind | Target | Diffs |", markdown)
+                self.assertIn(f"| `7 diff(s): {', '.join(paths[:4])}` |", markdown)
+                self.assertIn(
+                    f"| 2 | {status} | `llm.chat` | `/v1/chat/completions` | `1 diff(s): interactions[2]` |",
+                    markdown,
+                )
+                compact_json = json.loads(format_cassette_diff(report, "json", compact=True))
+                self.assertEqual(compact_json, {**report, "entries": report["entries"][1:]})
 
     def test_drift_detection_scrubbing_missing_extra_and_ignore_response(self) -> None:
         base0 = _make_interaction(0)
@@ -315,6 +364,7 @@ class TestDiffLeakRegression(unittest.TestCase):
             self.assertNotIn(secret, json.dumps(report))
             for fmt in ("pretty", "json", "markdown"):
                 self.assertNotIn(secret, format_cassette_diff(report, fmt))
+                self.assertNotIn(secret, format_cassette_diff(report, fmt, compact=True))
 
 
 if __name__ == "__main__":

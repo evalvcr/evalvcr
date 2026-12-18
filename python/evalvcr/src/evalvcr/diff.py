@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from evalvcr.cassette import build_fingerprint_envelope, canonical_json, diff_values
@@ -245,7 +246,11 @@ def _escape_markdown_cell(text: str) -> str:
     return f"`{escaped}`"
 
 
-def format_cassette_diff_pretty(report: dict[str, Any]) -> str:
+def _changed_entries(report: dict[str, Any]) -> list[dict[str, Any]]:
+    return [entry for entry in report["entries"] if entry["status"] != "match"]
+
+
+def format_cassette_diff_pretty(report: dict[str, Any], *, compact: bool = False) -> str:
     verdict = "DRIFT DETECTED" if report["hasDrift"] else "CLEAN"
     summary = report["summary"]
     base_meta = report["baseline"]
@@ -260,19 +265,30 @@ def format_cassette_diff_pretty(report: dict[str, Any]) -> str:
     if report.get("ignoreResponse"):
         lines.append("Scope:    request envelopes & fingerprints only (--ignore-response)")
 
-    for entry in report["entries"]:
+    entries = _changed_entries(report) if compact else report["entries"]
+    if compact and not entries:
+        lines.append("  No drifted, missing, or extra interactions.")
+
+    for entry in entries:
         if entry["status"] == "match":
             lines.append(
                 f"  [MATCH]   #{entry['seq']} [{entry.get('expectedKind')}] {entry.get('expectedTarget')}"
             )
             continue
         kind = entry.get("actualKind") or entry.get("expectedKind") or "unknown"
-        target = entry.get("actualTarget") or entry.get("expectedTarget") or ""
-        lines.append(
-            f"  #{entry['seq']} [{entry['status'].upper()}] {kind} -> {target}"
-        )
+        target = entry.get("actualTarget", entry.get("expectedTarget", ""))
+        header = f"  #{entry['seq']} [{entry['status'].upper()}] {kind} -> {target}"
+        if compact:
+            diffs = entry["diffs"]
+            paths = ", ".join(diff["path"] for diff in diffs[:5])
+            if paths:
+                more = f", +{len(diffs) - 5} more" if len(diffs) > 5 else ""
+                header += f" ({paths}{more})"
+        lines.append(header)
         if entry.get("toolSummary"):
             lines.append("    " + entry["toolSummary"])
+        if compact:
+            continue
         exp_fp = entry.get("expectedFingerprint")
         act_fp = entry.get("actualFingerprint")
         if exp_fp and act_fp and exp_fp != act_fp:
@@ -285,7 +301,7 @@ def format_cassette_diff_pretty(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def format_cassette_diff_markdown(report: dict[str, Any]) -> str:
+def format_cassette_diff_markdown(report: dict[str, Any], *, compact: bool = False) -> str:
     badge = "DRIFT DETECTED" if report["hasDrift"] else "CLEAN"
     summary = report["summary"]
     base_meta = report["baseline"]
@@ -301,36 +317,80 @@ def format_cassette_diff_markdown(report: dict[str, Any]) -> str:
     if report.get("ignoreResponse"):
         lines.append("- **Mode:** Request envelopes & fingerprints only (`--ignore-response`)")
 
-    changed_entries = [e for e in report["entries"] if e["status"] != "match"]
+    changed_entries = _changed_entries(report)
     if not changed_entries:
         lines.extend(["", "All recorded interactions match with zero drift."])
         return "\n".join(lines) + "\n"
 
-    lines.extend(
-        [
-            "",
-            "| Seq | Status | Kind | Target | Field | Expected | Actual |",
-            "| ---: | :--- | :--- | :--- | :--- | :--- | :--- |",
-        ]
-    )
+    lines.append("")
+    if compact:
+        lines.append("| Seq | Status | Kind | Target | Diffs |")
+        lines.append("| ---: | :--- | :--- | :--- | :--- |")
+    else:
+        lines.append("| Seq | Status | Kind | Target | Field | Expected | Actual |")
+        lines.append("| ---: | :--- | :--- | :--- | :--- | :--- | :--- |")
+
     for entry in changed_entries:
         kind = entry.get("actualKind") or entry.get("expectedKind") or "unknown"
-        target = entry.get("actualTarget") or entry.get("expectedTarget") or ""
+        target = entry.get("actualTarget", entry.get("expectedTarget", ""))
+        row = (
+            f"| {entry['seq']} | {entry['status'].upper()} | "
+            f"{_escape_markdown_cell(kind)} | {_escape_markdown_cell(target)} |"
+        )
+        if compact:
+            detail = entry.get("toolSummary")
+            if detail is None:
+                diffs = entry["diffs"]
+                paths = ", ".join(diff["path"] for diff in diffs[:4])
+                detail = f"{len(diffs)} diff(s): {paths}"
+            lines.append(f"{row} {_escape_markdown_cell(detail)} |")
+            continue
         if entry.get("toolSummary"):
-            lines.append(
-                f"| {entry['seq']} | {entry['status'].upper()} | {_escape_markdown_cell(kind)} | {_escape_markdown_cell(target)} | {_escape_markdown_cell(entry['toolSummary'])} | | |"
-            )
+            lines.append(f"{row} {_escape_markdown_cell(entry['toolSummary'])} | | |")
         for diff in entry["diffs"]:
             lines.append(
-                f"| {entry['seq']} | {entry['status'].upper()} | {_escape_markdown_cell(kind)} | {_escape_markdown_cell(target)} | {_escape_markdown_cell(diff['path'])} | {_escape_markdown_cell(_summarize_value(diff['expected'], 96))} | {_escape_markdown_cell(_summarize_value(diff['actual'], 96))} |"
+                f"{row} {_escape_markdown_cell(diff['path'])} | "
+                f"{_escape_markdown_cell(_summarize_value(diff['expected'], 96))} | "
+                f"{_escape_markdown_cell(_summarize_value(diff['actual'], 96))} |"
             )
 
     return "\n".join(lines) + "\n"
 
 
-def format_cassette_diff(report: dict[str, Any], fmt: str = "pretty") -> str:
+def _json_key_order(key: str) -> int:
+    # JSON.stringify visits array indices first, then other keys in insertion order.
+    if len(key) <= 10 and key.isascii() and key.isdecimal() and str(int(key)) == key:
+        return min(int(key), 2**32 - 1)
+    return 2**32 - 1
+
+
+def _compact_json(value: Any, indent: str = "") -> str:
+    """Match JSON.stringify's indentation, property order and number spelling."""
+    child_indent = indent + "  "
+    if isinstance(value, dict) and value:
+        opening, closing = "{", "}"
+        items = (
+            f"{canonical_json(str(key))}: {_compact_json(value[key], child_indent)}"
+            for key in sorted(value, key=lambda k: _json_key_order(str(k)))
+        )
+    elif isinstance(value, (list, tuple)) and value:
+        opening, closing = "[", "]"
+        items = (_compact_json(item, child_indent) for item in value)
+    elif isinstance(value, float) and math.isfinite(value):
+        return canonical_json(value)
+    else:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    body = (",\n" + child_indent).join(items)
+    return f"{opening}\n{child_indent}{body}\n{indent}{closing}"
+
+
+def format_cassette_diff(
+    report: dict[str, Any], fmt: str = "pretty", *, compact: bool = False
+) -> str:
     if fmt == "json":
+        if compact:
+            return _compact_json({**report, "entries": _changed_entries(report)}) + "\n"
         return json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     if fmt == "markdown":
-        return format_cassette_diff_markdown(report)
-    return format_cassette_diff_pretty(report)
+        return format_cassette_diff_markdown(report, compact=compact)
+    return format_cassette_diff_pretty(report, compact=compact)

@@ -237,7 +237,7 @@ def _handle_diff(args: argparse.Namespace) -> int:
         actual_data,
         ignore_response=bool(args.ignore_response),
     )
-    rendered = format_cassette_diff(report, fmt)
+    rendered = format_cassette_diff(report, fmt, compact=bool(args.compact))
     _write_or_print(
         rendered,
         args.output,
@@ -470,6 +470,11 @@ def build_parser() -> _StrictArgumentParser:
         default="pretty",
     )
     diff_p.add_argument("--json", action="store_true", help="Alias for --format json")
+    diff_p.add_argument(
+        "--compact",
+        action="store_true",
+        help="Show totals and only drifted, missing, or extra interactions",
+    )
     diff_p.add_argument(
         "--ignore-response",
         action="store_true",
