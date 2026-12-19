@@ -3,6 +3,7 @@
 // packages/core/src/interceptors/mcp.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | MCP JSON-RPC 2.0 client/server/stdio/HTTP VCR interceptors
 
+import { createFaultError, getAppliedFaultMeta } from "../faults.js";
 import type {
   CassetteInteractionUsageV1,
   CassetteMCPResponse,
@@ -138,8 +139,12 @@ export function wrapMCPClient<T extends MCPClientLike>(
       },
     });
 
+    const faultMeta = getAppliedFaultMeta(interaction);
     const mcp = interaction.response.mcp;
     if (mcp?.error) {
+      if (faultMeta) {
+        throw createFaultError(faultMeta);
+      }
       const error = new Error(mcp.error.message) as Error & {
         code?: number;
         data?: unknown;
@@ -147,6 +152,9 @@ export function wrapMCPClient<T extends MCPClientLike>(
       error.code = mcp.error.code;
       error.data = mcp.error.data;
       throw error;
+    }
+    if (faultMeta) {
+      throw createFaultError(faultMeta);
     }
     return cloneRecordedResult(
       mcp && Object.prototype.hasOwnProperty.call(mcp, "result")
@@ -262,7 +270,11 @@ export function createMCPServerProxy(options: MCPServerProxyOptions): {
         },
       });
 
+      const faultMeta = getAppliedFaultMeta(interaction);
       const recorded = interaction.response.mcp;
+      if (faultMeta && !recorded?.error) {
+        throw createFaultError(faultMeta);
+      }
       if (recorded) {
         return {
           jsonrpc: "2.0",

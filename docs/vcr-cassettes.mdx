@@ -107,3 +107,36 @@ defineEval("multi-turn-agent", {
 - Valid fresh values of the expected shape replay deterministically in `--mode strict`, while malformed values (such as `"not-a-uuid"` or `"2026-02-30T00:00:00Z"`) still fail with a field-level `CassetteDriftError` (`expected="<uuid>"`).
 - For common LLM and MCP volatile metadata keys (`id`, `created`, `request_id`, `timestamp`), pass `volatileFieldsPreset({ extraKeys: [...] })` (or `volatile_fields_preset(extra_keys=[...])` in Python) to normalize string, integer, UUID, and ISO-8601 values by shape while leaving unmatched keys untouched.
 - Custom boundaries can use `patternNormalizer({ pattern, placeholder, paths, inline })` or `fieldNormalizer(paths, transform)`. Secret/PII scrubbing still runs before and after custom normalizers.
+
+## Deterministic Fault Injection & Chaos Replay (Opt-in)
+
+Inject repeatable failures in replay mode (`replay`, `strict`, or `auto` when the cassette already exists on disk) without mutating `.evalvcr.json` files on disk. Faults never fire during `record` mode, and probabilistic rules use a deterministic Mulberry32 PRNG (`faultSeed`, default `0x6d2b79f5`) shared byte-for-byte with Python.
+
+```ts
+import {
+  VCREngine,
+  mcpToolErrorFault,
+  rateLimitFault,
+  serviceUnavailableFault,
+  timeoutFault,
+  truncatedStreamFault,
+} from "evalvcr";
+
+const vcr = new VCREngine({
+  name: "retry-resilience",
+  mode: "strict",
+  faultSeed: 42,
+  faults: [
+    rateLimitFault({ seq: 0, provider: "openai" }, { id: "rl-once" }),
+    serviceUnavailableFault({ targetIncludes: "/v1/orders", occurrence: [1, 2] }),
+    timeoutFault({ kind: "http.fetch", httpMethod: "POST" }, { delayMs: 0 }),
+    truncatedStreamFault({ provider: "anthropic" }, 2),
+    mcpToolErrorFault({ mcpMethod: "tools/call", mcpToolName: "search" }, "Tool offline"),
+  ],
+});
+```
+
+- Built-in rule factories: `rateLimitFault`, `serviceUnavailableFault`, `timeoutFault`, `truncatedStreamFault`, `mcpToolErrorFault`, and `malformedJsonFault`.
+- By default `consumeInteraction` is `false`, so a transient fault fails attempt 1 without advancing `cursor` and the agent retry satisfies `verifyComplete()` cleanly.
+- Call `vcr.getFaultHistory()` for the scrubbed audit array (`attempt`, `ruleId`, `faultType`, `kind`, `provider`, `target`, `consumedInteraction`). Under `defineEval(...)`, emitted trace spans include `evalvcr.fault.injected`, `evalvcr.fault.type`, and `evalvcr.fault.id`.
+- You can import fault helpers from either `evalvcr` or `evalvcr/faults`.

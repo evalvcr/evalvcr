@@ -13,6 +13,7 @@ import urllib.request
 from typing import Any, Callable
 
 from evalvcr.cassette import CassetteVCR
+from evalvcr.faults import create_fault_error, get_applied_fault_meta
 
 _TRANSPORT_ONLY_KWARGS: frozenset[str] = frozenset({"extra_headers", "timeout"})
 
@@ -109,6 +110,9 @@ def wrap_http_call(
             }
 
         interaction = vcr.interact("http.fetch", eff_provider, req_payload, _execute)
+        fault_meta = get_applied_fault_meta(interaction)
+        if fault_meta is not None and fault_meta.action["type"] == "truncated_stream":
+            raise create_fault_error(fault_meta)
         return _safe_deepcopy(dict(interaction["response"]))
 
     return _call
@@ -164,6 +168,9 @@ def _wrap_mcp(
             return {"response": {"mcp": mcp_resp}}
 
         interaction = vcr.interact(kind, provider, req_record, _execute)
+        fault_meta = get_applied_fault_meta(interaction)
+        if fault_meta is not None and fault_meta.action["type"] != "mcp_error":
+            raise create_fault_error(fault_meta)
         mcp_out = _safe_deepcopy(dict(interaction["response"].get("mcp") or {}))
         mcp_out["id"] = rpc_id
         return mcp_out
@@ -303,16 +310,29 @@ class _WrappedNamespace:
 class _ReplayStream:
     """Iterator and context manager wrapper matching OpenAI/Anthropic Python streams."""
 
-    def __init__(self, chunks: list[Any], final_text: str = "") -> None:
+    def __init__(
+        self,
+        chunks: list[Any],
+        final_text: str = "",
+        truncation_error: Exception | None = None,
+    ) -> None:
         self._chunks = [_safe_deepcopy(c) for c in chunks]
         self._iter = iter(self._chunks)
         self._final_text = final_text
+        self._truncation_error = truncation_error
 
     def __iter__(self) -> _ReplayStream:
         return self
 
     def __next__(self) -> Any:
-        return _as_replay_object(next(self._iter))
+        try:
+            return _as_replay_object(next(self._iter))
+        except StopIteration:
+            if self._truncation_error is not None:
+                err = self._truncation_error
+                self._truncation_error = None
+                raise err from None
+            raise
 
     def __enter__(self) -> _ReplayStream:
         return self
@@ -335,12 +355,16 @@ class _ReplayStream:
                 yield t
 
     def get_final_text(self) -> str:
+        if self._truncation_error is not None:
+            raise self._truncation_error
         if self._final_text:
             return self._final_text
         extracted, _calls, _finish, _usage = _extract_stream_meta(self._chunks)
         return extracted or ""
 
     def get_final_message(self) -> dict[str, Any]:
+        if self._truncation_error is not None:
+            raise self._truncation_error
         text = self._final_text
         tool_calls: list[dict[str, Any]] = []
         finish_reason: str | None = None
@@ -384,6 +408,21 @@ def _serialize_stream_chunk(chunk: Any) -> Any:
     if callable(getattr(chunk, "to_json_dict", None)):
         return chunk.to_json_dict()
     return chunk
+
+
+def _assert_no_non_stream_sdk_fault(interaction: Any) -> None:
+    fault_meta = get_applied_fault_meta(interaction)
+    if fault_meta is not None:
+        raise create_fault_error(fault_meta)
+
+
+def _get_stream_fault_error(interaction: Any) -> Exception | None:
+    fault_meta = get_applied_fault_meta(interaction)
+    if fault_meta is None:
+        return None
+    if fault_meta.action["type"] == "truncated_stream":
+        return create_fault_error(fault_meta)
+    raise create_fault_error(fault_meta)
 
 
 def _get_recorded_stream_chunks(interaction: dict[str, Any]) -> list[Any]:
@@ -789,10 +828,16 @@ def wrap_client(
 
         interaction = vcr.interact(kind, eff_provider, req_record, _execute)
         if is_stream:
+            trunc_err = _get_stream_fault_error(interaction)
             recorded = _get_recorded_stream_chunks(interaction)
             sdk_block = interaction["response"].get("sdk")
             final_text = sdk_block.get("text", "") if isinstance(sdk_block, dict) else ""
-            return _ReplayStream(recorded, final_text=final_text if isinstance(final_text, str) else "")
+            return _ReplayStream(
+                recorded,
+                final_text=final_text if isinstance(final_text, str) else "",
+                truncation_error=trunc_err,
+            )
+        _assert_no_non_stream_sdk_fault(interaction)
         body = interaction["response"].get("body")
         copied = _safe_deepcopy(body)
         if isinstance(copied, dict):
@@ -1170,6 +1215,7 @@ def wrap_google_genai(vcr: CassetteVCR, client: Any, *, passthrough: bool | None
                 }
 
             interaction = vcr.interact("llm.chat", "google", req_record, _execute)
+            _assert_no_non_stream_sdk_fault(interaction)
             body = interaction["response"].get("body")
             if isinstance(body, dict):
                 return GeminiReplayResponse(_safe_deepcopy(body))
@@ -1228,11 +1274,14 @@ def wrap_google_genai(vcr: CassetteVCR, client: Any, *, passthrough: bool | None
                 }
 
             interaction = vcr.interact("llm.chat", "google", req_record, _execute)
+            trunc_err = _get_stream_fault_error(interaction)
             recorded = _get_recorded_stream_chunks(interaction)
 
             def _replay_iter() -> Any:
                 for item in recorded:
                     yield GeminiReplayResponse(_safe_deepcopy(item)) if isinstance(item, dict) else item
+                if trunc_err is not None:
+                    raise trunc_err
 
             return _replay_iter()
 

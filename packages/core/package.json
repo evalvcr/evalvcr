@@ -62,6 +62,10 @@
       "types": "./dist/cassette.d.ts",
       "import": "./dist/cassette.js"
     },
+    "./faults": {
+      "types": "./dist/faults.d.ts",
+      "import": "./dist/faults.js"
+    },
     "./scorer": {
       "types": "./dist/scorer-utils.d.ts",
       "import": "./dist/scorer-utils.js"

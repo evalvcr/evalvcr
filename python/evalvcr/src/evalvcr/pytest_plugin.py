@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Iterator
 
 from evalvcr.cassette import CassetteVCR, sanitize_cassette_name
+from evalvcr.faults import DEFAULT_FAULT_SEED
 
 try:
     import pytest  # type: ignore[import-not-found]
@@ -35,7 +36,7 @@ def pytest_addoption(parser: Any) -> None:
 def pytest_configure(config: Any) -> None:
     config.addinivalue_line(
         "markers",
-        "evalvcr(mode=..., cassette=...): configure evalvcr_cassette replay/record options",
+        "evalvcr(mode=..., cassette=..., faults=..., fault_seed=...): configure evalvcr_cassette replay/record options",
     )
 
 
@@ -78,12 +79,24 @@ def resolve_cassette_options(request: Any) -> tuple[str, str, str]:
     return cassette_name, mode, cassette_dir
 
 
+def resolve_fault_options(request: Any) -> tuple[Any, int]:
+    node = getattr(request, "node", None)
+    marker = node.get_closest_marker("evalvcr") if node is not None else None
+    marker_kwargs = dict(getattr(marker, "kwargs", {}) or {}) if marker is not None else {}
+    faults = marker_kwargs.get("faults")
+    fault_seed = marker_kwargs.get("fault_seed", DEFAULT_FAULT_SEED)
+    return faults, fault_seed
+
+
 def _cassette_context(request: Any) -> Iterator[CassetteVCR]:
     cassette_name, mode, cassette_dir = resolve_cassette_options(request)
+    faults, fault_seed = resolve_fault_options(request)
     vcr = CassetteVCR(
         cassette_name,
         cassette_dir=cassette_dir,
         mode=mode,
+        faults=faults,
+        fault_seed=fault_seed,
     )
     yield vcr
 

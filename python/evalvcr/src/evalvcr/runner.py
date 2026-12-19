@@ -24,6 +24,7 @@ from evalvcr.cassette import (
     CassetteVCR,
     sanitize_cassette_name,
 )
+from evalvcr.faults import DEFAULT_FAULT_SEED, validate_fault_rules
 from evalvcr.normalizers import RequestNormalizer
 from evalvcr.report import build_report
 from evalvcr.scorers import Scorer, ScorerInput
@@ -99,11 +100,15 @@ def define_eval(
     cassette_dir: str | None = None,
     mode: str | None = None,
     request_normalizers: Sequence[RequestNormalizer] | None = None,
+    faults: Sequence[dict[str, Any]] | None = None,
+    fault_seed: int = DEFAULT_FAULT_SEED,
     columns: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     file: str | None = None,
 ) -> dict[str, Any]:
     if trial_count < 1:
         raise ValueError("trial_count must be >= 1")
+    if faults is not None:
+        validate_fault_rules(faults)
     suite_def = {
         "id": str(uuid.uuid4()),
         "name": name,
@@ -120,6 +125,8 @@ def define_eval(
             "cassetteDir": cassette_dir,
             "mode": mode,
             "requestNormalizers": list(request_normalizers) if request_normalizers else None,
+            "faults": list(faults) if faults is not None else None,
+            "faultSeed": fault_seed,
             "columns": columns,
         },
     }
@@ -306,6 +313,8 @@ def _run_case(
             cassette_dir=resolved_cassette_dir,
             mode=effective_mode,
             request_normalizers=opts.get("requestNormalizers"),
+            faults=opts.get("faults"),
+            fault_seed=opts.get("faultSeed", DEFAULT_FAULT_SEED),
         )
         last_cassette_path = str(vcr.cassette_path)
 
@@ -368,6 +377,26 @@ def _run_case(
             has_unhandled = True
             error_msg = scrub_text(f"{type(exc).__name__}: {exc}")
         finally:
+            for fault_event in vcr.get_fault_history():
+                traces.append(
+                    {
+                        "spanId": str(uuid.uuid4()),
+                        "name": f"{fault_event['kind']} {fault_event['provider']}",
+                        "kind": _trace_kind(str(fault_event["kind"])),
+                        "startMs": 0,
+                        "durationMs": 0,
+                        "status": "error",
+                        "attributes": {
+                            "provider": fault_event["provider"],
+                            "target": fault_event["target"],
+                            "evalvcr.fault.injected": True,
+                            "evalvcr.fault.type": fault_event["faultType"],
+                            "evalvcr.fault.id": fault_event["ruleId"],
+                            "evalvcr.fault.attempt": fault_event["attempt"],
+                            "evalvcr.fault.consumedInteraction": fault_event["consumedInteraction"],
+                        },
+                    }
+                )
             _active_traces_var.reset(token)
 
         trial_duration = round((time.perf_counter() - trial_start) * 1000.0, 2)

@@ -11,6 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { CassetteDriftError, VCREngine, withVCR } from "../src/cassette.js";
+import { createSeededRng, type FaultRule } from "../src/faults.js";
 import {
   applyRequestNormalizers,
   iso8601Normalizer,
@@ -1041,5 +1042,105 @@ print("PY_RECORD_NORM_OK")`,
     expect(pyRes.status, pyRes.stderr).toBe(0);
     const pyResults = JSON.parse(pyRes.stdout.trim()) as typeof tsResults;
     expect(pyResults).toEqual(tsResults);
+  });
+
+  it("matches Mulberry32 PRNG outputs and fault-injection history 1:1 across TS and Python", async () => {
+    const seeds = [0, 1, 42, -1, 0x6d2b79f5, 0xffffffff];
+    const tsDraws: Record<string, number[]> = {};
+    for (const seed of seeds) {
+      const rng = createSeededRng(seed);
+      tsDraws[String(seed)] = Array.from({ length: 25 }, () => rng());
+    }
+
+    const dir = makeTempDir();
+    const cassettePath = join(dir, "fault-parity.evalvcr.json");
+    await withVCR({ name: "fault-parity", cassettePath, mode: "record" }, async (vcr) => {
+      await vcr.interact({
+        kind: "http.fetch",
+        provider: "api.example.test",
+        request: { method: "GET", target: "https://api.example.test/v1/items" },
+        execute: () => ({
+          response: { status: 200, headers: { "content-type": "application/json" }, body: { ok: true } },
+        }),
+      });
+    });
+
+    const rules: FaultRule[] = [
+      {
+        id: "prob-429",
+        match: { kind: "http.fetch", httpMethod: "GET", targetIncludes: "/v1/items", probability: 0.45 },
+        action: { type: "http_status", status: 429, headers: { "retry-after": "1" }, body: { error: "rl" } },
+      },
+      {
+        id: "prob-503",
+        match: { provider: "api.example.test", probability: 0.35 },
+        action: { type: "http_status", status: 503, body: { error: "down" } },
+      },
+    ];
+    const faultSeed = 20261220;
+    const beforeBytes = readFileSync(cassettePath);
+
+    const tsStatuses: number[] = [];
+    let tsHistory: unknown[] = [];
+    await withVCR(
+      { name: "fault-parity", cassettePath, mode: "strict", faults: rules, faultSeed },
+      async (vcr) => {
+        for (let i = 0; i < 12; i += 1) {
+          const resp = await vcr.interact({
+            kind: "http.fetch",
+            provider: "api.example.test",
+            request: { method: "GET", target: "https://api.example.test/v1/items" },
+            execute: () => {
+              throw new Error("no live");
+            },
+          });
+          tsStatuses.push(resp.response.status ?? 0);
+          if (resp.response.status === 200) {
+            break;
+          }
+        }
+        tsHistory = vcr.getFaultHistory();
+      }
+    );
+    expect(readFileSync(cassettePath).equals(beforeBytes)).toBe(true);
+
+    const pyScript = [
+      "import json, sys",
+      "from evalvcr import CassetteVCR, create_seeded_rng",
+      "seeds = json.loads(sys.argv[1])",
+      "rules = json.loads(sys.argv[2])",
+      "cassette_path = sys.argv[3]",
+      "fault_seed = int(sys.argv[4])",
+      "rngs = {str(s): create_seeded_rng(s) for s in seeds}",
+      "draws = {k: [r() for _ in range(25)] for k, r in rngs.items()}",
+      "statuses = []",
+      "with CassetteVCR('fault-parity', cassette_path=cassette_path, mode='strict', faults=rules, fault_seed=fault_seed) as vcr:",
+      "    for _ in range(12):",
+      "        res = vcr.interact('http.fetch', 'api.example.test', {'method': 'GET', 'target': 'https://api.example.test/v1/items'}, lambda: (_ for _ in ()).throw(AssertionError('no live')))",
+      "        st = res['response'].get('status', 0)",
+      "        statuses.append(st)",
+      "        if st == 200: break",
+      "    history = vcr.get_fault_history()",
+      "print(json.dumps({'draws': draws, 'statuses': statuses, 'history': history}))",
+    ].join("\n");
+
+    const pyProc = runPython([
+      "-c",
+      pyScript,
+      JSON.stringify(seeds),
+      JSON.stringify(rules),
+      cassettePath,
+      String(faultSeed),
+    ]);
+    expect(pyProc.status, pyProc.stderr).toBe(0);
+    const pyOut = JSON.parse(pyProc.stdout.trim()) as {
+      draws: Record<string, number[]>;
+      statuses: number[];
+      history: unknown[];
+    };
+    expect(pyOut.draws).toEqual(tsDraws);
+    expect(pyOut.statuses).toEqual(tsStatuses);
+    expect(pyOut.history).toEqual(tsHistory);
+    expect(readFileSync(cassettePath).equals(beforeBytes)).toBe(true);
   });
 });

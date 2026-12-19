@@ -26,6 +26,7 @@ from evalvcr.cassette import (  # noqa: E402
     validate_report_v1,
 )
 from evalvcr.diff import diff_cassettes, format_cassette_diff  # noqa: E402
+from evalvcr.faults import create_seeded_rng  # noqa: E402
 from evalvcr.normalizers import (  # noqa: E402
     apply_request_normalizers,
     iso8601_normalizer,
@@ -369,6 +370,116 @@ class TestInterop(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(py_vectors, json.loads(proc.stdout))
+
+    def test_fault_injection_prng_and_history_parity_with_typescript(self) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "Node.js is required for fault parity tests")
+        ts_faults_js = REPO_ROOT / "packages" / "core" / "dist" / "faults.js"
+        self.assertTrue(ts_faults_js.exists(), "Run pnpm build before interop tests")
+
+        seeds = [0, 1, 42, -1, 0x6D2B79F5, 0xFFFFFFFF]
+        py_draws: dict[str, list[float]] = {}
+        for seed in seeds:
+            rng = create_seeded_rng(seed)
+            py_draws[str(seed)] = [rng() for _ in range(25)]
+
+        rules = [
+            {
+                "id": "prob-rl",
+                "match": {"kind": "http.fetch", "targetIncludes": "/v1/chaos", "probability": 0.6},
+                "action": {"type": "http_status", "status": 429, "headers": {"retry-after": "1"}},
+            },
+            {
+                "id": "first-fallback",
+                "match": {"seq": 0, "occurrence": 1},
+                "action": {"type": "http_status", "status": 503},
+            },
+        ]
+        fault_seed = 987654
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cpath = Path(tmp) / "chaos-parity.evalvcr.json"
+            with CassetteVCR("chaos-parity", cassette_path=cpath, mode="record") as vcr:
+                vcr.interact(
+                    "http.fetch",
+                    "api.example.test",
+                    {"method": "POST", "target": "https://api.example.test/v1/chaos"},
+                    lambda: {"response": {"status": 200, "body": {"ok": True}}},
+                )
+            before_bytes = cpath.read_bytes()
+
+            py_statuses: list[int] = []
+            with CassetteVCR(
+                "chaos-parity",
+                cassette_path=cpath,
+                mode="strict",
+                faults=rules,
+                fault_seed=fault_seed,
+            ) as vcr:
+                for _ in range(12):
+                    hit = vcr.interact(
+                        "http.fetch",
+                        "api.example.test",
+                        {"method": "POST", "target": "https://api.example.test/v1/chaos"},
+                        lambda: self.fail("no live"),
+                    )
+                    st = int(hit["response"].get("status", 0))
+                    py_statuses.append(st)
+                    if st == 200:
+                        break
+                py_history = vcr.get_fault_history()
+
+            node_script = """
+                import fs from 'node:fs';
+                import { createSeededRng } from './faults.js';
+                import { VCREngine } from './cassette.js';
+                const seeds = JSON.parse(process.argv[1]);
+                const rules = JSON.parse(process.argv[2]);
+                const cassettePath = process.argv[3];
+                const faultSeed = Number(process.argv[4]);
+                const draws = {};
+                for (const s of seeds) {
+                  const rng = createSeededRng(s);
+                  draws[String(s)] = Array.from({ length: 25 }, () => rng());
+                }
+                const vcr = new VCREngine({ name: 'chaos-parity', cassettePath, mode: 'strict', faults: rules, faultSeed });
+                const statuses = [];
+                for (let i = 0; i < 12; i += 1) {
+                  const hit = await vcr.interact({
+                    kind: 'http.fetch',
+                    provider: 'api.example.test',
+                    request: { method: 'POST', target: 'https://api.example.test/v1/chaos' },
+                    execute: () => { throw new Error('no live'); },
+                  });
+                  const st = hit.response.status ?? 0;
+                  statuses.push(st);
+                  if (st === 200) break;
+                }
+                vcr.verifyComplete();
+                console.log(JSON.stringify({ draws, statuses, history: vcr.getFaultHistory() }));
+            """
+            proc = subprocess.run(
+                [
+                    node_bin,
+                    "--input-type=module",
+                    "-e",
+                    node_script,
+                    json.dumps(seeds),
+                    json.dumps(rules),
+                    str(cpath),
+                    str(fault_seed),
+                ],
+                cwd=ts_faults_js.parent,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            ts_out = json.loads(proc.stdout.strip())
+            self.assertEqual(py_draws, ts_out["draws"])
+            self.assertEqual(py_statuses, ts_out["statuses"])
+            self.assertEqual(py_history, ts_out["history"])
+            self.assertEqual(cpath.read_bytes(), before_bytes)
 
 
 if __name__ == "__main__":

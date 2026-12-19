@@ -134,3 +134,31 @@ with CassetteVCR(
 ) as vcr:
     ...
 ```
+
+## Deterministic Fault Injection & Chaos Replay
+
+Pass `faults` (and optional `fault_seed`) to `CassetteVCR(...)`, `define_eval(...)`, or `@pytest.mark.evalvcr(faults=..., fault_seed=...)` to test retries, stream drops, malformed JSON, timeouts, and MCP tool errors offline with 1:1 TypeScript parity:
+
+```python
+from evalvcr import (
+    CassetteVCR,
+    mcp_tool_error_fault,
+    rate_limit_fault,
+    truncated_stream_fault,
+)
+
+with CassetteVCR(
+    "retry-resilience",
+    mode="strict",
+    fault_seed=42,
+    faults=[
+        rate_limit_fault({"seq": 0, "provider": "openai"}, rule_id="rl-once"),
+        truncated_stream_fault({"provider": "anthropic"}, 2),
+        mcp_tool_error_fault({"mcpMethod": "tools/call", "mcpToolName": "search"}, "Tool offline"),
+    ],
+) as vcr:
+    ...
+    history = vcr.get_fault_history()
+```
+
+Fault rules never run in `record` mode, never mutate cassette files on disk, scrub all injected payloads and messages, and share the exact Mulberry32 PRNG sequence and `get_fault_history()` shape with TypeScript.

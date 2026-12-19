@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any
 
 from evalvcr.cassette import CassetteVCR, canonical_json
+from evalvcr.faults import create_fault_error, get_applied_fault_meta
 from evalvcr.scrub import scrub_text, scrub_value
 
 _json_dumps = json.dumps
@@ -607,6 +608,8 @@ def _extract_replay_chunks(
     response: dict[str, Any],
     encoding: str,
     headers: Mapping[str, str],
+    *,
+    raw_body: bool = False,
 ) -> list[bytes]:
     sdk = response.get("sdk")
     if isinstance(sdk, dict) and isinstance(sdk.get("chunks"), list):
@@ -628,7 +631,7 @@ def _extract_replay_chunks(
     if body is None:
         return [b"null"] if is_json_ct else []
     if isinstance(body, str):
-        if is_json_ct:
+        if is_json_ct and not raw_body:
             return [_json_dumps(body, ensure_ascii=False).encode(encoding)]
         if body == "":
             return []
@@ -651,6 +654,7 @@ class AsyncVCRHttpResponse:
         live_response: Any = None,
         live_close: Callable[[Any, Any, Any], Awaitable[None]] | None = None,
         on_record_complete: Callable[[list[bytes]], None] | None = None,
+        truncation_error: Exception | None = None,
     ) -> None:
         self.status_code = int(status_code)
         self.headers = _CaseInsensitiveHeaders(headers)
@@ -659,12 +663,15 @@ class AsyncVCRHttpResponse:
         self.encoding = _encoding_from_headers(self.headers)
         self._pre_read = pre_read
         self._chunks: list[bytes] = list(chunks or [])
-        self._content_cache: bytes | None = b"".join(self._chunks) if pre_read else None
-        self.is_stream_consumed = pre_read
-        self.is_closed = pre_read
+        self._content_cache: bytes | None = (
+            b"".join(self._chunks) if pre_read and truncation_error is None else None
+        )
+        self.is_stream_consumed = pre_read and truncation_error is None
+        self.is_closed = pre_read and truncation_error is None
         self._live_response = live_response
         self._live_close = live_close
         self._on_record_complete = on_record_complete
+        self._truncation_error = truncation_error
         self._live_captured: list[bytes] = []
         self._live_failed = False
         self._record_committed = False
@@ -781,6 +788,10 @@ class AsyncVCRHttpResponse:
         if self._content_cache is None:
             self._content_cache = b"".join(collected)
         self.is_stream_consumed = True
+        if self._truncation_error is not None:
+            err = self._truncation_error
+            self._truncation_error = None
+            raise err
 
     async def aiter_raw(self, chunk_size: int | None = None) -> AsyncIterator[bytes]:
         async for chunk in self.aiter_bytes(chunk_size=chunk_size):
@@ -1040,11 +1051,23 @@ class AsyncVCRHttpClient:
         request_meta: _AsyncVCRRequest,
         pre_read: bool,
     ) -> AsyncVCRHttpResponse:
+        fault_meta = get_applied_fault_meta(interaction)
+        raw_body = fault_meta is not None and fault_meta.action["type"] == "malformed_json"
+        trunc_err = (
+            create_fault_error(fault_meta)
+            if (fault_meta is not None and fault_meta.action["type"] == "truncated_stream")
+            else None
+        )
         resp_data = interaction.get("response") if isinstance(interaction.get("response"), dict) else {}
         status_code = int(resp_data.get("status", 200))
         headers = _extract_headers_dict(resp_data.get("headers"), strip_hop_by_hop=True)
         encoding = _encoding_from_headers(headers)
-        chunks = _extract_replay_chunks(resp_data, encoding, headers)
+        chunks = _extract_replay_chunks(resp_data, encoding, headers, raw_body=raw_body)
+        if trunc_err is not None and not chunks and "body" in resp_data and resp_data["body"] not in (None, ""):
+            keep_chunks = int(fault_meta.action["keepChunks"])  # type: ignore[union-attr]
+            body_val = resp_data["body"]
+            body_text = body_val if isinstance(body_val, str) else _json_dumps(body_val, ensure_ascii=False)
+            chunks = [body_text.encode(encoding, errors="replace")][:keep_chunks]
         target_url = str(interaction.get("request", {}).get("target", request_meta.url))
         return AsyncVCRHttpResponse(
             status_code=status_code,
@@ -1052,7 +1075,8 @@ class AsyncVCRHttpClient:
             chunks=chunks,
             url=target_url,
             request=request_meta,
-            pre_read=pre_read,
+            pre_read=pre_read if trunc_err is None else False,
+            truncation_error=trunc_err,
         )
 
     def _wrap_live_streaming_response(
@@ -1163,7 +1187,10 @@ class AsyncVCRHttpClient:
             )
 
         interaction = await self._vcr.ainteract("http.fetch", eff_provider, req_payload, _execute)
-        return self._interaction_to_response(interaction, request_meta=meta_req, pre_read=True)
+        resp = self._interaction_to_response(interaction, request_meta=meta_req, pre_read=True)
+        if resp._truncation_error is not None:
+            await resp.aread()
+        return resp
 
     def stream(
         self,
@@ -1321,9 +1348,12 @@ class AsyncVCRHttpClient:
             )
 
         interaction = await self._vcr.ainteract("http.fetch", eff_provider, req_payload, _execute)
-        return self._interaction_to_response(
+        resp = self._interaction_to_response(
             interaction, request_meta=meta_req, pre_read=not stream
         )
+        if not stream and resp._truncation_error is not None:
+            await resp.aread()
+        return resp
 
     async def get(self, url: Any, **kwargs: Any) -> AsyncVCRHttpResponse:
         return await self.request("GET", url, **kwargs)

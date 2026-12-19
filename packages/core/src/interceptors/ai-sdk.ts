@@ -3,7 +3,13 @@
 // packages/core/src/interceptors/ai-sdk.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | Vercel AI SDK LanguageModel VCR wrapper
 
-import { cloneReplayValue, parseToolArgsJson } from "./stream-utils.js";
+import {
+  assertNoNonStreamSdkFault,
+  cloneReplayValue,
+  createTruncatedReadableStream,
+  getStreamFaultError,
+  parseToolArgsJson,
+} from "./stream-utils.js";
 import type {
   CassetteInteractionUsageV1,
   CassetteToolCall,
@@ -198,6 +204,7 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
             },
           });
 
+          assertNoNonStreamSdkFault(interaction);
           if (
             interaction.response.body &&
             typeof interaction.response.body === "object"
@@ -290,17 +297,11 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
             },
           });
 
+          const truncErr = getStreamFaultError(interaction);
           const chunks = Array.isArray(interaction.response.sdk?.chunks)
             ? interaction.response.sdk.chunks
             : [];
-          const stream = new ReadableStream<unknown>({
-            start(controller) {
-              for (const chunk of chunks) {
-                controller.enqueue(cloneReplayValue(chunk));
-              }
-              controller.close();
-            },
-          });
+          const stream = createTruncatedReadableStream<unknown>(chunks, truncErr);
 
           const meta =
             interaction.response.body &&

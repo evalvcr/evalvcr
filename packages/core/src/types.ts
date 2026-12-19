@@ -3,6 +3,8 @@
 // packages/core/src/types.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | shared contracts for evalvcr
 
+import type { FaultEvent, FaultRule } from "./faults.js";
+
 export type VCRMode = "record" | "replay" | "auto" | "strict";
 
 export type InteractionKind =
@@ -352,6 +354,7 @@ export interface VCRController {
   readonly mode: VCRMode;
   readonly cassettePath: string;
   interact(input: VCRInteractionInput): Promise<CassetteInteractionV1>;
+  getFaultHistory?(): FaultEvent[];
   verifyComplete(): void;
   save(): Promise<string>;
   close(): Promise<void>;
@@ -407,6 +410,8 @@ export interface EvalOptions<
   cassetteDir?: string;
   mode?: VCRMode;
   requestNormalizers?: RequestNormalizer[];
+  faults?: readonly FaultRule[];
+  faultSeed?: number;
   columns?: (
     ctx: EvalColumnContext<TInput, TOutput, TExpected>
   ) => Array<{ label: string; value: unknown }>;

@@ -15,6 +15,13 @@ import {
   validateCassetteV1,
 } from "./schemas.js";
 import { applyRequestNormalizers } from "./normalizers.js";
+import {
+  createFaultError,
+  DEFAULT_FAULT_SEED,
+  FaultEngine,
+  type FaultEvent,
+  type FaultRule,
+} from "./faults.js";
 import { scrubText, scrubTextDetailed, scrubValue, scrubValueDetailed } from "./scrub.js";
 import type {
   CassetteInteractionRequestV1,
@@ -38,6 +45,8 @@ export interface VCREngineOptions {
   saveOnError?: boolean;
   allowFallbackMatch?: boolean;
   requestNormalizers?: RequestNormalizer[];
+  faults?: readonly FaultRule[];
+  faultSeed?: number;
   sdkVersion?: string;
   metadata?: Record<string, unknown>;
 }
@@ -420,6 +429,7 @@ export class VCREngine implements VCRController {
   private readonly saveOnError: boolean;
   private readonly allowFallbackMatch: boolean;
   private readonly requestNormalizers: readonly RequestNormalizer[];
+  private readonly faultEngine: FaultEngine;
   private readonly sdkVersion: string;
   private readonly metadata?: Record<string, unknown>;
 
@@ -444,6 +454,10 @@ export class VCREngine implements VCRController {
     this.requestNormalizers = options.requestNormalizers
       ? [...options.requestNormalizers]
       : [];
+    this.faultEngine = new FaultEngine(
+      options.faults ?? [],
+      options.faultSeed ?? DEFAULT_FAULT_SEED
+    );
     this.sdkVersion = options.sdkVersion ?? EVALVCR_VERSION;
     this.metadata = options.metadata;
 
@@ -649,9 +663,9 @@ export class VCREngine implements VCRController {
 
     if (this.mode === "strict") {
       const seq = this.cursor;
-      this.cursor += 1;
 
       if (seq >= this.recorded.length) {
+        this.cursor += 1;
         const driftErr = new CassetteDriftError({
           cassetteName: this.name,
           seq,
@@ -678,6 +692,7 @@ export class VCREngine implements VCRController {
       const expectedComp = this.recordedComparison(recordedItem);
 
       if (expectedComp.fingerprint !== fingerprint) {
+        this.cursor += 1;
         const expectedEnv =
           this.requestNormalizers.length > 0
             ? buildFingerprintEnvelopeFromScrubbed(
@@ -721,6 +736,29 @@ export class VCREngine implements VCRController {
         throw driftErr;
       }
 
+      const fault = this.faultEngine.evaluate({
+        slotIndex: seq,
+        kind: input.kind,
+        provider: input.provider,
+        request: effectiveReq,
+        recorded: recordedItem,
+      });
+      if (fault) {
+        if (fault.consumeInteraction) {
+          this.cursor += 1;
+          this.consumedIndices.add(seq);
+        }
+        if (fault.action.type === "timeout") {
+          const delayMs = fault.action.delayMs ?? 0;
+          if (delayMs > 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+          }
+          throw createFaultError({ event: fault.event, action: fault.action });
+        }
+        return fault.syntheticInteraction!;
+      }
+
+      this.cursor += 1;
       this.consumedIndices.add(seq);
       return recordedItem;
     }
@@ -843,8 +881,33 @@ export class VCREngine implements VCRController {
       });
     }
 
+    const fault = this.faultEngine.evaluate({
+      slotIndex: matchedIndex,
+      kind: input.kind,
+      provider: input.provider,
+      request: effectiveReq,
+      recorded: this.recorded[matchedIndex],
+    });
+    if (fault) {
+      if (fault.consumeInteraction) {
+        this.consumedIndices.add(matchedIndex);
+      }
+      if (fault.action.type === "timeout") {
+        const delayMs = fault.action.delayMs ?? 0;
+        if (delayMs > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+        }
+        throw createFaultError({ event: fault.event, action: fault.action });
+      }
+      return fault.syntheticInteraction!;
+    }
+
     this.consumedIndices.add(matchedIndex);
     return this.recorded[matchedIndex];
+  }
+
+  getFaultHistory(): FaultEvent[] {
+    return this.faultEngine.getHistory();
   }
 
   verifyComplete(): void {

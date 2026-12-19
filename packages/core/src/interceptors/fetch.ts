@@ -3,6 +3,7 @@
 // packages/core/src/interceptors/fetch.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | generic Web fetch VCR interceptor
 
+import { createFaultError, getAppliedFaultMeta } from "../faults.js";
 import { scrubText } from "../scrub.js";
 import type { VCRController } from "../types.js";
 
@@ -271,8 +272,63 @@ export function createVCRFetch(
       },
     });
 
+    const faultMeta = getAppliedFaultMeta(interaction);
     const status = interaction.response.status ?? 200;
     const respHeaders = stripHopByHop({ ...(interaction.response.headers ?? {}) });
+    if (faultMeta?.action.type === "truncated_stream") {
+      const encoder = new TextEncoder();
+      const recordedChunks = interaction.response.sdk?.chunks;
+      let streamChunks: Uint8Array[] = [];
+      if (Array.isArray(recordedChunks) && recordedChunks.length > 0) {
+        for (const item of recordedChunks) {
+          if (
+            item &&
+            typeof item === "object" &&
+            !Array.isArray(item) &&
+            (item as { encoding?: unknown }).encoding === "base64" &&
+            typeof (item as { data?: unknown }).data === "string"
+          ) {
+            const buf = Buffer.from((item as { data: string }).data, "base64");
+            const copy = new Uint8Array(buf.byteLength);
+            copy.set(buf);
+            streamChunks.push(copy);
+          } else if (typeof item === "string") {
+            streamChunks.push(encoder.encode(item));
+          } else {
+            streamChunks.push(encoder.encode(JSON.stringify(item)));
+          }
+        }
+      } else if (
+        interaction.response.body !== undefined &&
+        interaction.response.body !== ""
+      ) {
+        const rawText =
+          typeof interaction.response.body === "string"
+            ? interaction.response.body
+            : JSON.stringify(interaction.response.body);
+        streamChunks = [encoder.encode(rawText)].slice(0, faultMeta.action.keepChunks);
+      }
+      const truncErr = createFaultError(faultMeta);
+      let idx = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (idx < streamChunks.length) {
+            controller.enqueue(streamChunks[idx]!);
+            idx += 1;
+            return;
+          }
+          controller.error(truncErr);
+        },
+      });
+      return new Response(stream, { status, headers: respHeaders });
+    }
+    if (faultMeta?.action.type === "malformed_json") {
+      const rawBody =
+        typeof interaction.response.body === "string"
+          ? interaction.response.body
+          : String(interaction.response.body ?? "");
+      return new Response(rawBody, { status, headers: respHeaders });
+    }
     if (status === 101 || status === 204 || status === 205 || status === 304) {
       return new Response(null, { status, headers: respHeaders });
     }

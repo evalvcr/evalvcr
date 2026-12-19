@@ -9,9 +9,11 @@ import type {
   VCRController,
 } from "../types.js";
 import {
+  assertNoNonStreamSdkFault,
   cloneReplayValue,
   getInterceptedOrFailClosed,
   getRecordedStreamChunks,
+  getStreamFaultError,
   replayAsyncChunks,
 } from "./stream-utils.js";
 
@@ -286,6 +288,7 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
             },
           });
 
+          assertNoNonStreamSdkFault(interaction);
           if (isRecord(interaction.response.body)) {
             return cloneReplayValue(interaction.response.body);
           }
@@ -351,8 +354,10 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
             },
           });
 
+          const truncErr = getStreamFaultError(interaction);
           return replayAsyncChunks<Record<string, unknown>>(
-            getRecordedStreamChunks(interaction)
+            getRecordedStreamChunks(interaction),
+            truncErr
           );
         };
       }

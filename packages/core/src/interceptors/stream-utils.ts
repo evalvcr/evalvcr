@@ -3,6 +3,8 @@
 // packages/core/src/interceptors/stream-utils.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | shared async-stream capture & replay helpers
 
+import { createFaultError, getAppliedFaultMeta } from "../faults.js";
+
 export function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
   return (
     typeof value === "object" &&
@@ -47,11 +49,54 @@ export async function collectAsyncChunks(raw: unknown): Promise<unknown[]> {
 }
 
 export async function* replayAsyncChunks<T = unknown>(
-  chunks: ReadonlyArray<unknown>
+  chunks: ReadonlyArray<unknown>,
+  truncationError?: Error
 ): AsyncIterable<T> {
   for (const chunk of chunks) {
     yield cloneReplayValue(chunk) as T;
   }
+  if (truncationError !== undefined) {
+    throw truncationError;
+  }
+}
+
+export function createTruncatedReadableStream<T = unknown>(
+  chunks: ReadonlyArray<unknown>,
+  truncationError?: Error
+): ReadableStream<T> {
+  let index = 0;
+  return new ReadableStream<T>({
+    pull(controller) {
+      if (index < chunks.length) {
+        controller.enqueue(cloneReplayValue(chunks[index]) as T);
+        index += 1;
+        return;
+      }
+      if (truncationError !== undefined) {
+        controller.error(truncationError);
+      } else {
+        controller.close();
+      }
+    },
+  });
+}
+
+export function assertNoNonStreamSdkFault(interaction: unknown): void {
+  const faultMeta = getAppliedFaultMeta(interaction);
+  if (faultMeta) {
+    throw createFaultError(faultMeta);
+  }
+}
+
+export function getStreamFaultError(interaction: unknown): Error | undefined {
+  const faultMeta = getAppliedFaultMeta(interaction);
+  if (!faultMeta) {
+    return undefined;
+  }
+  if (faultMeta.action.type === "truncated_stream") {
+    return createFaultError(faultMeta);
+  }
+  throw createFaultError(faultMeta);
 }
 
 export function getRecordedStreamChunks(interaction: {
