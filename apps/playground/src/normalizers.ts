@@ -63,7 +63,7 @@ const PATTERNS = {
   uuidInline: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
   isoExact: /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:[Zz]|[+-](\d{2}):(\d{2}))$/,
   isoInline: /\b(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:[Zz]|[+-](\d{2}):(\d{2}))(?![0-9A-Za-z])/g,
-  pathSegment: /\[[^\]]*$|\[\s*([^\]]+)\s*\]|([^.[\]]+)/g,
+  pathSegment: /\[[^\]]*\]?|[^.[\]]+/g,
 } as const;
 
 const EPOCH_BOUNDS = {
@@ -79,7 +79,11 @@ function splitPathSegments(rawPath: string): string[] {
   if (!rawPath) return [];
   const segments: string[] = [];
   for (const hit of rawPath.matchAll(PATTERNS.pathSegment)) {
-    const seg = hit[1] ?? hit[2] ?? hit[0];
+    const token = hit[0];
+    const seg =
+      token.startsWith("[") && token.endsWith("]")
+        ? token.slice(1, -1).trim()
+        : token;
     if (seg) segments.push(seg);
   }
   return segments;
@@ -594,7 +598,7 @@ export function findClosestCandidate(
       };
     });
 
-  const best = ranked.reduce((winner, current) => {
+  const best = ranked.slice(1).reduce((winner, current) => {
     const scoreTuple = (x: typeof current) => [
       x.provScore,
       x.targetScore,
@@ -607,7 +611,7 @@ export function findClosestCandidate(
       if (c[i]! !== w[i]!) return c[i]! > w[i]! ? current : winner;
     }
     return winner;
-  });
+  }, ranked[0]!);
 
   const candidateRaw = computeNormalizedInteractionEnvelope(best.item, []);
   const rawDiffs = diffValues(candidateRaw.envelope, actualRaw.envelope).map(scrubDiffItem);
