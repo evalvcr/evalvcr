@@ -26,7 +26,7 @@ jobs:
 
       - name: Run deterministic VCR evals
         id: eval
-        uses: evalvcr/evalvcr@v0.3.0
+        uses: evalvcr/evalvcr@v0.6.0
         with:
           paths: ./evals
           mode: strict
@@ -44,11 +44,11 @@ jobs:
 
 ### Action Inputs & Outputs
 
-- **Inputs:** `paths`, `mode`, `threshold`, `cassette-dir`, `verify-cassettes`, `report-file`, `sarif-file`, `fail-on` (`error` | `warning` | `off`, default `off`), `comment` (`true` | `false`), `github-token`, `node-version`, `evalvcr-version`.
+- **Inputs:** `paths`, `mode`, `threshold` (validated in `0..1` and enforced consistently for both live runs and `report-file`), `cassette-dir`, `verify-cassettes`, `report-file`, `sarif-file`, `fail-on` (`error` | `warning` | `off`, default `off`), `comment` (`true` | `false`), `github-token`, `node-version`, `evalvcr-version`.
 - **Optional verification:** Set `verify-cassettes: "true"` (default `"false"`) to run `evalvcr verify` on `cassette-dir` before evaluation. Unscrubbed secrets, stale fingerprints or malformed recordings stop the action before it generates a report, even with `fail-on: off`. Supplying `report-file` skips both verification and evaluation.
-- **Outputs:** `passed`, `score`, `findings-count`, `sarif-file`, `status` (`passed` | `failed` | `error` after `fail-on`), `report-file`.
+- **Outputs:** `passed`, `score`, `findings-count`, `sarif-file`, `status` (`passed` | `failed` | `error` after `fail-on` and `threshold`), `report-file`.
 
-The same composite Action is also published as a lightweight standalone repository on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr) (`evalvcr/evalvcr-action@v0.3.0`).
+The composite Action is published on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval) (`evalvcr/evalvcr@v0.6.0`).
 
 ### Reusable Workflow
 
@@ -65,16 +65,17 @@ permissions:
 
 jobs:
   evals:
-    uses: evalvcr/evalvcr/.github/workflows/reusable-evalvcr.yml@v0.3.0
+    uses: evalvcr/evalvcr/.github/workflows/reusable-evalvcr.yml@v0.6.0
     with:
       paths: ./evals
       mode: strict
       cassette-dir: .evalvcr/cassettes
+      verify-cassettes: "true"
       fail-on: error
       package-manager: auto
 ```
 
-*(Pin to a commit SHA or release tag such as `@v0.3.0`. Use `evalvcr/evalvcr-action@v0.3.0` directly in your own job if you need custom build steps before running evals, opt-in `pull-requests: write` sticky PR comments, or `security-events: write` SARIF upload.)*
+*(Pin to a commit SHA or release tag such as `@v0.6.0`. Use `evalvcr/evalvcr@v0.6.0` directly in your own job if you need custom build steps before running evals, opt-in `pull-requests: write` sticky PR comments, or `security-events: write` SARIF upload.)*
 
 ## Docker Container
 

@@ -16,6 +16,7 @@ COPY apps/playground/package.json apps/playground/
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
 COPY packages/core/src packages/core/src/
+COPY packages/core/schemas packages/core/schemas/
 COPY packages/scorers/src packages/scorers/src/
 COPY packages/storage-neon/src packages/storage-neon/src/
 
@@ -38,6 +39,7 @@ COPY --from=builder /build/package.json ./
 COPY --from=builder /build/pnpm-workspace.yaml ./
 COPY --from=builder /build/packages/core/package.json ./packages/core/package.json
 COPY --from=builder /build/packages/core/dist ./packages/core/dist
+COPY --from=builder /build/packages/core/schemas ./packages/core/schemas
 COPY --from=builder /build/packages/scorers/package.json ./packages/scorers/package.json
 COPY --from=builder /build/packages/scorers/dist ./packages/scorers/dist
 COPY --from=builder /build/packages/storage-neon/package.json ./packages/storage-neon/package.json

@@ -20,24 +20,27 @@ function main() {
     }
 
     const report = readReportFile(reportPath);
-  const sarifTarget = process.env.SARIF_FILE
-    ? resolve(process.env.SARIF_FILE)
-    : "";
+    const sarifTarget = process.env.SARIF_FILE
+      ? resolve(process.env.SARIF_FILE)
+      : "";
 
-  let writtenSarif = "";
-  if (sarifTarget) {
-    writtenSarif = writeSarifFile(report, sarifTarget);
-  }
+    const outputs = computeOutputs(report, sarifTarget, {
+      reportFile: resolve(reportPath),
+      failOn: process.env.FAIL_ON || "off",
+      threshold: process.env.INPUT_THRESHOLD,
+    });
 
-  const outputs = computeOutputs(report, writtenSarif, {
-    reportFile: resolve(reportPath),
-    failOn: process.env.FAIL_ON || "off",
-  });
-  appendGitHubOutputs(process.env.GITHUB_OUTPUT, outputs);
+    let writtenSarif = "";
+    if (sarifTarget) {
+      writtenSarif = writeSarifFile(report, sarifTarget);
+    }
+    outputs["sarif-file"] = String(writtenSarif || "");
 
-  console.log(
-    `evalvcr action outputs: passed=${outputs.passed}, score=${outputs.score}, findings-count=${outputs["findings-count"]}`
-  );
+    appendGitHubOutputs(process.env.GITHUB_OUTPUT, outputs);
+
+    console.log(
+      `evalvcr action outputs: passed=${outputs.passed}, score=${outputs.score}, findings-count=${outputs["findings-count"]}`
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`evalvcr action: ${message}`);

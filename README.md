@@ -209,17 +209,20 @@ evalvcr run [paths...] [options]
   --output <file>                         Write formatted output to a file
 
 evalvcr init [dir] [--ci] [--force] [--format pretty|json] [--json]
-evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
+evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--output <file>]
 evalvcr migrate-evalite [dir] [--dry-run|--write] [--native] [--format json|--json]
 evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--cassette-dir <dir>]
+evalvcr mcp [--root <dir>]
 evalvcr inspect <file.json> [--format pretty|json] [--json] [--output <file>]
-evalvcr verify <path...> [--format pretty|json] [--json]
+evalvcr verify [paths...] [--format pretty|json] [--json]
 evalvcr scrub <path...> [--write]
 evalvcr scrub <path...> --check [--format pretty|json] [--json]
 evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--output <file>]
 evalvcr --version
 ```
-For MCP `tools/list` comparisons, `evalvcr diff` summarizes added and removed names and changes to `inputSchema`. Pretty and Markdown views show the summary alongside field differences. JSON v1 entries include an optional `toolSummary` string only when a change is detected. The summary is omitted with `--ignore-response` or when tool names are ambiguous.
+`evalvcr diff` compares two `evalvcr.cassette.v1` files (TypeScript and Python, exiting `1` on drift) or two `evalvcr.report.v1` files (TypeScript, emitting `evalvcr.report-diff.v1` and exiting `1` on regression). Pass `--compact` to keep totals and show only drifted, missing, extra, or regressed entries. For MCP `tools/list` comparisons, `evalvcr diff` summarizes added and removed names and changes to `inputSchema`. Pretty and Markdown views show the summary alongside field differences. JSON v1 entries include an optional `toolSummary` string only when a change is detected. The summary is omitted with `--ignore-response` or when tool names are ambiguous.
+
+`evalvcr mcp [--root <dir>]` starts the zero-dependency read-only local MCP `stdio` server (available in both TypeScript and Python) exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports` confined to `--root`.
 
 
 Run via the official multi-arch (`linux/amd64`, `linux/arm64`) non-root container image on [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr) (also mirrored publicly on [GHCR](https://github.com/evalvcr/evalvcr/pkgs/container/evalvcr)):

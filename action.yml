@@ -168,6 +168,7 @@ runs:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         SARIF_FILE: ${{ inputs.sarif-file }}
         FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_THRESHOLD: ${{ inputs.threshold }}
       run: node "$GITHUB_ACTION_PATH/action/set-outputs.mjs"
 
     - name: Write GitHub Step Summary
@@ -175,6 +176,7 @@ runs:
       env:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_THRESHOLD: ${{ inputs.threshold }}
       run: node "$GITHUB_ACTION_PATH/action/write-summary.mjs"
 
     - name: Post or update sticky PR comment
@@ -184,6 +186,7 @@ runs:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_THRESHOLD: ${{ inputs.threshold }}
       run: node "$GITHUB_ACTION_PATH/action/pr-comment.mjs"
 
     - name: Enforce fail-on threshold
@@ -191,4 +194,5 @@ runs:
       env:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_THRESHOLD: ${{ inputs.threshold }}
       run: node "$GITHUB_ACTION_PATH/action/enforce-threshold.mjs"

@@ -30,8 +30,9 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 - **Zero External Runtime Dependencies:** `evalvcr`, `@evalvcr/scorers`, `@evalvcr/storage-neon`, `@evalvcr/playground`, and Python `evalvcr` run on Node `>= 20` and Python `>= 3.10` standard libraries alone.
 - **Pre-Disk Secret & PII Scrubbing:** A deterministic 7-step ASCII scrubber redacts sensitive headers, PEM keys, database passwords, API/Bearer tokens, SSNs, Luhn-validated payment cards, and email addresses *before* writing cassettes and *before* hashing fingerprints.
 - **Strict Drift Detection:** `strict` mode enforces exact `seq` ordering and canonical JSON (JCS-aligned) SHA-256 fingerprints, emitting field-level diffs when prompts, tools, or MCP parameters drift.
+- **Read-Only Artifact Verification & MCP Server:** `evalvcr verify` validates Cassette v1 and Report v1 schemas, scrubbing state, and canonical SHA-256 fingerprints without modifying disk, while `evalvcr mcp [--root <dir>]` exposes read-only cassette and report inspection over local MCP `stdio`.
 - **MCP + Multi-SDK Native:** Intercepts MCP Client & Server (`stdio` and Streamable HTTP JSON-RPC 2.0), Vercel AI SDK (`wrapAISDKModel`), Anthropic / Claude Agent SDK (`wrapAnthropic`, `wrapClaudeAgent`), OpenAI (`wrapOpenAI`), Google Gemini (`wrapGoogleGenAI`), and `fetch` (`createVCRFetch`), including streaming replay.
-- **22 Atomic Scorers (21 Deterministic + Cached `llmJudge`):** 12 quality, tool, and budget scorers, 9 SARIF-compatible security/integrity guards, and SHA-256 cached `llmJudge`.
+- **24 Atomic Scorers (23 Deterministic + Cached `llmJudge`):** 14 quality, tool, and budget scorers, 9 SARIF-compatible security/integrity guards, and SHA-256 cached `llmJudge`.
 - **Smooth `evalite` Migration:** Ships `evalvcr/evalite-compat` and `evalvcr migrate-evalite` (`--dry-run` / `--write`).
 
 ---
@@ -144,17 +145,21 @@ evalvcr run [paths...] [options]
   --output <file>                         Write formatted output to a file
 
 evalvcr init [dir] [--ci] [--force] [--format pretty|json] [--json]
-evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--ignore-response] [--output <file>]
+evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--output <file>]
 evalvcr migrate-evalite [dir] [--dry-run|--write] [--native] [--format json|--json]
 evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--cassette-dir <dir>]
+evalvcr mcp [--root <dir>]
 evalvcr inspect <file.json> [--format pretty|json] [--json] [--output <file>]
+evalvcr verify [paths...] [--format pretty|json] [--json]
 evalvcr scrub <path...> [--write]
 evalvcr scrub <path...> --check [--format pretty|json] [--json]
 evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--output <file>]
 evalvcr --version
 ```
 
-Exit codes: `0` = passed, `1` = threshold / drift / `--fail-on` failure, `2` = invalid CLI usage, missing file, or malformed schema.
+`evalvcr diff` compares either two `evalvcr.cassette.v1` files or two `evalvcr.report.v1` files (`--compact` prints totals plus drifted or regressed entries only). `evalvcr mcp [--root <dir>]` runs the read-only local MCP `stdio` server (`evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, `evalvcr_diff_reports`).
+
+Exit codes: `0` = passed, `1` = threshold / drift / regression / verify / `--fail-on` failure, `2` = invalid CLI usage, missing file, or malformed schema.
 
 ---
 
@@ -162,7 +167,7 @@ Exit codes: `0` = passed, `1` = threshold / drift / `--fail-on` failure, `2` = i
 
 - **[Documentation (Mintlify)](https://evalvcr.mintlify.site)** — [Quickstart](https://evalvcr.mintlify.site/quickstart) · [CLI](https://evalvcr.mintlify.site/cli) · [VCR Cassettes](https://evalvcr.mintlify.site/vcr-cassettes) · [MCP & SDKs](https://evalvcr.mintlify.site/mcp-and-sdks) · [Scorers](https://evalvcr.mintlify.site/scorers) · [Python](https://evalvcr.mintlify.site/python) · [GitHub Action & Neon Self-Hosting](https://evalvcr.mintlify.site/ci-and-action#optional-neon-pr-branch-storage)
 - **[Interactive Playground](https://evalvcr.vercel.app)** — Inspect `.evalvcr.json` cassettes, trace waterfalls, drift diffs, and SARIF findings locally in your browser.
-- **Companion Packages:** [`@evalvcr/scorers`](https://www.npmjs.com/package/@evalvcr/scorers) (22 atomic scorers & SARIF guards) · [`@evalvcr/storage-neon`](https://www.npmjs.com/package/@evalvcr/storage-neon) (self-hosted [Neon](https://neon.com) Serverless Postgres PR-branch run history)
+- **Companion Packages:** [`@evalvcr/scorers`](https://www.npmjs.com/package/@evalvcr/scorers) (24 atomic scorers & SARIF guards) · [`@evalvcr/storage-neon`](https://www.npmjs.com/package/@evalvcr/storage-neon) (self-hosted [Neon](https://neon.com) Serverless Postgres PR-branch run history)
 - **[Runnable Examples](https://github.com/evalvcr/evalvcr/tree/main/examples)** · **[Contributing](https://github.com/evalvcr/evalvcr/blob/main/CONTRIBUTING.md)** · **[Security Policy](https://github.com/evalvcr/evalvcr/blob/main/SECURITY.md)** · **[Changelog](https://github.com/evalvcr/evalvcr/blob/main/CHANGELOG.md)**
 
 ## License

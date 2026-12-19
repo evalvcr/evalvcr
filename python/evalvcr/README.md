@@ -45,13 +45,18 @@ evalvcr --version
 python -m evalvcr --help
 python -m evalvcr run ./evals --mode strict
 python -m evalvcr inspect .evalvcr/cassettes/demo.evalvcr.json
+python -m evalvcr verify .evalvcr/cassettes
 python -m evalvcr scrub .evalvcr/cassettes/demo.evalvcr.json --check
 python -m evalvcr scrub .evalvcr/cassettes/demo.evalvcr.json --write
+python -m evalvcr export report.json --format sarif --output evalvcr.sarif
 python -m evalvcr init ./my-eval --ci
 python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty --compact
+python -m evalvcr mcp --root .
 ```
 
-The package exports 23 scorers (13 quality/tool/budget scorers including `forbidden_tools`, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`) plus sync/async interceptors (`wrap_client`, `wrap_google_genai`, `wrap_http_call`, `wrap_async_http_client` for `httpx.AsyncClient` streaming, `wrap_mcp_stdio`, and `wrap_mcp_http`). `--check` exits `1` when secrets or stale fingerprints remain.
+- `python -m evalvcr verify [paths...] [--format pretty|json] [--json]` validates Cassette v1 and Report v1 schemas, scrubbing state, and canonical SHA-256 fingerprints read-only, exiting `1` on any failure.
+- `python -m evalvcr mcp [--root <dir>]` runs the zero-dependency read-only local MCP `stdio` server exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports` confined to `--root`.
+- The package exports 23 scorers (13 quality/tool/budget scorers including `forbidden_tools`, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`) plus sync/async interceptors (`wrap_client`, `wrap_google_genai`, `wrap_http_call`, `wrap_async_http_client` for `httpx.AsyncClient` streaming, `wrap_mcp_stdio`, and `wrap_mcp_http`). `--check` exits `1` when secrets or stale fingerprints remain.
 
 ## Links
 

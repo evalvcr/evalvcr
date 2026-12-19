@@ -15,7 +15,9 @@ function main() {
 
     const failOn = process.env.FAIL_ON || "off";
     const report = readReportFile(reportPath);
-    const decision = shouldFail(report, failOn);
+    const decision = shouldFail(report, failOn, {
+      threshold: process.env.INPUT_THRESHOLD,
+    });
 
     if (decision.fail) {
       console.error(`evalvcr action failed: ${decision.reason}`);

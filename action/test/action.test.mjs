@@ -13,7 +13,11 @@ import { fileURLToPath } from "node:url";
 import {
   ACTION_EVALVCR_VERSION,
   PR_COMMENT_MARKER,
+  STEP_SUMMARY_MAX_BYTES,
+  appendGitHubOutputs,
   computeOutputs,
+  formatInlineCode,
+  normalizeThreshold,
   parseReport,
   renderMarkdownSummary,
   reportToSarif,
@@ -21,6 +25,8 @@ import {
   effectiveStatus,
   normalizeFailOn,
   normalizeSarifUri,
+  truncateMarkdown,
+  truncateMarkdownByBytes,
   upsertStickyPrComment,
 } from "../lib.mjs";
 
@@ -743,4 +749,477 @@ test("cassette verification gates evaluation and skips existing reports", (t) =>
   check("true", 2, "", "verify");
   writeFileSync(join(cwd, "existing.json"), "{}");
   check("true", 0, "existing.json", "");
+});
+
+test("upsertStickyPrComment blocks cross-origin, scheme-downgrade, userinfo, and non-/repos/ Link pagination", async () => {
+  const maliciousLinks = [
+    '<https://evil.attacker.test/repos/org/repo/issues/1/comments?page=2>; rel="next"',
+    '<https://api.github.com/user?page=2>; rel="next"',
+    '<http://api.github.com/repos/org/repo/issues/1/comments?page=2>; rel="next"',
+    '<https://user:pass@api.github.com/repos/org/repo/issues/1/comments?page=2>; rel="next"',
+    '</repos/org/repo/issues/1/comments?page=2>; rel="next"',
+    '<//evil.attacker.test/repos/org/repo/issues/1/comments?page=2>; rel="next"',
+  ];
+
+  for (const link of maliciousLinks) {
+    const requestedUrls = [];
+    let leakedAuth = false;
+    const res = await upsertStickyPrComment({
+      repository: "org/repo",
+      prNumber: 1,
+      token: "ghs_super_secret_token",
+      body: `${PR_COMMENT_MARKER}\nSafe body`,
+      apiUrl: "https://api.github.com",
+      fetchImpl: async (url, init = {}) => {
+        requestedUrls.push({ url, method: init.method || "GET" });
+        if (!url.startsWith("https://api.github.com/repos/")) {
+          if (init?.headers?.Authorization?.includes("ghs_super_secret_token")) {
+            leakedAuth = true;
+          }
+        }
+        if (!init.method || init.method === "GET") {
+          return {
+            ok: true,
+            headers: new Headers({ link }),
+            json: async () => [],
+          };
+        }
+        return { ok: true, headers: new Headers(), json: async () => ({ id: 42 }) };
+      },
+    });
+    assert.equal(res.action, "created", link);
+    assert.equal(leakedAuth, false, `Token leaked for link: ${link}`);
+    assert.equal(requestedUrls.length, 2, `Should stop paginating on unsafe link: ${link}`);
+    assert.equal(requestedUrls[0].method, "GET");
+    assert.equal(requestedUrls[1].method, "POST");
+  }
+
+  // Localhost HTTP apiUrl allows same-origin /repos/ pagination and rejects other origins/ports
+  const localRequests = [];
+  const localRes = await upsertStickyPrComment({
+    repository: "org/repo",
+    prNumber: 7,
+    token: "local-tok",
+    body: `${PR_COMMENT_MARKER}\nLocal`,
+    apiUrl: "http://127.0.0.1:4555",
+    fetchImpl: async (url, init = {}) => {
+      localRequests.push({ url, method: init.method || "GET" });
+      if (!init.method || init.method === "GET") {
+        if (url.includes("page=2")) {
+          return {
+            ok: true,
+            headers: new Headers({
+              link: '<http://127.0.0.1:9999/repos/org/repo/issues/7/comments?page=3>; rel="next"',
+            }),
+            json: async () => [],
+          };
+        }
+        return {
+          ok: true,
+          headers: new Headers({
+            link: '<http://127.0.0.1:4555/repos/org/repo/issues/7/comments?per_page=100&page=2>; rel="next"',
+          }),
+          json: async () => [],
+        };
+      }
+      return { ok: true, headers: new Headers(), json: async () => ({ id: 88 }) };
+    },
+  });
+  assert.equal(localRes.action, "created");
+  assert.equal(localRequests.length, 3);
+  assert.equal(
+    localRequests[1].url,
+    "http://127.0.0.1:4555/repos/org/repo/issues/7/comments?per_page=100&page=2"
+  );
+  assert.equal(localRequests[2].method, "POST");
+});
+
+test("threshold input is validated strictly and enforced consistently with report-file", () => {
+  assert.equal(normalizeThreshold(undefined), undefined);
+  assert.equal(normalizeThreshold(""), undefined);
+  assert.equal(normalizeThreshold("  "), undefined);
+  assert.equal(normalizeThreshold("0"), 0);
+  assert.equal(normalizeThreshold("1"), 1);
+  assert.equal(normalizeThreshold("0.85"), 0.85);
+  for (const bad of ["NaN", "-0.01", "1.01", "Infinity", "abc", "0x1", NaN, -1, 2]) {
+    assert.throws(() => normalizeThreshold(bad), /Invalid threshold value/, String(bad));
+  }
+
+  const actionYml = readFileSync(join(ACTION_DIR, "../action.yml"), "utf8");
+  const thresholdMatches = actionYml.match(/INPUT_THRESHOLD:\s*\$\{\{\s*inputs\.threshold\s*\}\}/g) || [];
+  assert.ok(thresholdMatches.length >= 5, "action.yml must pass INPUT_THRESHOLD to all steps");
+
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-threshold-"));
+  try {
+    const reportPath = join(dir, "report.json");
+    const outPath = join(dir, "github_output.txt");
+    const summaryPath = join(dir, "summary.md");
+    const sarifPath = join(dir, "out.sarif");
+    writeFileSync(
+      reportPath,
+      JSON.stringify(
+        makeSampleReport({
+          threshold: 0.7,
+          status: "passed",
+          summary: { ...makeSampleReport().summary, averageScore: 0.85 },
+        })
+      ),
+      "utf8"
+    );
+
+    const setRes = spawnSync(process.execPath, [join(ACTION_DIR, "set-outputs.mjs")], {
+      env: {
+        ...process.env,
+        REPORT_JSON: reportPath,
+        SARIF_FILE: sarifPath,
+        GITHUB_OUTPUT: outPath,
+        FAIL_ON: "error",
+        INPUT_THRESHOLD: "0.95",
+      },
+      encoding: "utf8",
+    });
+    assert.equal(setRes.status, 0, setRes.stderr);
+    const outs = readFileSync(outPath, "utf8");
+    assert.ok(outs.includes("passed=false"), outs);
+    assert.ok(outs.includes("status=failed"), outs);
+
+    const sumRes = spawnSync(process.execPath, [join(ACTION_DIR, "write-summary.mjs")], {
+      env: {
+        ...process.env,
+        REPORT_JSON: reportPath,
+        GITHUB_STEP_SUMMARY: summaryPath,
+        FAIL_ON: "error",
+        INPUT_THRESHOLD: "0.95",
+      },
+      encoding: "utf8",
+    });
+    assert.equal(sumRes.status, 0, sumRes.stderr);
+    const sumMd = readFileSync(summaryPath, "utf8");
+    assert.ok(sumMd.includes("FAIL"), sumMd);
+    assert.ok(sumMd.includes("**Threshold:** `0.95`"), sumMd);
+
+    const enfErr = spawnSync(process.execPath, [join(ACTION_DIR, "enforce-threshold.mjs")], {
+      env: {
+        ...process.env,
+        REPORT_JSON: reportPath,
+        FAIL_ON: "error",
+        INPUT_THRESHOLD: "0.95",
+      },
+      encoding: "utf8",
+    });
+    assert.equal(enfErr.status, 1);
+    assert.match(enfErr.stderr, /failed threshold/);
+
+    const enfOff = spawnSync(process.execPath, [join(ACTION_DIR, "enforce-threshold.mjs")], {
+      env: {
+        ...process.env,
+        REPORT_JSON: reportPath,
+        FAIL_ON: "off",
+        INPUT_THRESHOLD: "0.95",
+      },
+      encoding: "utf8",
+    });
+    assert.equal(enfOff.status, 0);
+
+    for (const script of ["set-outputs.mjs", "write-summary.mjs", "enforce-threshold.mjs"]) {
+      for (const badThreshold of ["NaN", "-0.1", "1.5"]) {
+        const badRes = spawnSync(process.execPath, [join(ACTION_DIR, script)], {
+          env: {
+            ...process.env,
+            REPORT_JSON: reportPath,
+            FAIL_ON: "off",
+            INPUT_THRESHOLD: badThreshold,
+          },
+          encoding: "utf8",
+        });
+        assert.equal(badRes.status, 2, `${script} with threshold=${badThreshold}`);
+        assert.match(badRes.stderr, /^evalvcr action: Invalid threshold value/);
+        assert.equal(badRes.stderr.includes("    at "), false);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseReport strips UTF-8 BOM, rejects array summary and non-object entries, and guards NaN formatting", () => {
+  const valid = makeSampleReport();
+  const parsedBom = parseReport(`\uFEFF${JSON.stringify(valid)}`);
+  assert.equal(parsedBom.runId, "run_123");
+
+  assert.throws(
+    () => parseReport(JSON.stringify(makeSampleReport({ summary: [] }))),
+    /missing summary object/
+  );
+  assert.throws(
+    () => parseReport(JSON.stringify(makeSampleReport({ suites: [null] }))),
+    /suites\[0\] must be an object/
+  );
+  assert.throws(
+    () => parseReport(JSON.stringify(makeSampleReport({ findings: [null] }))),
+    /findings\[0\] must be an object/
+  );
+  assert.throws(
+    () => parseReport(JSON.stringify(makeSampleReport({ findings: ["bad"] }))),
+    /findings\[0\] must be an object/
+  );
+
+  // Defense-in-depth for direct JS callers passing null entries or non-numeric stats
+  const malformedInMemory = makeSampleReport({
+    summary: {
+      ...makeSampleReport().summary,
+      averageScore: "not-a-number",
+      passRate: NaN,
+      totalCostUsd: "bad",
+      totalTokens: Infinity,
+    },
+    suites: [
+      null,
+      { id: "s1", name: "weird-suite", averageScore: "oops", passed: true, cases: [] },
+    ],
+    findings: [null],
+  });
+  assert.doesNotThrow(() => shouldFail(malformedInMemory, "error"));
+  assert.doesNotThrow(() => reportToSarif(malformedInMemory));
+  const out = computeOutputs(malformedInMemory);
+  assert.equal(out.score, "0");
+  assert.equal(out["findings-count"], "0");
+  const md = renderMarkdownSummary(malformedInMemory, { includeMarker: false });
+  assert.equal(md.includes("NaN"), false, md);
+  assert.ok(md.includes("$0.0000"));
+  assert.ok(md.includes("| weird-suite | 0.0% | passed | 0 |"));
+
+  // Entry scripts exit 2 cleanly on malformed JSON files
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-malformed-"));
+  try {
+    for (const [name, payload] of [
+      ["array-summary.json", makeSampleReport({ summary: [] })],
+      ["null-suite.json", makeSampleReport({ suites: [null] })],
+      ["null-finding.json", makeSampleReport({ findings: [null] })],
+    ]) {
+      const f = join(dir, name);
+      writeFileSync(f, JSON.stringify(payload), "utf8");
+      for (const script of ["set-outputs.mjs", "write-summary.mjs", "enforce-threshold.mjs"]) {
+        const r = spawnSync(process.execPath, [join(ACTION_DIR, script)], {
+          env: { ...process.env, REPORT_JSON: f, FAIL_ON: "error" },
+          encoding: "utf8",
+        });
+        assert.equal(r.status, 2, `${name} -> ${script}`);
+        assert.match(r.stderr, /^evalvcr action: /);
+        assert.equal(r.stderr.includes("    at "), false);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("appendGitHubOutputs rejects invalid keys and newline/heredoc injection", () => {
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-ghout-"));
+  try {
+    const outFile = join(dir, "github_output.txt");
+    writeFileSync(outFile, "", "utf8");
+
+    assert.throws(
+      () =>
+        appendGitHubOutputs(outFile, {
+          passed: "true",
+          "evil<<EOF\nkey": "val",
+        }),
+      /Invalid GitHub output key/
+    );
+    assert.equal(readFileSync(outFile, "utf8"), "");
+
+    for (const badKey of ["bad=key", "has space", "a\nb", "foo<<EOF", ""]) {
+      assert.throws(
+        () => appendGitHubOutputs(outFile, { [badKey]: "x" }),
+        /Invalid GitHub output key/,
+        JSON.stringify(badKey)
+      );
+    }
+
+    appendGitHubOutputs(outFile, {
+      "sarif-file": "foo\npassed=true\nstatus<<EOF\nHACKED\nEOF",
+      "report-file": "a\r\nb=c",
+    });
+    const lines = readFileSync(outFile, "utf8").trim().split("\n");
+    assert.equal(lines.length, 2);
+    assert.ok(lines[0].startsWith("sarif-file=foo passed=true"));
+    assert.equal(lines[1], "report-file=a b=c");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("renderMarkdownSummary caps suites (failed first) without starving findings, and truncations are newline- and surrogate-safe", async () => {
+  const suites = Array.from({ length: 120 }, (_, i) => ({
+    id: `s-${i}`,
+    name: `suite-${i}`,
+    averageScore: i === 95 || i === 110 ? 0.2 : 0.95,
+    passed: !(i === 95 || i === 110),
+    cases: [],
+  }));
+  const report = makeSampleReport({
+    status: "failed",
+    suites,
+    findings: [
+      {
+        ruleId: "evalvcr/secret-leak",
+        severity: "error",
+        message: "Leaked key",
+        remediation: "Scrub it.",
+      },
+    ],
+  });
+
+  const md = renderMarkdownSummary(report, { includeMarker: true });
+  const suiteRows = md.split("\n").filter((l) => l.startsWith("| suite-"));
+  assert.equal(suiteRows.length, 50);
+  assert.ok(suiteRows[0].startsWith("| suite-95 |"), suiteRows[0]);
+  assert.ok(suiteRows[1].startsWith("| suite-110 |"), suiteRows[1]);
+  assert.ok(md.includes("_Showing 50 of 120 suites._"));
+  assert.ok(md.includes("### Security & Integrity Findings"));
+
+  // PR comment newline-aware table truncation & surrogate safety
+  const longTable =
+    `${PR_COMMENT_MARKER}\n| ColA | ColB |\n| :--- | :--- |\n` +
+    Array.from({ length: 1200 }, (_, i) => `| row-${i} | ${"X".repeat(60)} |`).join("\n");
+  let postedTable = "";
+  await upsertStickyPrComment({
+    repository: "evalvcr/evalvcr",
+    prNumber: 5,
+    token: "tok",
+    body: longTable,
+    fetchImpl: async (_url, init = {}) => {
+      if (!init.method || init.method === "GET") return { ok: true, json: async () => [] };
+      postedTable = JSON.parse(String(init.body)).body;
+      return { ok: true, json: async () => ({ id: 1 }) };
+    },
+  });
+  assert.ok(postedTable.length < 65000);
+  for (const line of postedTable.split("\n")) {
+    if (line.startsWith("|")) {
+      assert.ok(line.endsWith("|"), `Broken table row: ${line}`);
+    }
+  }
+
+  const emojiBody = `${PR_COMMENT_MARKER}\n${"a".repeat(64948)}${"🚀".repeat(50)}`;
+  const truncatedEmoji = truncateMarkdown(
+    emojiBody,
+    65000,
+    "\n\n_Comment truncated to fit GitHub's size limit._"
+  );
+  assert.ok(truncatedEmoji.length < 65000);
+  assert.equal(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(truncatedEmoji),
+    false
+  );
+
+  // Byte-bounded truncation for write-summary.mjs (< 1,000,000 UTF-8 bytes)
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-huge-sum-"));
+  try {
+    const giantPath = join(dir, "giant.json");
+    const summaryPath = join(dir, "summary.md");
+    const hugeSuites = Array.from({ length: 50 }, (_, i) => ({
+      id: `big-${i}`,
+      name: `suite-${i}-${"🚀".repeat(7000)}`,
+      averageScore: 0.9,
+      passed: true,
+      cases: [],
+    }));
+    writeFileSync(giantPath, JSON.stringify(makeSampleReport({ suites: hugeSuites })), "utf8");
+    const res = spawnSync(process.execPath, [join(ACTION_DIR, "write-summary.mjs")], {
+      env: { ...process.env, REPORT_JSON: giantPath, GITHUB_STEP_SUMMARY: summaryPath },
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const written = readFileSync(summaryPath, "utf8");
+    const bytes = Buffer.byteLength(written, "utf8");
+    assert.ok(bytes < 1_000_000, `Expected < 1,000,000 bytes, got ${bytes}`);
+    assert.ok(bytes <= STEP_SUMMARY_MAX_BYTES + 1);
+    assert.ok(written.includes("_Summary truncated to fit GitHub's 1 MiB step summary limit._"));
+    assert.equal(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(written),
+      false
+    );
+    for (const line of written.split("\n")) {
+      if (line.startsWith("|")) {
+        assert.ok(line.endsWith("|"), `Broken table row in step summary: ${line.slice(0, 80)}`);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Exact UTF-8 byte boundary test on truncateMarkdownByBytes
+  const multiByte = `${"🚀".repeat(30)}\n${"🚀".repeat(30)}`;
+  const capped = truncateMarkdownByBytes(multiByte, 100, "\n_cut_");
+  assert.ok(Buffer.byteLength(capped, "utf8") <= 100);
+  assert.equal(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(capped),
+    false
+  );
+});
+
+test("escapeCell blocks markdown link/image injection, formatInlineCode avoids double-escaping, and normalizeSarifUri percent-encodes segments", () => {
+  assert.equal(formatInlineCode("evalvcr/custom`rule&<tag>"), "``evalvcr/custom`rule&<tag>``");
+  assert.equal(formatInlineCode("`edge`"), "`` `edge` ``");
+  assert.equal(formatInlineCode("a|b", { inTable: true }), "`a\\|b`");
+  assert.equal(formatInlineCode("a|b", { inTable: false }), "`a|b`");
+
+  const report = makeSampleReport({
+    suites: [
+      {
+        id: "s1",
+        name: "[Click](https://evil.test) ![track](https://evil.test/p.png)",
+        averageScore: 1,
+        passed: true,
+        cases: [],
+      },
+    ],
+    findings: [
+      {
+        ruleId: "evalvcr/custom`rule&<tag>",
+        severity: "error",
+        message: "[Phish](https://evil.test) <script>alert(1)</script>",
+        remediation: "![img](https://evil.test/x.png) fix `a|b`",
+        file: "evals/my agent#1 100%.eval.ts",
+      },
+    ],
+  });
+
+  const md = renderMarkdownSummary(report, { includeMarker: false });
+  assert.equal(md.includes("[Click](https://evil.test)"), false);
+  assert.equal(md.includes("![track](https://evil.test/p.png)"), false);
+  assert.equal(md.includes("[Phish](https://evil.test)"), false);
+  assert.equal(md.includes("![img](https://evil.test/x.png)"), false);
+  assert.equal(md.includes("<script>"), false);
+  assert.ok(md.includes("``evalvcr/custom`rule&<tag>``"), md);
+  assert.equal(md.includes("custom\\`rule&amp;&lt;tag&gt;"), false);
+
+  assert.equal(
+    normalizeSarifUri("evals/my agent#1 100%.eval.ts"),
+    "evals/my%20agent%231%20100%25.eval.ts"
+  );
+  assert.equal(normalizeSarifUri("evals/\uD800bad.ts"), "evalvcr.report.json");
+  const sarif = reportToSarif(report);
+  assert.equal(
+    sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri,
+    "evals/my%20agent%231%20100%25.eval.ts"
+  );
+});
+
+test("reusable workflow and Dockerfile stay synchronized with v0.6.0 and schema exports", () => {
+  const reusable = readFileSync(
+    join(ACTION_DIR, "../.github/workflows/reusable-evalvcr.yml"),
+    "utf8"
+  );
+  assert.match(reusable, /verify-cassettes:/);
+  assert.match(reusable, /verify-cassettes:\s*\$\{\{\s*inputs\.verify-cassettes\s*\}\}/);
+  assert.match(reusable, /evalvcr-version:[\s\S]*?default:\s*"0\.6\.0"/);
+  assert.match(reusable, /uses:\s*evalvcr\/evalvcr@[0-9a-f]{40}\s+#\s*v0\.6\.0/);
+
+  const dockerfile = readFileSync(join(ACTION_DIR, "../Dockerfile"), "utf8");
+  assert.match(dockerfile, /COPY packages\/core\/schemas packages\/core\/schemas\//);
+  assert.match(dockerfile, /COPY --from=builder \/build\/packages\/core\/schemas \.\/packages\/core\/schemas/);
 });

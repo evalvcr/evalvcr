@@ -55,6 +55,7 @@ async function main() {
   const body = renderMarkdownSummary(report, {
     includeMarker: true,
     failOn: process.env.FAIL_ON || "off",
+    threshold: process.env.INPUT_THRESHOLD,
   });
   const result = await upsertStickyPrComment({
     repository,

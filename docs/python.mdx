@@ -86,7 +86,7 @@ See [`examples/python-async-httpx/`](https://github.com/evalvcr/evalvcr/tree/mai
 
 ## Using the Python CLI
 
-Run `define_eval(...)` suites or inspect, scrub, export, and compare artifacts directly.
+Run `define_eval(...)` suites or inspect, verify, scrub, export, compare artifacts, and serve the read-only local MCP stdio server directly.
 
 Use `--compact` with `pretty`, `markdown`, or `json` to keep the totals and omit matching interactions. In Python, pass `compact=True` to `format_cassette_diff`.
 
@@ -94,14 +94,18 @@ Use `--compact` with `pretty`, `markdown`, or `json` to keep the totals and omit
 evalvcr --version
 python -m evalvcr run ./evals --mode strict
 python -m evalvcr inspect .evalvcr/cassettes/weather-lookup.evalvcr.json
+python -m evalvcr verify .evalvcr/cassettes
 python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --check
 python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --write
 python -m evalvcr export report.json --format sarif --output evalvcr.sarif
 python -m evalvcr init ./my-eval --ci
-python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty
+python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty --compact
+python -m evalvcr mcp --root .
 ```
 
-`diff_cassettes` is the same comparison as `evalvcr diff` and returns an `evalvcr.diff.v1` report. The Python package also exports 23 scorers (13 quality/tool/budget scorers including `forbidden_tools`, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`) in snake_case. `python -m evalvcr scrub <path> --check` exits `1` when secrets or stale fingerprints remain.
+- `python -m evalvcr verify [paths...] [--format pretty|json] [--json]` performs read-only validation of `evalvcr.cassette.v1` and `evalvcr.report.v1` artifacts (schema validity, scrubbing state, canonical SHA-256 fingerprints, and finding evidence), exiting `1` on any failure without modifying disk.
+- `python -m evalvcr mcp [--root <dir>]` starts the zero-dependency read-only MCP stdio server exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports` confined to `--root` (defaults to the current working directory).
+- `diff_cassettes` is the same comparison as `evalvcr diff` and returns an `evalvcr.diff.v1` report. The Python package also exports 23 scorers (13 quality/tool/budget scorers including `forbidden_tools`, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`) in snake_case. `python -m evalvcr scrub <path> --check` exits `1` when secrets or stale fingerprints remain.
 
 ## Cross-Language Interoperability
 

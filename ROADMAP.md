@@ -1,6 +1,6 @@
 # Roadmap
 
-This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along with explicit non-goals. Active roadmap progress is tracked in GitHub Issues (see [Issue #150](https://github.com/evalvcr/evalvcr/issues/150)).
+This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along with explicit non-goals. Active roadmap progress is tracked in GitHub Issues (see [Issue #167](https://github.com/evalvcr/evalvcr/issues/167)).
 
 ## Shipped Releases
 
@@ -29,11 +29,11 @@ This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along wi
 
 ## Upcoming Releases
 
-### v0.7.0 - OpenSSF Gold Governance, Python Parity & Multi-Agent Diagnostics
+### v0.7.0 - OpenSSF Gold Governance, Python MCP Parity & Playground v2 Diagnostics
 
 - **OpenSSF Gold Governance (`bus_factor >= 2` & `two_person_review`):** Onboard at least one repeat external co-maintainer with commit and release review rights under `GOVERNANCE.md` and sustain `>= 50%` independent peer review across pre-release changes.
-- **Python & MCP Parity:** Bring `evalvcr mcp` stdio server and `evalvcr diff --compact` parity to the Python companion package (`python/evalvcr`), plus Streamable HTTP MCP session resumption conformance fixtures.
-- **Diagnostics & Ecosystem Ergonomics:** Add deterministic `maxToolCalls` / `toolOrder` atomic scorers in `@evalvcr/scorers`, JSON Schema export for `evalvcr.cassette.v1` and `evalvcr.report.v1`, and an offline CrewAI / AutoGen multi-agent VCR recipe.
+- **Python & MCP Parity:** Zero-dependency Python `evalvcr mcp [--root <dir>]` stdio server parity (#184), `evalvcr diff --compact` CLI parity (#177), and Streamable HTTP MCP session resumption conformance fixtures across TypeScript and Python (#174).
+- **Diagnostics, Scorers & Playground v2:** Deterministic `forbiddenTools` / `forbidden_tools` denylist scorer alongside `toolCallCountBudget` and `toolCallOrder` (#175), Draft 2020-12 JSON Schema exports for `evalvcr.cassette.v1` and `evalvcr.report.v1` (#176), offline CrewAI-style multi-agent handoff `pytest` VCR recipe (#173), and Playground v2 with volatile normalizer sandbox, closest-candidate diff, MCP/multi-agent presets, and client-side schema/policy inspector (#185).
 
 ### v1.0.0 - Schema Stability & Long-Term Support
 
