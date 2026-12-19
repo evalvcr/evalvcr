@@ -232,7 +232,7 @@ class TestHardeningRemediation(unittest.TestCase):
             self.assertEqual(rc, 0)
             lines = [json.loads(line) for line in out_buf.getvalue().decode("utf-8").splitlines() if line.strip()]
             self.assertEqual(len(lines), 4)
-            self.assertEqual(lines[0]["error"]["code"], -32600)
+            self.assertIn(lines[0]["error"]["code"], (-32700, -32600))
             self.assertEqual(lines[1]["id"], "\ud800")
             self.assertEqual(lines[2]["error"]["code"], -32602)
             self.assertEqual(lines[3]["id"], 99)

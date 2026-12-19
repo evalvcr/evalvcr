@@ -20,7 +20,7 @@ function escapeCell(value: string): string {
 function formatInlineCode(value: string, inTableCell = false): string {
   let singleLine = value.replace(/\r\n|\r|\n/g, " ");
   if (inTableCell) {
-    singleLine = singleLine.replace(/\|/g, "\\|");
+    singleLine = singleLine.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
   }
   let maxTicks = 0;
   let current = 0;

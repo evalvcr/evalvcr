@@ -645,7 +645,7 @@ describe("Track 9: Diff deltaMs, runner collisions, centered drift, reporters & 
     const dir = makeTempDir();
     const spacedDir = join(dir, "my eval project");
     const initRes = initProject({ dir: spacedDir });
-    expect(initRes.nextSteps[0]).toBe(`cd "${spacedDir}"`);
+    expect(initRes.nextSteps[0]).toBe(`cd ${JSON.stringify(spacedDir)}`);
 
     expect(await runCli(["inspect", "a.json", "extra.json"])).toBe(2);
     expect(await runCli(["init", "dir1", "dir2"])).toBe(2);

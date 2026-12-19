@@ -221,7 +221,7 @@ export function initProject(options: InitProjectOptions = {}): InitProjectResult
   const force = options.force === true;
   const rawCdTarget = options.dir ?? targetDir;
   const cdStep = /\s/.test(rawCdTarget)
-    ? `cd "${rawCdTarget.replace(/"/g, '\\"')}"`
+    ? `cd ${JSON.stringify(rawCdTarget)}`
     : `cd ${rawCdTarget}`;
   const result: InitProjectResult = {
     rootDir: targetDir,
