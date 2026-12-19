@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { buildBadgeSpecFromArtifact } from "../src/badge";
 import {
   renderAgentHandoffPanel,
   renderMcpSessionToolsPanel,
@@ -14,10 +15,17 @@ import {
   runSchemaProbe,
 } from "../src/diagnostics-ui";
 import {
+  formatInlineCode,
+  generateMarkdownSummary,
+  serializeDriftExportJson,
+  serializeDriftExportMarkdown,
+} from "../src/markdown";
+import {
   applyRequestNormalizers,
   buildNormalizersFromConfig,
   computeNormalizedCassetteDrift,
   createVolatileProbeCassette,
+  createVolatileProbePair,
   DEFAULT_NORMALIZER_SANDBOX_CONFIG,
   describeActiveNormalizers,
   fieldOverlapScore,
@@ -56,6 +64,7 @@ import {
   SAMPLE_PRESETS,
   SAMPLE_REPORT_PASSING,
   SAMPLE_REPORT_WITH_FINDINGS,
+  SAMPLE_STREAMING_CASSETTE,
 } from "../src/samples";
 import { isSensitiveFieldKey, REDACTED_PII, REDACTED_SECRET, scrubText, scrubValue } from "../src/scrub";
 import { buildTimelineFromCassette } from "../src/timeline";
@@ -124,10 +133,76 @@ describe("browser-side scrubber (scrub.ts)", () => {
     expect(scrubbed.self).toBe("[CIRCULAR]");
     expect(scrubbed.dateObj).toBeInstanceOf(Date);
 
-    // Deep nesting guard (depth >= 64)
-    let deep: unknown = { token: SYNTHETIC_API_TOKEN };
-    for (let i = 0; i < 66; i += 1) deep = { child: deep };
-    expect(() => scrubValue(deep)).not.toThrow();
+    // Deep nesting guard: never leaks secrets or emails at depth 63, 64, 65, or 100
+    for (const depth of [63, 64, 65, 100]) {
+      let deep: unknown = { apiKey: SYNTHETIC_API_TOKEN, email: "leak@victim.example" };
+      for (let i = 0; i < depth; i += 1) deep = { child: deep };
+      const deepOut = scrubValue(deep);
+      const serialized = JSON.stringify(deepOut);
+      expect(serialized).not.toContain(SYNTHETIC_API_TOKEN);
+      expect(serialized).not.toContain("leak@victim.example");
+      if (depth >= 64) {
+        expect(serialized).toContain("[MAX_DEPTH]");
+      }
+    }
+
+    // Circular and deeply nested objects under sensitive keys must redact without stack overflow
+    const circSecret: Record<string, unknown> = { inner: "secret-val" };
+    circSecret.self = circSecret;
+    const scrubbedCircSecret = scrubValue({
+      apiKey: circSecret,
+      databaseUrl: new URL("https://user:pass@db.local/app"),
+    });
+    expect(scrubbedCircSecret.apiKey).toEqual({
+      inner: REDACTED_SECRET,
+      self: REDACTED_SECRET,
+    });
+    expect(scrubbedCircSecret.databaseUrl).toBe(REDACTED_SECRET);
+
+    let deepSecret: Record<string, unknown> = { leaf: "top-secret" };
+    for (let i = 0; i < 70; i += 1) deepSecret = { nested: deepSecret };
+    const scrubbedDeepSecret = scrubValue({ apiKey: deepSecret });
+    expect(JSON.stringify(scrubbedDeepSecret)).not.toContain("top-secret");
+    expect(JSON.stringify(scrubbedDeepSecret)).toContain(REDACTED_SECRET);
+  });
+
+  it("redacts closed, case-insensitive, and unclosed PEM private keys in linear O(N) time", () => {
+    const lowerPem = [
+      `${"-----begin"} rsa private key-----`,
+      "MIIEowIBAAKCAQEAfixture123456",
+      `${"-----end"} rsa private key-----`,
+    ].join("\n");
+    expect(scrubText(lowerPem)).toBe(REDACTED_SECRET);
+
+    const blockPem = [
+      `${"-----BEGIN"} PGP PRIVATE KEY BLOCK-----`,
+      "Version: GnuPG v2",
+      "MIIEowIBAAKCAQEAfixture123456",
+      `${"-----END"} PGP PRIVATE KEY BLOCK-----`,
+    ].join("\n");
+    expect(scrubText(blockPem)).toBe(REDACTED_SECRET);
+
+    const unclosedPem = [
+      "prefix",
+      `${"-----BEGIN"} EC PRIVATE KEY-----`,
+      "Proc-Type: 4,ENCRYPTED",
+      "",
+      "MIIEowIBAAKCAQEAfixture123456",
+      "trailing normal line",
+    ].join("\n");
+    expect(scrubText(unclosedPem)).toBe(`prefix\n${REDACTED_SECRET}\ntrailing normal line`);
+
+    // Stray END token & invalid PEM headers must be ignored cleanly
+    const strayEnd = `${"-----END"} RSA PRIVATE KEY-----\n${"-----BEGIN"} PUBLIC KEY-----\n${"-----BEGIN"} INVALID! PRIVATE KEY-----`;
+    expect(scrubText(strayEnd)).toBe(strayEnd);
+
+    // Pathological 216 KB unclosed PEM headers must complete in linear time (< 100 ms even under coverage)
+    const manyUnclosed = `${"-----BEGIN"} PRIVATE KEY-----`.repeat(8_000);
+    const t0 = performance.now();
+    const outMany = scrubText(manyUnclosed);
+    const elapsed = performance.now() - t0;
+    expect(outMany).toBe(manyUnclosed);
+    expect(elapsed).toBeLessThan(100);
   });
 });
 
@@ -267,7 +342,7 @@ describe("volatile-field normalizers (#161)", () => {
     ]);
     const code = renderNormalizerTsCode(allOn);
     expect(code).toContain(
-      "import { uuidNormalizer, iso8601Normalizer, unixTimestampNormalizer, volatileFieldsPreset }"
+      'import { VCREngine, uuidNormalizer, iso8601Normalizer, unixTimestampNormalizer, volatileFieldsPreset } from "evalvcr";'
     );
     expect(code).toContain("requestNormalizers:");
   });
@@ -344,33 +419,90 @@ describe("closest-candidate miss matcher (#162) & normalized drift", () => {
   });
 
   it("simulates volatile replay drift on any single cassette and resolves it completely with normalizers", () => {
+    const allNormalizers = {
+      uuid: true,
+      iso8601: true,
+      unixTimestamp: true,
+      volatileFieldsPreset: true,
+      inline: false,
+      extraKeys: [],
+    };
     for (const cassette of [
       SAMPLE_MCP_SESSION_RESUMPTION,
       SAMPLE_MULTI_AGENT_HANDOFF,
       SAMPLE_CASSETTE_MCP_LLM,
+      SAMPLE_STREAMING_CASSETTE,
     ]) {
-      const probe = createVolatileProbeCassette(cassette);
-      const before = computeNormalizedCassetteDrift(cassette, probe);
+      const { baseline, probe, syntheticBaseline } = createVolatileProbePair(cassette);
+      const before = computeNormalizedCassetteDrift(baseline, probe);
       expect(before.hasDrift).toBe(true);
 
-      const after = computeNormalizedCassetteDrift(cassette, probe, {
-        normalizers: {
-          uuid: true,
-          iso8601: true,
-          unixTimestamp: true,
-          volatileFieldsPreset: true,
-          inline: false,
-          extraKeys: [],
-        },
+      const after = computeNormalizedCassetteDrift(baseline, probe, {
+        normalizers: allNormalizers,
       });
-      if (cassette === SAMPLE_CASSETTE_MCP_LLM) {
-        expect(after.hasDrift).toBe(true);
+      expect(after.hasDrift).toBe(false);
+      expect(after.driftedCount).toBe(0);
+      expect(after.normalizedTotalDiffs).toBe(0);
+      expect(after.normalizedMatchedCount).toBeGreaterThanOrEqual(1);
+      expect(after.resolvedDiffsCount).toBeGreaterThanOrEqual(1);
+
+      if (cassette === SAMPLE_CASSETTE_MCP_LLM || cassette === SAMPLE_STREAMING_CASSETTE) {
+        expect(syntheticBaseline).toBe(true);
+        expect(before.rawTotalDiffs).toBe(3);
+        expect(after.resolvedDiffsCount).toBe(3);
       } else {
-        expect(after.hasDrift).toBe(false);
-        expect(after.normalizedMatchedCount).toBeGreaterThanOrEqual(1);
-        expect(after.resolvedDiffsCount).toBeGreaterThanOrEqual(1);
+        expect(syntheticBaseline).toBe(false);
       }
     }
+
+    // Active normalizers thread through Markdown summary, Drift exports, JSON export, and SVG badges
+    const { baseline: mcpBase, probe: mcpProbe } = createVolatileProbePair(SAMPLE_CASSETTE_MCP_LLM);
+    const cassetteArtifact = {
+      kind: "cassette" as const,
+      cassette: SAMPLE_CASSETTE_MCP_LLM,
+      label: "MCP",
+    };
+    const normOpts = {
+      customBaselineCassette: mcpBase,
+      customActualCassette: mcpProbe,
+      normalizerConfig: allNormalizers,
+    };
+    const normMd = generateMarkdownSummary(cassetteArtifact, normOpts);
+    expect(normMd).toContain("✅");
+    expect(normMd).toContain("normalized fingerprint match");
+    expect(normMd).toContain("3 volatile field(s) normalized");
+
+    const normExportMd = serializeDriftExportMarkdown(cassetteArtifact, normOpts);
+    expect(normExportMd).not.toContain("### seq #");
+
+    const normJson = JSON.parse(serializeDriftExportJson(cassetteArtifact, normOpts)) as {
+      hasDrift: boolean;
+      summary: { driftedCount: number; matchedCount: number; totalDiffs: number };
+      normalizers: { resolvedDiffsCount: number; normalizedMatchedCount: number; active: string[] };
+    };
+    expect(normJson.hasDrift).toBe(false);
+    expect(normJson.summary.driftedCount).toBe(0);
+    expect(normJson.summary.totalDiffs).toBe(0);
+    expect(normJson.normalizers.resolvedDiffsCount).toBe(3);
+    expect(normJson.normalizers.normalizedMatchedCount).toBe(1);
+
+    const normBadge = buildBadgeSpecFromArtifact(cassetteArtifact, "evalvcr", normOpts);
+    expect(normBadge.color).toBe("#047857");
+    expect(normBadge.message).toContain("normalized match");
+
+    const partialBadge = buildBadgeSpecFromArtifact(
+      {
+        kind: "drift-pair",
+        name: SAMPLE_DRIFT_PAIR.name,
+        expected: SAMPLE_DRIFT_PAIR.expected,
+        actual: SAMPLE_DRIFT_PAIR.actual,
+        label: "drift",
+      },
+      "evalvcr",
+      { normalizerConfig: allNormalizers }
+    );
+    expect(partialBadge.color).toBe("#be123c");
+    expect(partialBadge.message).toContain("drift");
 
     // Exercise createVolatileProbeCassette across unix seconds, unix ms, string id, and integer volatile keys
     const customVolatileCassette: CassetteV1 = structuredClone(SAMPLE_MULTI_AGENT_HANDOFF);
@@ -394,6 +526,11 @@ describe("closest-candidate miss matcher (#162) & normalized drift", () => {
     expect(body.created).toBe(1796488800 + 3600);
     expect(body.tsMs).toBe(1796488800123 + 60_000);
     expect((body.nested as { id: number }).id).toBe(8);
+
+    // formatInlineCode handles empty strings, embedded backticks, pipes, and HTML chars cleanly
+    expect(formatInlineCode("")).toBe("``");
+    expect(formatInlineCode("a < b & c")).toBe("`a < b & c`");
+    expect(formatInlineCode("`edge`")).toBe("`` `edge` ``");
   });
 
   it("reports missing interactions and fingerprint-only drift with closest-candidate metadata", () => {
@@ -764,6 +901,37 @@ describe("Offline Tool Policy Scorers (#175) & 3 New Presets (#173-#175)", () =>
     expect(snippet).toContain(
       'import { forbiddenTools, allowedToolsOnly, toolCallCountBudget, toolCallOrder } from "@evalvcr/scorers";'
     );
+    expect(snippet).toContain(
+      '  toolCallOrder(), // expected: { toolOrder: ["read_invoice"] }'
+    );
+
+    // Prototype key collision immunity for toString, constructor, __proto__, hasOwnProperty
+    const protoCassette = structuredClone(SAMPLE_MULTI_AGENT_HANDOFF);
+    protoCassette.interactions[0]!.response.body = {
+      tool_calls: [
+        { name: "toString" },
+        { name: "constructor" },
+        { name: "__proto__" },
+        { name: "hasOwnProperty" },
+      ],
+    };
+    const protoTools = extractArtifactToolCalls({
+      kind: "cassette",
+      cassette: protoCassette,
+      label: "proto",
+    });
+    expect(Object.getPrototypeOf(protoTools.counts)).toBeNull();
+    expect(protoTools.counts.toString).toBe(1);
+    expect(protoTools.counts.constructor).toBe(1);
+    expect(protoTools.counts["__proto__"]).toBe(1);
+    expect(Object.prototype.hasOwnProperty.call(protoTools.counts, "__proto__")).toBe(true);
+
+    const protoPerTool = parsePerToolMaxSpec("__proto__:1, constructor:2, toString:3");
+    expect(Object.getPrototypeOf(protoPerTool)).toBeNull();
+    expect(protoPerTool["__proto__"]).toBe(1);
+    expect(protoPerTool.constructor).toBe(2);
+    expect(protoPerTool.toString).toBe(3);
+    expect(Object.prototype.hasOwnProperty.call(protoPerTool, "__proto__")).toBe(true);
     expect(
       generateScorerCodeSnippet({
         forbiddenTools: [],

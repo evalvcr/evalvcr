@@ -4,9 +4,15 @@
 // apps/playground/test/playground-v2-dom.test.ts
 // language: TypeScript | runtime: Vitest + happy-dom | DOM interaction tests for Playground v2 diagnostics
 
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SAMPLE_CASSETTE_MCP_LLM } from "../src/samples";
 import { mountPlayground } from "../src/viewer";
+
+const testDir = dirname(fileURLToPath(import.meta.url));
+const stylesPath = resolve(testDir, "../src/styles.css");
 
 let clipboardWrites: string[] = [];
 let trackedListeners: Array<{
@@ -88,6 +94,26 @@ function setInput(root: HTMLElement, selector: string, value: string): void {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+function typeCharByChar(root: HTMLElement, selector: string, targetText: string): void {
+  let typed = "";
+  setInput(root, selector, "");
+  expect(q<HTMLInputElement>(root, selector).value).toBe("");
+  for (const ch of targetText) {
+    typed += ch;
+    const el = q<HTMLInputElement>(root, selector);
+    el.value = typed;
+    if (el.type === "text") {
+      el.setSelectionRange(typed.length, typed.length);
+    }
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    const after = q<HTMLInputElement>(root, selector);
+    expect(after.value).toBe(typed);
+    if (after.type === "text") {
+      expect(after.selectionStart).toBe(typed.length);
+    }
+  }
+}
+
 function pressKey(key: string): void {
   document.body.dispatchEvent(
     new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
@@ -127,15 +153,118 @@ describe("Playground v2 Volatile-Field Normalizer Sandbox & Closest-Candidate Mi
     setInput(root, "#norm-extra-keys-input", "traceId, nonce");
     expect(q<HTMLInputElement>(root, "#norm-extra-keys-input").value).toBe("traceId, nonce");
 
-    // Copy normalizer TS snippet
+    // Copy normalizer TS snippet (must include VCREngine import)
     click(root, '[data-action="copy-normalizer-config"]');
     await new Promise((r) => setTimeout(r, 0));
+    expect(clipboardWrites.at(-1)).toContain("import { VCREngine,");
     expect(clipboardWrites.at(-1)).toContain("uuidNormalizer()");
     expect(clipboardWrites.at(-1)).toContain("volatileFieldsPreset(");
 
     // Reset normalizers -> back to strict raw mode
     click(root, '[data-action="norm-reset"]');
     expect(q(root, "[data-norm-impact]").textContent).toContain("Strict raw mode");
+    expect(q<HTMLInputElement>(root, "#norm-extra-keys-input").value).toBe("");
+  });
+
+  it("preserves character-by-character typing in normalizer extraKeys and policy text/number inputs", () => {
+    const root = mount("/?sample=drift-pair");
+    typeCharByChar(root, "#norm-extra-keys-input", "traceId, nonce");
+    expect(q<HTMLInputElement>(root, "#norm-extra-keys-input").value).toBe("traceId, nonce");
+
+    // Trailing comma must stay intact while typing
+    setInput(root, "#norm-extra-keys-input", "traceId,");
+    expect(q<HTMLInputElement>(root, "#norm-extra-keys-input").value).toBe("traceId,");
+
+    // Switch to Policy tab on Forbidden Tools sample
+    const policyRoot = mount("/?sample=policy-forbidden-tools&tab=policy");
+    typeCharByChar(policyRoot, "#policy-per-tool-input", "read_invoice:2");
+    expect(q<HTMLInputElement>(policyRoot, "#policy-per-tool-input").value).toBe("read_invoice:2");
+
+    typeCharByChar(policyRoot, "#policy-forbidden-input", "delete_db, shell_exec");
+    expect(q<HTMLInputElement>(policyRoot, "#policy-forbidden-input").value).toBe(
+      "delete_db, shell_exec"
+    );
+    expect(q(policyRoot, '[data-policy-scorer="forbiddenTools"]').textContent).toContain("fail 0%");
+
+    // Clearing minCalls to "" must stay empty instead of snapping back to "0"
+    setInput(policyRoot, "#policy-min-calls-input", "");
+    expect(q<HTMLInputElement>(policyRoot, "#policy-min-calls-input").value).toBe("");
+    setInput(policyRoot, "#policy-min-calls-input", "2");
+    expect(q<HTMLInputElement>(policyRoot, "#policy-min-calls-input").value).toBe("2");
+
+    // Preset button re-syncs drafts cleanly
+    click(policyRoot, '[data-action="policy-defaults"]');
+    expect(q<HTMLInputElement>(policyRoot, "#policy-min-calls-input").value).toBe("1");
+    expect(q<HTMLInputElement>(policyRoot, "#policy-per-tool-input").value).toBe("read_invoice:2");
+  });
+
+  it("resolves simulated volatile drift on cassettes without volatile fields and syncs exports & badges", async () => {
+    for (const sampleId of ["cassette-mcp", "streaming-gemini-guard"]) {
+      const root = mount(`/?sample=${sampleId}&tab=diff`);
+      click(root, '[data-action="simulate-volatile-probe"]');
+      expect(Number(q(root, "#tab-diff .tab-count").textContent)).toBe(1);
+      expect(q(root, "[data-norm-impact]").textContent).toContain("3 diff(s)");
+
+      click(root, '[data-action="norm-enable-all"]');
+      expect(Number(q(root, "#tab-diff .tab-count").textContent)).toBe(0);
+      expect(q(root, "[data-norm-impact]").textContent).toContain("All volatile drift resolved");
+      expect(q(root, "#workbench-panel").textContent).toContain("MATCHED (NORMALIZED)");
+
+      // Drift Copy MD reflects normalized match
+      click(root, '[data-action="copy-diff-md"]');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(clipboardWrites.at(-1)).toContain("✅");
+      expect(clipboardWrites.at(-1)).toContain("normalized fingerprint match");
+
+      // PR & Badge tab reflects normalized match in Markdown and SVG badge
+      click(root, '[data-tab="export"]');
+      expect(q<HTMLTextAreaElement>(root, "#pr-markdown-output").value).toContain("✅");
+      expect(q(root, "#svg-raw-output").textContent).toContain("normalized match");
+    }
+  });
+
+  it("handles UTF-8 BOM in Format and Compare Cassette JSON parsing, WAI-ARIA tabs/listbox, and WCAG AA contrast", () => {
+    const root = mount("/?sample=cassette-mcp");
+    // WAI-ARIA tablist & roving tabindex on tabs and waterfall options
+    const tablist = q(root, '[role="tablist"]');
+    expect(tablist.hasAttribute("aria-controls")).toBe(false);
+    const tabs = Array.from(root.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(tabs.length).toBe(5);
+    for (const tab of tabs) {
+      expect(tab.getAttribute("aria-controls")).toBe("workbench-panel");
+      expect(tab.getAttribute("tabindex")).toBe(
+        tab.getAttribute("aria-selected") === "true" ? "0" : "-1"
+      );
+    }
+    const options = Array.from(root.querySelectorAll<HTMLElement>('[role="option"]'));
+    expect(options.length).toBeGreaterThan(1);
+    for (const opt of options) {
+      expect(opt.getAttribute("tabindex")).toBe(
+        opt.getAttribute("aria-selected") === "true" ? "0" : "-1"
+      );
+    }
+
+    // UTF-8 BOM in loader Format action
+    click(root, '[data-action="toggle-loader"]');
+    setInput(root, "#json-paste-input", `\uFEFF${JSON.stringify(SAMPLE_CASSETTE_MCP_LLM)}`);
+    click(root, '[data-action="format-pasted"]');
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+    expect(q<HTMLTextAreaElement>(root, "#json-paste-input").value).toContain('"schemaVersion"');
+
+    // UTF-8 BOM in Drift tab Compare Cassette action
+    click(root, '[data-tab="diff"]');
+    setInput(root, "#actual-cassette-input", `\uFEFF${JSON.stringify(SAMPLE_CASSETTE_MCP_LLM)}`);
+    click(root, '[data-action="compare-cassette"]');
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+    expect(q(root, "#workbench-panel").textContent).toContain("Cassette Drift");
+
+    // WCAG AA contrast tokens verified in styles.css
+    const css = readFileSync(stylesPath, "utf8");
+    expect(css).toContain("--text-muted: #62626b;");
+    expect(css).toContain("--tok-null: #6b6b74;");
+    expect(css).toContain("--tok-punc: #6b6b74;");
+    expect(css).toContain("--tok-null: #8a8a94;");
+    expect(css).toContain("--tok-punc: #8a8a94;");
   });
 
   it("simulates volatile replay drift on MCP Session Resume and resolves it to MATCHED (NORMALIZED)", () => {

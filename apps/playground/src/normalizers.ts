@@ -526,8 +526,10 @@ function readValueAtPath(root: unknown, path: string): unknown {
       const idx = Number(segment);
       if (!Number.isInteger(idx) || idx < 0 || idx >= cursor.length) return undefined;
       cursor = cursor[idx];
-    } else {
+    } else if (Object.prototype.hasOwnProperty.call(cursor, segment)) {
       cursor = (cursor as Record<string, unknown>)[segment];
+    } else {
+      return undefined;
     }
   }
   return cursor;
@@ -901,7 +903,33 @@ function mutateVolatileValue(
   return { value, mutated: false };
 }
 
-export function createVolatileProbeCassette(cassette: CassetteV1): CassetteV1 {
+export interface VolatileProbePair {
+  baseline: CassetteV1;
+  probe: CassetteV1;
+  syntheticBaseline: boolean;
+}
+
+function attachSyntheticVolatileFields(
+  interaction: CassetteInteractionV1,
+  fields: { request_id: string; timestamp: string; created: number }
+): void {
+  const baseBody: Record<string, unknown> = isPlainRecord(interaction.request.body)
+    ? { ...interaction.request.body }
+    : { payload: interaction.request.body ?? null };
+  baseBody.request_id = fields.request_id;
+  baseBody.timestamp = fields.timestamp;
+  baseBody.created = fields.created;
+  interaction.request = { ...interaction.request, body: baseBody };
+  const env = buildComparableEnvelopeFromRequest(
+    interaction.kind,
+    interaction.provider,
+    scrubValue(interaction.request)
+  );
+  interaction.fingerprint = sha256Hex(canonicalJson(env));
+}
+
+export function createVolatileProbePair(cassette: CassetteV1): VolatileProbePair {
+  const baseline: CassetteV1 = structuredClone(cassette);
   const probe: CassetteV1 = structuredClone(cassette);
   probe.name = `${cassette.name}-replay-probe`;
   let anyMutated = false;
@@ -927,23 +955,26 @@ export function createVolatileProbeCassette(cassette: CassetteV1): CassetteV1 {
   }
 
   if (!anyMutated && probe.interactions.length > 0) {
-    const targetIx =
-      probe.interactions.find((item) => item.kind === "llm.chat" || item.kind === "agent.turn") ??
-      probe.interactions[0]!;
-    const baseBody: Record<string, unknown> = isPlainRecord(targetIx.request.body)
-      ? { ...targetIx.request.body }
-      : { payload: targetIx.request.body ?? null };
-    baseBody.request_id = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
-    baseBody.timestamp = "2026-12-19T18:30:45.000Z";
-    baseBody.created = 1797705045;
-    targetIx.request = { ...targetIx.request, body: baseBody };
-    const env = buildComparableEnvelopeFromRequest(
-      targetIx.kind,
-      targetIx.provider,
-      scrubValue(targetIx.request)
+    const preferredIdx = probe.interactions.findIndex(
+      (item) => item.kind === "llm.chat" || item.kind === "agent.turn"
     );
-    targetIx.fingerprint = sha256Hex(canonicalJson(env));
+    const targetIdx = preferredIdx >= 0 ? preferredIdx : 0;
+    attachSyntheticVolatileFields(baseline.interactions[targetIdx]!, {
+      request_id: "11111111-2222-4333-8444-555555555555",
+      timestamp: "2026-12-19T17:30:45.000Z",
+      created: 1797701445,
+    });
+    attachSyntheticVolatileFields(probe.interactions[targetIdx]!, {
+      request_id: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+      timestamp: "2026-12-19T18:30:45.000Z",
+      created: 1797705045,
+    });
+    return { baseline, probe, syntheticBaseline: true };
   }
 
-  return probe;
+  return { baseline, probe, syntheticBaseline: false };
+}
+
+export function createVolatileProbeCassette(cassette: CassetteV1): CassetteV1 {
+  return createVolatileProbePair(cassette).probe;
 }

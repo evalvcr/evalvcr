@@ -478,6 +478,8 @@ describe("Markdown PR summary & SVG badge generation", () => {
     expect(escapeCsvField("+2+3")).toBe("'+2+3");
     expect(escapeCsvField("-10")).toBe("'-10");
     expect(escapeCsvField("@SUM(A1:A2)")).toBe("'@SUM(A1:A2)");
+    expect(escapeCsvField("|cmd")).toBe("'|cmd");
+    expect(escapeCsvField(" |cmd")).toBe("' |cmd");
     expect(escapeCsvField("\t=HYPERLINK(\"https://evil.example\")")).toBe(
       '"\'\t=HYPERLINK(""https://evil.example"")"'
     );
@@ -550,7 +552,7 @@ describe("Markdown PR summary & SVG badge generation", () => {
     expect(viewer).toContain("artifact.kind === \"diff\"");
   });
 
-  it("escapes backslash, pipe, and backtick before markdown table cells", () => {
+  it("uses CommonMark N+1 backticks for code spans and escapes links/images in plain markdown cells", () => {
     const md = generateMarkdownSummary({
       kind: "diff",
       label: "diff",
@@ -559,7 +561,7 @@ describe("Markdown PR summary & SVG badge generation", () => {
         hasDrift: true,
         ignoreResponse: false,
         baseline: { name: "base\\name|`x`", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
-        actual: { name: "act", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
+        actual: { name: "a < b & c", language: "typescript", sdkVersion: "0.1.2", interactions: 1 },
         summary: {
           baselineInteractions: 1,
           actualInteractions: 1,
@@ -579,10 +581,33 @@ describe("Markdown PR summary & SVG badge generation", () => {
         ],
       },
     });
-    expect(md).toContain("base\\\\name\\|\\`x\\`");
-    expect(md).toContain("tools\\|\\`run\\`");
-    expect(md).toContain("body\\\\raw\\|\\`x\\`");
+    expect(md).toContain("`` base\\name\\|`x` ``");
+    expect(md).toContain("`a < b & c`");
+    expect(md).not.toContain("&amp;");
+    expect(md).toContain("`` tools\\|`run` ``");
+    expect(md).toContain("`` body\\raw\\|`x` ``");
     expect(md).toContain("| 0 |");
+
+    const reportWithInjection = structuredClone(SAMPLE_REPORT_WITH_FINDINGS);
+    reportWithInjection.suites[0]!.name = "[Click](https://evil.test) ![px](https://evil.test/p.png)";
+    reportWithInjection.findings = [
+      {
+        ruleId: "evalvcr/x",
+        severity: "error",
+        message: "[Phish](https://evil.test/login) ![img](https://evil.test/t.gif) <script>",
+        remediation: "fix",
+      },
+    ];
+    const reportMd = generateMarkdownSummary({
+      kind: "report",
+      report: reportWithInjection,
+      label: "Report",
+    });
+    expect(reportMd).toContain("\\[Click\\](https://evil.test) !\\[px\\](https://evil.test/p.png)");
+    expect(reportMd).toContain("\\[Phish\\](https://evil.test/login) !\\[img\\](https://evil.test/t.gif) &lt;script&gt;");
+    expect(reportMd).not.toContain("[Click](https://evil.test)");
+    expect(reportMd).not.toContain("![img](https://evil.test/t.gif)");
+    expect(reportMd).not.toContain("<script>");
   });
 
   it("rejects invalid score entries, usage numbers, toolCalls, and scrubbedFields", () => {
@@ -1170,16 +1195,19 @@ describe("canonical edge cases", () => {
       "/rooted/file.json",
       "bad/\u0000file.json",
       "bad/\nfile.json",
+      "evals/lone\uD800.json",
     ];
     const report = structuredClone(SAMPLE_REPORT_WITH_FINDINGS);
     report.findings = [
       { ...report.findings[0]!, file: "./evals//a..b/./case.json" },
+      { ...report.findings[0]!, file: "evals/my suite/file #1?a=1%20.ts" },
       ...unsafe.map((file) => ({ ...report.findings[0]!, file })),
     ];
     const sarif = reportToSarif(report);
     const uris = sarif.runs[0]!.results.map((r) => r.locations[0]!.physicalLocation.artifactLocation.uri);
     expect(uris[0]).toBe("evals/a..b/case.json");
-    expect(uris.slice(1).every((uri) => uri === "evalvcr.report.json")).toBe(true);
+    expect(uris[1]).toBe("evals/my%20suite/file%20%231%3Fa%3D1%2520.ts");
+    expect(uris.slice(2).every((uri) => uri === "evalvcr.report.json")).toBe(true);
   });
 });
 
@@ -1297,12 +1325,12 @@ describe("client-only URL hash filter state and keyboard shortcuts", () => {
     const md = serializeTimelineMarkdown(mcpOnly, {
       label: "MCP <Trace> | `v1`",
       spanFilter: "mcp",
-      spanQuery: "lookup|<script>",
+      spanQuery: "lookup|foo``bar",
       totalCount: allEntries.length,
     });
-    expect(md).toContain("evalvcr Trace Timeline: `MCP &lt;Trace&gt; \\| \\`v1\\``");
-    expect(md).toContain(`Showing ${mcpOnly.length}/${allEntries.length} spans | filter=\`mcp\` | query=\`lookup\\|&lt;script&gt;\``);
-    expect(md).not.toContain("<script>");
+    expect(md).toContain("evalvcr Trace Timeline: `` MCP <Trace> \\| `v1` ``");
+    expect(md).toContain(`Showing ${mcpOnly.length}/${allEntries.length} spans | filter=\`mcp\` | query=\`\`\`lookup\\|foo\`\`bar\`\`\``);
+    expect(md).not.toContain("&lt;");
 
     const emptyMd = serializeTimelineMarkdown([], { label: "Empty", spanFilter: "error", totalCount: 4 });
     expect(emptyMd).toContain("Showing 0/4 spans");

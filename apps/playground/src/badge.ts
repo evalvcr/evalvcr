@@ -3,6 +3,11 @@
 // apps/playground/src/badge.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | dynamic WCAG-AA SVG status/score badge generator
 
+import {
+  computeNormalizedCassetteDrift,
+  hasActiveNormalizers,
+  type NormalizerSandboxConfig,
+} from "./normalizers";
 import { computeCassetteDrift } from "./schema";
 import type { CassetteV1, LoadedArtifact } from "./types";
 
@@ -58,7 +63,51 @@ function estimateTextWidth(text: string): number {
 
 export interface BadgeArtifactOptions {
   ignoreResponse?: boolean;
+  customBaselineCassette?: CassetteV1 | null;
   customActualCassette?: CassetteV1 | null;
+  normalizerConfig?: NormalizerSandboxConfig;
+}
+
+function buildDriftBadgeSpec(
+  label: string,
+  expected: CassetteV1,
+  actual: CassetteV1,
+  options: BadgeArtifactOptions
+): BadgeSpec {
+  const ignoreResponse = options.ignoreResponse === true;
+  let normalizedMatchedCount = 0;
+  let drift: {
+    hasDrift: boolean;
+    matchedCount: number;
+    driftedCount: number;
+    missingCount: number;
+    extraCount: number;
+  };
+  if (options.normalizerConfig && hasActiveNormalizers(options.normalizerConfig)) {
+    const normalized = computeNormalizedCassetteDrift(expected, actual, {
+      ignoreResponse,
+      normalizers: options.normalizerConfig,
+    });
+    drift = normalized;
+    normalizedMatchedCount = normalized.normalizedMatchedCount;
+  } else {
+    drift = computeCassetteDrift(expected, actual, { ignoreResponse });
+  }
+  if (drift.hasDrift) {
+    return {
+      label,
+      message: `drift (${drift.driftedCount + drift.missingCount + drift.extraCount} diffs)`,
+      color: "#be123c",
+    };
+  }
+  return {
+    label,
+    message:
+      normalizedMatchedCount > 0
+        ? `normalized match (${drift.matchedCount})`
+        : `strict match (${drift.matchedCount})`,
+    color: "#047857",
+  };
 }
 
 export function buildBadgeSpecFromArtifact(
@@ -97,21 +146,12 @@ export function buildBadgeSpecFromArtifact(
 
   if (artifact.kind === "cassette") {
     if (options.customActualCassette) {
-      const drift = computeCassetteDrift(artifact.cassette, options.customActualCassette, {
-        ignoreResponse: options.ignoreResponse === true,
-      });
-      if (drift.hasDrift) {
-        return {
-          label,
-          message: `drift (${drift.driftedCount + drift.missingCount + drift.extraCount} diffs)`,
-          color: "#be123c",
-        };
-      }
-      return {
+      return buildDriftBadgeSpec(
         label,
-        message: `strict match (${drift.matchedCount})`,
-        color: "#047857",
-      };
+        options.customBaselineCassette ?? artifact.cassette,
+        options.customActualCassette,
+        options
+      );
     }
     const { cassette } = artifact;
     const count = cassette.interactions.length;
@@ -137,21 +177,7 @@ export function buildBadgeSpecFromArtifact(
     };
   }
 
-  const drift = computeCassetteDrift(artifact.expected, artifact.actual, {
-    ignoreResponse: options.ignoreResponse === true,
-  });
-  if (drift.hasDrift) {
-    return {
-      label,
-      message: `drift (${drift.driftedCount + drift.missingCount + drift.extraCount} diffs)`,
-      color: "#be123c",
-    };
-  }
-  return {
-    label,
-    message: `strict match (${drift.matchedCount})`,
-    color: "#047857",
-  };
+  return buildDriftBadgeSpec(label, artifact.expected, artifact.actual, options);
 }
 
 export function generateSvgBadge(spec: BadgeSpec): string {

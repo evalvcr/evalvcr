@@ -1037,7 +1037,7 @@ function finalizeToolExtraction(
   ignoredDiscoveryCount: number
 ): ExtractedArtifactTools {
   const invokedTools = invocations.map((item) => item.name);
-  const counts: Record<string, number> = {};
+  const counts = Object.create(null) as Record<string, number>;
   const uniqueTools: string[] = [];
   for (const tool of invokedTools) {
     counts[tool] = (counts[tool] ?? 0) + 1;
@@ -1101,7 +1101,7 @@ export function parseCsvTokenList(raw: string): string[] {
 }
 
 export function parsePerToolMaxSpec(raw: string): Record<string, number> {
-  const out: Record<string, number> = {};
+  const out = Object.create(null) as Record<string, number>;
   for (const part of raw.split(/[,\n]+/)) {
     const trimmed = part.trim();
     if (!trimmed) continue;
@@ -1569,12 +1569,12 @@ export function defaultPolicyConfigForArtifact(
 
 export function generateScorerCodeSnippet(config: PolicyScorerConfig): string {
   const imports: string[] = [];
-  const calls: string[] = [];
+  const calls: Array<{ expr: string; comment?: string }> = [];
 
   if (config.forbiddenTools.length > 0) {
     imports.push("forbiddenTools");
     const opts = config.caseInsensitive ? ", { caseInsensitive: true }" : "";
-    calls.push(`forbiddenTools(${JSON.stringify(config.forbiddenTools)}${opts})`);
+    calls.push({ expr: `forbiddenTools(${JSON.stringify(config.forbiddenTools)}${opts})` });
   }
   if (config.allowedTools.length > 0 || config.requireAtLeastOne) {
     imports.push("allowedToolsOnly");
@@ -1582,7 +1582,7 @@ export function generateScorerCodeSnippet(config: PolicyScorerConfig): string {
     if (config.requireAtLeastOne) optParts.push("requireAtLeastOne: true");
     if (config.caseInsensitive) optParts.push("caseInsensitive: true");
     const opts = optParts.length > 0 ? `, { ${optParts.join(", ")} }` : "";
-    calls.push(`allowedToolsOnly(${JSON.stringify(config.allowedTools)}${opts})`);
+    calls.push({ expr: `allowedToolsOnly(${JSON.stringify(config.allowedTools)}${opts})` });
   }
   if (config.maxCalls !== null && Number.isFinite(config.maxCalls)) {
     imports.push("toolCallCountBudget");
@@ -1592,12 +1592,15 @@ export function generateScorerCodeSnippet(config: PolicyScorerConfig): string {
       optParts.push(`perToolMax: ${JSON.stringify(config.perToolMax)}`);
     }
     const opts = optParts.length > 0 ? `, { ${optParts.join(", ")} }` : "";
-    calls.push(`toolCallCountBudget(${Math.floor(config.maxCalls)}${opts})`);
+    calls.push({ expr: `toolCallCountBudget(${Math.floor(config.maxCalls)}${opts})` });
   }
   if (config.expectedOrder.length > 0) {
     imports.push("toolCallOrder");
     const opts = config.strictOrder ? "{ strict: true }" : "";
-    calls.push(`toolCallOrder(${opts}) // expected: ${JSON.stringify(config.expectedOrder)}`);
+    calls.push({
+      expr: `toolCallOrder(${opts})`,
+      comment: `expected: { toolOrder: ${JSON.stringify(config.expectedOrder)} }`,
+    });
   }
 
   if (imports.length === 0) {
@@ -1608,7 +1611,7 @@ export function generateScorerCodeSnippet(config: PolicyScorerConfig): string {
     `import { ${imports.join(", ")} } from "@evalvcr/scorers";`,
     "",
     "const scorers = [",
-    ...calls.map((c) => `  ${c},`),
+    ...calls.map((c) => (c.comment ? `  ${c.expr}, // ${c.comment}` : `  ${c.expr},`)),
     "];",
   ].join("\n");
 }

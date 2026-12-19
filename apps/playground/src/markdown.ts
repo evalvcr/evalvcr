@@ -3,6 +3,11 @@
 // apps/playground/src/markdown.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | Markdown PR summary generator
 
+import {
+  computeNormalizedCassetteDrift,
+  hasActiveNormalizers,
+  type NormalizerSandboxConfig,
+} from "./normalizers";
 import { computeCassetteDrift, diffValues } from "./schema";
 import type {
   CassetteV1,
@@ -19,10 +24,32 @@ function escapeCell(value: unknown): string {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]")
     .replace(/\|/g, "\\|")
     .replace(/`/g, "\\`")
     .replace(/\r\n|\r|\n/g, " ")
     .trim();
+}
+
+export function formatInlineCode(value: unknown): string {
+  const raw = String(value ?? "")
+    .replace(/\r\n|\r|\n/g, " ")
+    .replace(/\|/g, "\\|")
+    .trim();
+  let maxRun = 0;
+  let run = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] === "`") {
+      run += 1;
+      if (run > maxRun) maxRun = run;
+    } else {
+      run = 0;
+    }
+  }
+  const fence = "`".repeat(maxRun + 1);
+  const needsPadding = raw.length > 0 && (raw.startsWith("`") || raw.endsWith("`"));
+  return needsPadding ? `${fence} ${raw} ${fence}` : `${fence}${raw}${fence}`;
 }
 
 function formatPct(value: number): string {
@@ -60,9 +87,9 @@ export function generateReportMarkdown(report: ReportV1): string {
         ? "❌"
         : "⚠️";
   const lines: string[] = [
-    `## ${icon} evalvcr Evaluation Summary (\`${escapeCell(report.status.toUpperCase())}\`)`,
+    `## ${icon} evalvcr Evaluation Summary (${formatInlineCode(report.status.toUpperCase())})`,
     "",
-    `- **Run ID:** \`${escapeCell(report.runId)}\` | **Mode:** \`${escapeCell(report.mode)}\` | **Runtime:** \`${escapeCell(report.runtime.language)} ${escapeCell(report.runtime.version)}\``,
+    `- **Run ID:** ${formatInlineCode(report.runId)} | **Mode:** ${formatInlineCode(report.mode)} | **Runtime:** ${formatInlineCode(`${report.runtime.language} ${report.runtime.version}`)}`,
     `- **Score:** **${formatPct(report.summary.averageScore)}** (threshold ${formatPct(report.threshold)}) | **Pass Rate:** ${formatPct(report.summary.passRate)} (${report.summary.casesPassed}/${report.summary.casesTotal} cases)`,
     `- **Usage:** ${report.summary.totalTokens.toLocaleString("en-US")} tokens · ${formatCost(report.summary.totalCostUsd)} · ${Math.round(report.summary.totalDurationMs)} ms`,
     "",
@@ -96,7 +123,7 @@ export function generateReportMarkdown(report: ReportV1): string {
         finding.file ||
         "-";
       lines.push(
-        `| \`${escapeCell(finding.severity)}\` | \`${escapeCell(finding.ruleId)}\` | ${escapeCell(location)} | ${escapeCell(finding.message)} |`
+        `| ${formatInlineCode(finding.severity)} | ${formatInlineCode(finding.ruleId)} | ${escapeCell(location)} | ${escapeCell(finding.message)} |`
       );
     }
   } else {
@@ -123,9 +150,9 @@ export function generateCassetteMarkdown(cassette: CassetteV1): string {
       : "none";
 
   const lines: string[] = [
-    `## 📼 evalvcr Cassette Summary: \`${escapeCell(cassette.name)}\``,
+    `## 📼 evalvcr Cassette Summary: ${formatInlineCode(cassette.name)}`,
     "",
-    `- **Schema:** \`${escapeCell(cassette.schemaVersion)}\` | **Runtime:** \`${escapeCell(cassette.runtime.language)} ${escapeCell(cassette.runtime.sdkVersion)}\``,
+    `- **Schema:** ${formatInlineCode(cassette.schemaVersion)} | **Runtime:** ${formatInlineCode(`${cassette.runtime.language} ${cassette.runtime.sdkVersion}`)}`,
     `- **Interactions:** ${cassette.interactions.length} | **Scrubbed Secrets/PII:** ${cassette.scrubbing.redactedCount} (${rulesSummary})`,
     `- **Tokens & Cost:** ${totalTokens.toLocaleString("en-US")} tokens · ${formatCost(totalCost)}`,
     "",
@@ -139,7 +166,7 @@ export function generateCassetteMarkdown(cassette: CassetteV1): string {
       item.request.sdk?.operation ??
       item.request.target;
     lines.push(
-      `| ${item.seq} | \`${escapeCell(item.kind)}\` | ${escapeCell(item.provider)} | \`${escapeCell(target)}\` | ${Math.round(item.durationMs)} ms | ${item.scrubbedFields?.length ?? 0} |`
+      `| ${item.seq} | ${formatInlineCode(item.kind)} | ${escapeCell(item.provider)} | ${formatInlineCode(target)} | ${Math.round(item.durationMs)} ms | ${item.scrubbedFields?.length ?? 0} |`
     );
   }
 
@@ -148,7 +175,9 @@ export function generateCassetteMarkdown(cassette: CassetteV1): string {
 
 export interface MarkdownSummaryOptions {
   ignoreResponse?: boolean;
+  customBaselineCassette?: CassetteV1 | null;
   customActualCassette?: CassetteV1 | null;
+  normalizerConfig?: NormalizerSandboxConfig;
 }
 
 export interface TimelineExportOptions {
@@ -166,8 +195,8 @@ export function formatDiffCell(value: unknown, maxLen = 120): string {
   } catch {
     raw = String(value ?? "undefined");
   }
-  const truncated = raw.length > maxLen ? `${raw.slice(0, maxLen - 3)}...` : raw;
-  return escapeCell(truncated);
+  const singleLine = raw.replace(/\r\n|\r|\n/g, " ").trim();
+  return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen - 3)}...` : singleLine;
 }
 
 export function serializeTimelineMarkdown(
@@ -176,14 +205,14 @@ export function serializeTimelineMarkdown(
 ): string {
   const total = options.totalCount ?? entries.length;
   const heading = options.label
-    ? `## evalvcr Trace Timeline: \`${escapeCell(options.label)}\``
+    ? `## evalvcr Trace Timeline: ${formatInlineCode(options.label)}`
     : "## evalvcr Trace Timeline";
   const filterParts = [`Showing ${entries.length}/${total} spans`];
   if (options.spanFilter && options.spanFilter !== "all") {
-    filterParts.push(`filter=\`${escapeCell(options.spanFilter)}\``);
+    filterParts.push(`filter=${formatInlineCode(options.spanFilter)}`);
   }
   if (options.spanQuery && options.spanQuery.trim()) {
-    filterParts.push(`query=\`${escapeCell(options.spanQuery.trim())}\``);
+    filterParts.push(`query=${formatInlineCode(options.spanQuery.trim())}`);
   }
   const lines: string[] = [heading, "", `- ${filterParts.join(" | ")}`, ""];
   if (entries.length === 0) {
@@ -200,7 +229,7 @@ export function serializeTimelineMarkdown(
     const tokens = typeof entry.tokens === "number" ? String(entry.tokens) : "-";
     const cost = typeof entry.costUsd === "number" ? formatCost(entry.costUsd) : "-";
     lines.push(
-      `| ${idx + 1} | \`${escapeCell(entry.kind)}\` | ${spanTitle} | **${escapeCell(entry.status.toUpperCase())}** | ${Math.round(entry.startMs)} | ${Math.round(entry.durationMs)} | ${tokens} | ${cost} |`
+      `| ${idx + 1} | ${formatInlineCode(entry.kind)} | ${spanTitle} | **${escapeCell(entry.status.toUpperCase())}** | ${Math.round(entry.startMs)} | ${Math.round(entry.durationMs)} | ${tokens} | ${cost} |`
     );
   });
   return `${lines.join("\n")}\n`;
@@ -237,12 +266,41 @@ export function serializeTimelineJson(
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
+function computeEffectiveDrift(
+  expected: CassetteV1,
+  actual: CassetteV1,
+  options: {
+    ignoreResponse?: boolean;
+    normalizerConfig?: NormalizerSandboxConfig;
+  }
+) {
+  const ignoreResponse = options.ignoreResponse === true;
+  if (options.normalizerConfig && hasActiveNormalizers(options.normalizerConfig)) {
+    const normalized = computeNormalizedCassetteDrift(expected, actual, {
+      ignoreResponse,
+      normalizers: options.normalizerConfig,
+    });
+    return {
+      ...normalized,
+      usingNormalizers: true as const,
+    };
+  }
+  const strict = computeCassetteDrift(expected, actual, { ignoreResponse });
+  return {
+    ...strict,
+    usingNormalizers: false as const,
+    activeNormalizerNames: [] as string[],
+    resolvedDiffsCount: 0,
+    normalizedMatchedCount: 0,
+  };
+}
+
 export function serializeDriftExportMarkdown(
   artifact: LoadedArtifact,
   options: MarkdownSummaryOptions = {}
 ): string {
   if (artifact.kind === "report") {
-    const lines: string[] = [`## evalvcr Report Diff: \`${escapeCell(artifact.label)}\``, ""];
+    const lines: string[] = [`## evalvcr Report Diff: ${formatInlineCode(artifact.label)}`, ""];
     let baselineCount = 0;
     for (const suite of artifact.report.suites) {
       for (const c of suite.cases) {
@@ -258,7 +316,7 @@ export function serializeDriftExportMarkdown(
           lines.push("| :--- | :--- | :--- |");
           for (const d of diffs) {
             lines.push(
-              `| \`${escapeCell(d.path)}\` | \`${formatDiffCell(d.expected)}\` | \`${formatDiffCell(d.actual)}\` |`
+              `| ${formatInlineCode(d.path)} | ${formatInlineCode(formatDiffCell(d.expected))} | ${formatInlineCode(formatDiffCell(d.actual))} |`
             );
           }
         }
@@ -275,12 +333,17 @@ export function serializeDriftExportMarkdown(
   const entries =
     artifact.kind === "diff"
       ? artifact.diff.entries ?? []
-      : computeCassetteDrift(
-          artifact.kind === "drift-pair" ? artifact.expected : artifact.cassette,
+      : computeEffectiveDrift(
+          artifact.kind === "drift-pair"
+            ? artifact.expected
+            : options.customBaselineCassette ?? artifact.cassette,
           artifact.kind === "drift-pair"
             ? artifact.actual
             : options.customActualCassette ?? artifact.cassette,
-          { ignoreResponse: options.ignoreResponse === true }
+          {
+            ignoreResponse: options.ignoreResponse === true,
+            normalizerConfig: options.normalizerConfig,
+          }
         ).entries;
 
   const lines = [summaryMd];
@@ -288,13 +351,13 @@ export function serializeDriftExportMarkdown(
     if (!Array.isArray(entry.diffs) || entry.diffs.length === 0) continue;
     const target = entry.actualTarget ?? entry.expectedTarget ?? "-";
     lines.push("");
-    lines.push(`### seq #${entry.seq} (\`${escapeCell(target)}\`)`);
+    lines.push(`### seq #${entry.seq} (${formatInlineCode(target)})`);
     lines.push("");
     lines.push("| Field Path | Expected | Actual |");
     lines.push("| :--- | :--- | :--- |");
     for (const d of entry.diffs) {
       lines.push(
-        `| \`${escapeCell(d.path)}\` | \`${formatDiffCell(d.expected)}\` | \`${formatDiffCell(d.actual)}\` |`
+        `| ${formatInlineCode(d.path)} | ${formatInlineCode(formatDiffCell(d.expected))} | ${formatInlineCode(formatDiffCell(d.actual))} |`
       );
     }
   }
@@ -328,18 +391,44 @@ export function serializeDriftExportJson(
       2
     )}\n`;
   }
-  const expected = artifact.kind === "drift-pair" ? artifact.expected : artifact.cassette;
+  const expected =
+    artifact.kind === "drift-pair"
+      ? artifact.expected
+      : options.customBaselineCassette ?? artifact.cassette;
   const actual =
     artifact.kind === "drift-pair"
       ? artifact.actual
       : options.customActualCassette ?? artifact.cassette;
   const ignoreResponse = options.ignoreResponse === true;
-  const drift = computeCassetteDrift(expected, actual, { ignoreResponse });
+  const drift = computeEffectiveDrift(expected, actual, {
+    ignoreResponse,
+    normalizerConfig: options.normalizerConfig,
+  });
   const totalDiffs = drift.entries.reduce((sum, entry) => sum + entry.diffs.length, 0);
+  const serializedEntries = drift.entries.map((entry) => ({
+    seq: entry.seq,
+    status: entry.status,
+    ...(entry.expectedFingerprint !== undefined ? { expectedFingerprint: entry.expectedFingerprint } : {}),
+    ...(entry.actualFingerprint !== undefined ? { actualFingerprint: entry.actualFingerprint } : {}),
+    ...(entry.expectedKind !== undefined ? { expectedKind: entry.expectedKind } : {}),
+    ...(entry.actualKind !== undefined ? { actualKind: entry.actualKind } : {}),
+    ...(entry.expectedTarget !== undefined ? { expectedTarget: entry.expectedTarget } : {}),
+    ...(entry.actualTarget !== undefined ? { actualTarget: entry.actualTarget } : {}),
+    diffs: entry.diffs,
+  }));
   const payload = {
     schemaVersion: "evalvcr.diff.v1",
     hasDrift: drift.hasDrift,
     ignoreResponse,
+    ...(drift.usingNormalizers
+      ? {
+          normalizers: {
+            active: drift.activeNormalizerNames,
+            resolvedDiffsCount: drift.resolvedDiffsCount,
+            normalizedMatchedCount: drift.normalizedMatchedCount,
+          },
+        }
+      : {}),
     baseline: {
       name: expected.name,
       language: expected.runtime.language,
@@ -361,7 +450,7 @@ export function serializeDriftExportJson(
       extraCount: drift.extraCount,
       totalDiffs,
     },
-    entries: drift.entries,
+    entries: serializedEntries,
   };
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
@@ -370,30 +459,45 @@ export function generateDriftMarkdown(
   name: string,
   expected: CassetteV1,
   actual: CassetteV1,
-  ignoreResponse = false
+  ignoreResponse = false,
+  normalizerConfig?: NormalizerSandboxConfig
 ): string {
-  const drift = computeCassetteDrift(expected, actual, { ignoreResponse });
+  const drift = computeEffectiveDrift(expected, actual, {
+    ignoreResponse,
+    normalizerConfig,
+  });
   const icon = drift.hasDrift ? "❌" : "✅";
   const lines: string[] = [
-    `## ${icon} evalvcr Strict Replay Drift Report: \`${escapeCell(name)}\``,
+    `## ${icon} evalvcr Strict Replay Drift Report: ${formatInlineCode(name)}`,
     "",
     `- **Matched:** ${drift.matchedCount} | **Drifted:** ${drift.driftedCount} | **Missing:** ${drift.missingCount} | **Extra:** ${drift.extraCount}`,
+  ];
+  if (drift.usingNormalizers) {
+    lines.push(
+      `- **Normalizers:** ${drift.activeNormalizerNames.map((n) => formatInlineCode(n)).join(", ")} (${drift.resolvedDiffsCount} volatile field(s) normalized)`
+    );
+  }
+  lines.push(
     "",
     "| Seq | Status | Kind / Target | Diff Paths |",
-    "| :---: | :---: | :--- | :--- |",
-  ];
+    "| :---: | :---: | :--- | :--- |"
+  );
 
   for (const entry of drift.entries) {
     const target = entry.actualTarget ?? entry.expectedTarget ?? "-";
-    const diffSummary =
-      entry.diffs.length > 0
-        ? entry.diffs
-            .slice(0, 3)
-            .map((d) => `\`${escapeCell(d.path)}\``)
-            .join(", ")
-        : "exact fingerprint match";
+    const resolvedByNorm =
+      "resolvedByNormalizer" in entry && entry.resolvedByNormalizer === true;
+    let diffSummary = resolvedByNorm
+      ? "normalized fingerprint match"
+      : "exact fingerprint match";
+    if (entry.diffs.length > 0) {
+      diffSummary = entry.diffs
+        .slice(0, 3)
+        .map((d) => formatInlineCode(d.path))
+        .join(", ");
+    }
     lines.push(
-      `| ${entry.seq} | **${escapeCell(entry.status.toUpperCase())}** | \`${escapeCell(target)}\` | ${diffSummary} |`
+      `| ${entry.seq} | **${escapeCell(entry.status.toUpperCase())}** | ${formatInlineCode(target)} | ${diffSummary} |`
     );
   }
 
@@ -409,11 +513,13 @@ export function generateMarkdownSummary(
   }
   if (artifact.kind === "cassette") {
     if (options.customActualCassette) {
+      const baseline = options.customBaselineCassette ?? artifact.cassette;
       return generateDriftMarkdown(
-        `${artifact.cassette.name} vs ${options.customActualCassette.name}`,
-        artifact.cassette,
+        `${baseline.name} vs ${options.customActualCassette.name}`,
+        baseline,
         options.customActualCassette,
-        options.ignoreResponse === true
+        options.ignoreResponse === true,
+        options.normalizerConfig
       );
     }
     return generateCassetteMarkdown(artifact.cassette);
@@ -423,8 +529,8 @@ export function generateMarkdownSummary(
     const lines = [
       `## evalvcr Cassette Diff: ${diff.hasDrift ? "DRIFT DETECTED" : "CLEAN"}`,
       "",
-      `- **Baseline:** \`${escapeCell(diff.baseline.name)}\` (${diff.summary.baselineInteractions} interactions)`,
-      `- **Actual:** \`${escapeCell(diff.actual.name)}\` (${diff.summary.actualInteractions} interactions)`,
+      `- **Baseline:** ${formatInlineCode(diff.baseline.name)} (${diff.summary.baselineInteractions} interactions)`,
+      `- **Actual:** ${formatInlineCode(diff.actual.name)} (${diff.summary.actualInteractions} interactions)`,
       `- **Summary:** ${diff.summary.matchedCount} matched \u00b7 ${diff.summary.driftedCount} drifted \u00b7 ${diff.summary.missingCount} missing \u00b7 ${diff.summary.extraCount} extra (${diff.summary.totalDiffs} field diff(s))`,
       "",
       "| Seq | Status | Kind / Target | Diff Paths |",
@@ -437,11 +543,11 @@ export function generateMarkdownSummary(
         diffs.length > 0
           ? diffs
               .slice(0, 3)
-              .map((d) => `\`${escapeCell(d.path)}\``)
+              .map((d) => formatInlineCode(d.path))
               .join(", ")
           : "exact fingerprint match";
       lines.push(
-        `| ${entry.seq} | **${escapeCell(String(entry.status ?? "").toUpperCase())}** | \`${escapeCell(target)}\` | ${diffSummary} |`
+        `| ${entry.seq} | **${escapeCell(String(entry.status ?? "").toUpperCase())}** | ${formatInlineCode(target)} | ${diffSummary} |`
       );
     }
     return lines.join("\n");
@@ -450,6 +556,7 @@ export function generateMarkdownSummary(
     artifact.name,
     artifact.expected,
     artifact.actual,
-    options.ignoreResponse === true
+    options.ignoreResponse === true,
+    options.normalizerConfig
   );
 }

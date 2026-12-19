@@ -16,7 +16,7 @@
 
   --text: #18181b;
   --text-secondary: #3f3f46;
-  --text-muted: #71717a;
+  --text-muted: #62626b;
 
   /* One technical accent. Amber and crimson are reserved for drift and findings. */
   --accent: #0f766e;
@@ -46,8 +46,8 @@
   --tok-str: #3f3f46;
   --tok-num: #b45309;
   --tok-bool: #18181b;
-  --tok-null: #a1a1aa;
-  --tok-punc: #a1a1aa;
+  --tok-null: #6b6b74;
+  --tok-punc: #6b6b74;
 
   --track-bg: #fafaf9;
   --track-grid: #ececee;
@@ -104,8 +104,8 @@
   --tok-str: #c2c2c7;
   --tok-num: #c9944a;
   --tok-bool: #e7e7ea;
-  --tok-null: #6b6b73;
-  --tok-punc: #6b6b73;
+  --tok-null: #8a8a94;
+  --tok-punc: #8a8a94;
 
   --track-bg: #131417;
   --track-grid: #24252a;

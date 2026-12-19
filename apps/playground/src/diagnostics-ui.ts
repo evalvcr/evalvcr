@@ -213,12 +213,33 @@ export function renderAgentHandoffPanel(
   `;
 }
 
+export interface PolicyInputDrafts {
+  forbiddenTools: string;
+  allowedTools: string;
+  expectedOrder: string;
+  perToolMax: string;
+  maxCalls: string;
+  minCalls: string;
+}
+
+export function policyDraftsFromConfig(config: PolicyScorerConfig): PolicyInputDrafts {
+  return {
+    forbiddenTools: config.forbiddenTools.join(", "),
+    allowedTools: config.allowedTools.join(", "),
+    expectedOrder: config.expectedOrder.join(", "),
+    perToolMax: formatPerToolMaxSpec(config.perToolMax),
+    maxCalls: config.maxCalls !== null ? String(config.maxCalls) : "",
+    minCalls: String(config.minCalls),
+  };
+}
+
 export function renderNormalizerSandboxPanel(
   config: NormalizerSandboxConfig,
   report: NormalizedCassetteDriftReport,
   options: {
     showProbeAction?: boolean;
     hasProbeActive?: boolean;
+    extraKeysDraft?: string;
   } = {}
 ): string {
   const active = hasActiveNormalizers(config);
@@ -236,7 +257,7 @@ export function renderNormalizerSandboxPanel(
       : `<button type="button" class="btn btn-primary btn-xs" data-action="simulate-volatile-probe">Simulate Volatile Replay Drift</button>`
     : "";
 
-  const extraKeysVal = config.extraKeys.join(", ");
+  const extraKeysVal = options.extraKeysDraft ?? config.extraKeys.join(", ");
 
   return `
     <section class="diag-panel normalizer-sandbox" aria-label="Volatile-Field Normalizer Sandbox">
@@ -386,6 +407,7 @@ export function renderNormalizedDriftRows(
   options: {
     showProbeAction?: boolean;
     hasProbeActive?: boolean;
+    extraKeysDraft?: string;
   } = {}
 ): string {
   const report = computeNormalizedCassetteDrift(expected, actual, {
@@ -534,7 +556,7 @@ export function renderNormalizerTsCode(config: NormalizerSandboxConfig): string 
   if (active.length === 0) {
     return "// Enable at least one volatile normalizer toggle to generate VCREngine config.";
   }
-  const importNames = new Set<string>();
+  const importNames = new Set<string>(["VCREngine"]);
   if (config.uuid) importNames.add("uuidNormalizer");
   if (config.iso8601) importNames.add("iso8601Normalizer");
   if (config.unixTimestamp) importNames.add("unixTimestampNormalizer");
@@ -630,12 +652,14 @@ function renderSchemaReportCard(
 export function renderPolicyAndSchemaSection(params: {
   artifact: LoadedArtifact;
   policyConfig: PolicyScorerConfig;
+  policyDrafts?: PolicyInputDrafts;
   schemaProbeInput: string;
   schemaProbeResult: SchemaInspectionReport | null;
   schemaProbeParseError: string;
 }): string {
   const { artifact, policyConfig, schemaProbeInput, schemaProbeResult, schemaProbeParseError } =
     params;
+  const drafts = params.policyDrafts ?? policyDraftsFromConfig(policyConfig);
   const activeSchemaReport = inspectArtifactSchema(artifact);
   const policyEval = evaluatePolicySuite(artifact, policyConfig);
   const scorerSnippet = generateScorerCodeSnippet(policyConfig);
@@ -741,7 +765,7 @@ export function renderPolicyAndSchemaSection(params: {
               class="label-input"
               type="text"
               placeholder="delete_db, shell_exec"
-              value="${escapeHtml(policyConfig.forbiddenTools.join(", "))}"
+              value="${escapeHtml(drafts.forbiddenTools)}"
             />
           </div>
           <div class="policy-field">
@@ -751,7 +775,7 @@ export function renderPolicyAndSchemaSection(params: {
               class="label-input"
               type="text"
               placeholder="read_invoice, search_issues"
-              value="${escapeHtml(policyConfig.allowedTools.join(", "))}"
+              value="${escapeHtml(drafts.allowedTools)}"
             />
           </div>
           <div class="policy-field">
@@ -761,7 +785,7 @@ export function renderPolicyAndSchemaSection(params: {
               class="label-input"
               type="text"
               placeholder="create_research_plan, lookup_sources, sign_off"
-              value="${escapeHtml(policyConfig.expectedOrder.join(", "))}"
+              value="${escapeHtml(drafts.expectedOrder)}"
             />
           </div>
           <div class="policy-field policy-budget-row">
@@ -773,7 +797,7 @@ export function renderPolicyAndSchemaSection(params: {
                 type="number"
                 min="0"
                 placeholder="unlimited"
-                value="${policyConfig.maxCalls !== null ? String(policyConfig.maxCalls) : ""}"
+                value="${escapeHtml(drafts.maxCalls)}"
               />
             </div>
             <div>
@@ -783,7 +807,7 @@ export function renderPolicyAndSchemaSection(params: {
                 class="label-input"
                 type="number"
                 min="0"
-                value="${String(policyConfig.minCalls)}"
+                value="${escapeHtml(drafts.minCalls)}"
               />
             </div>
             <div style="flex:1.6">
@@ -793,7 +817,7 @@ export function renderPolicyAndSchemaSection(params: {
                 class="label-input"
                 type="text"
                 placeholder="lookup_sources:1, sign_off:1"
-                value="${escapeHtml(formatPerToolMaxSpec(policyConfig.perToolMax))}"
+                value="${escapeHtml(drafts.perToolMax)}"
               />
             </div>
           </div>
