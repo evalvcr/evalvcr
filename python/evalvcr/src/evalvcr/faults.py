@@ -649,7 +649,7 @@ def _passes_dynamic_gates(
     if m.occurrence is not None and rule.match_count not in m.occurrence:
         return False
     if m.probability is not None:
-        if m.probability == 0.0:
+        if m.probability <= 0.0:
             return False
         if m.probability < 1.0:
             draw = rule.rng() if rule.rng is not None else fallback_rng()
