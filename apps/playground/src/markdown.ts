@@ -34,8 +34,9 @@ function escapeCell(value: unknown): string {
 
 export function formatInlineCode(value: unknown): string {
   const raw = String(value ?? "")
-    .replace(/\r\n|\r|\n/g, " ")
+    .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|")
+    .replace(/\r\n|\r|\n/g, " ")
     .trim();
   let maxRun = 0;
   let run = 0;

@@ -527,10 +527,11 @@ describe("closest-candidate miss matcher (#162) & normalized drift", () => {
     expect(body.tsMs).toBe(1796488800123 + 60_000);
     expect((body.nested as { id: number }).id).toBe(8);
 
-    // formatInlineCode handles empty strings, embedded backticks, pipes, and HTML chars cleanly
+    // formatInlineCode handles empty strings, embedded backticks, backslashes, pipes, and HTML chars cleanly
     expect(formatInlineCode("")).toBe("``");
     expect(formatInlineCode("a < b & c")).toBe("`a < b & c`");
     expect(formatInlineCode("`edge`")).toBe("`` `edge` ``");
+    expect(formatInlineCode("a\\|b")).toBe("`a\\\\\\|b`");
   });
 
   it("reports missing interactions and fingerprint-only drift with closest-candidate metadata", () => {

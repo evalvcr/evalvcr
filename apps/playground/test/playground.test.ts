@@ -581,11 +581,11 @@ describe("Markdown PR summary & SVG badge generation", () => {
         ],
       },
     });
-    expect(md).toContain("`` base\\name\\|`x` ``");
+    expect(md).toContain("`` base\\\\name\\|`x` ``");
     expect(md).toContain("`a < b & c`");
     expect(md).not.toContain("&amp;");
     expect(md).toContain("`` tools\\|`run` ``");
-    expect(md).toContain("`` body\\raw\\|`x` ``");
+    expect(md).toContain("`` body\\\\raw\\|`x` ``");
     expect(md).toContain("| 0 |");
 
     const reportWithInjection = structuredClone(SAMPLE_REPORT_WITH_FINDINGS);
