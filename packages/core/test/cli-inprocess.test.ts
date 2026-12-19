@@ -183,7 +183,7 @@ describe("run", () => {
     expect(report.status).toBe("passed");
     expect(report.threshold).toBe(0.5);
     expect(report.summary.casesTotal).toBe(2);
-    expect(JSON.parse(pass.out).runId).toBe(report.runId);
+    expect(pass.out).toBe("");
     expect(existsSync(storageDir)).toBe(false);
 
     const filtered = await cli("run", evalFile, "--json", "--filter", "three", "--no-persist");
@@ -311,7 +311,8 @@ describe("inspect", () => {
     const outFile = join(dir, "nested", "inspect.txt");
     const reportPretty = await cli("inspect", reportFixture, "--output", outFile);
     expect(reportPretty.code).toBe(0);
-    expect(readFileSync(outFile, "utf8").trim()).toBe(reportPretty.out.trim());
+    expect(reportPretty.out).toBe("");
+    expect(readFileSync(outFile, "utf8")).toContain("evalvcr");
   });
 
   it("rejects missing, malformed, unknown-schema, and self-overwriting inputs", async () => {

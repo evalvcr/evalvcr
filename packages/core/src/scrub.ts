@@ -165,7 +165,7 @@ type SensitiveNormalizedKey =
 export type RedactedSensitiveValue<T> =
   0 extends 1 & T
     ? unknown
-    : T extends string | number | bigint | URL | ReadonlyMap<unknown, unknown>
+    : T extends string | number | bigint | URL | URLSearchParams | ReadonlyMap<unknown, unknown>
       ? string
       : T extends ReadonlyArray<unknown> | ReadonlySet<unknown>
         ? string[]
@@ -190,7 +190,9 @@ export type ScrubbedValue<T> =
                 ? Record<string, ScrubbedValue<V> | RedactedSensitiveValue<V>>
                 : T extends Headers
                   ? Record<string, string>
-                  : T extends ReadonlyArray<infer U>
+                  : T extends URLSearchParams
+                    ? Record<string, string | string[]>
+                    : T extends ReadonlyArray<infer U>
                     ? Array<ScrubbedValue<U>>
                     : T extends object
                       ? {
@@ -219,9 +221,9 @@ export interface ScrubTextDetailedResult {
   rulesApplied: string[];
 }
 
-const PEM_BEGIN_PREFIX = "-----BEGIN ";
-const PEM_END_PREFIX = "-----END ";
-const PEM_SUFFIXES = ["PRIVATE KEY BLOCK-----", "PRIVATE KEY-----"] as const;
+const PEM_BEGIN_PREFIX_LOWER = "-----begin ";
+const PEM_END_PREFIX_LOWER = "-----end ";
+const PEM_SUFFIXES_LOWER = ["private key block-----", "private key-----"] as const;
 const MAX_PEM_LABEL_LENGTH = 48;
 const MAX_WALK_DEPTH = 64;
 
@@ -233,7 +235,8 @@ function isPemLabelSegment(segment: string): boolean {
       code === 32 ||
       code === 45 ||
       (code >= 48 && code <= 57) ||
-      (code >= 65 && code <= 90);
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122);
     if (!ok) return false;
   }
   return true;
@@ -246,20 +249,19 @@ interface PemMarker {
 }
 
 function findPemMarker(
-  input: string,
-  prefix: string,
-  fromIndex: number
+  lowerInput: string,
+  prefixLower: string,
+  fromIndex: number,
+  limit = lowerInput.length
 ): PemMarker | null {
   let pos = fromIndex;
-  while (pos < input.length) {
-    const start = input.indexOf(prefix, pos);
-    if (start === -1) return null;
-    const labelStart = start + prefix.length;
-    const windowStr = input.slice(
-      labelStart,
-      Math.min(input.length, labelStart + MAX_PEM_LABEL_LENGTH + 24)
-    );
-    for (const suffix of PEM_SUFFIXES) {
+  while (pos < limit) {
+    const start = lowerInput.indexOf(prefixLower, pos);
+    if (start === -1 || start >= limit) return null;
+    const labelStart = start + prefixLower.length;
+    const windowEnd = Math.min(limit, labelStart + MAX_PEM_LABEL_LENGTH + 24);
+    const windowStr = lowerInput.slice(labelStart, windowEnd);
+    for (const suffix of PEM_SUFFIXES_LOWER) {
       const idx = windowStr.indexOf(suffix);
       if (idx !== -1 && isPemLabelSegment(windowStr.slice(0, idx))) {
         return {
@@ -281,49 +283,104 @@ function isPemBodyLine(line: string): boolean {
   return /^[A-Za-z0-9+/=]{16,}$/.test(trimmed);
 }
 
-function findUnclosedPemEnd(input: string, afterBegin: number): number {
+function findUnclosedPemEnd(input: string, afterBegin: number, limit = input.length): number {
   let pos = afterBegin;
-  if (input[pos] === "\r") pos += 1;
-  if (input[pos] !== "\n") return -1;
-  pos += 1;
-  let bodyEnd = -1;
-  while (pos < input.length) {
-    const nl = input.indexOf("\n", pos);
-    const lineEnd = nl === -1 ? input.length : nl;
-    const line = input.slice(pos, lineEnd);
-    if (line.trim().length === 0 && bodyEnd !== -1) {
+  if (pos < limit && (input[pos] === "\r" || input[pos] === "\n")) {
+    if (input[pos] === "\r") pos += 1;
+    if (pos >= limit || input[pos] !== "\n") return -1;
+    pos += 1;
+    let bodyEnd = -1;
+    while (pos < limit) {
+      const nl = input.indexOf("\n", pos);
+      const lineEnd = nl === -1 || nl > limit ? limit : nl;
+      const line = input.slice(pos, lineEnd);
+      if (line.trim().length === 0 && bodyEnd !== -1) {
+        pos = lineEnd + 1;
+        continue;
+      }
+      if (!isPemBodyLine(line)) break;
+      bodyEnd = lineEnd;
       pos = lineEnd + 1;
+    }
+    return bodyEnd;
+  }
+
+  // Handle JSON-escaped newlines (\r\n or \n) inside serialized strings
+  if (input.startsWith("\\r\\n", pos)) {
+    pos += 4;
+  } else if (input.startsWith("\\n", pos)) {
+    pos += 2;
+  } else {
+    return -1;
+  }
+
+  let bodyEnd = -1;
+  while (pos < limit) {
+    let lineEnd = limit;
+    let sepLen = 0;
+    let hitQuote = false;
+    for (let j = pos; j < limit; j += 1) {
+      if (input[j] === '"') {
+        lineEnd = j;
+        hitQuote = true;
+        break;
+      }
+      if (input[j] === "\\" && j + 1 < limit) {
+        if (input[j + 1] === "r" && j + 3 < limit && input[j + 2] === "\\" && input[j + 3] === "n") {
+          lineEnd = j;
+          sepLen = 4;
+          break;
+        }
+        if (input[j + 1] === "n") {
+          lineEnd = j;
+          sepLen = 2;
+          break;
+        }
+      }
+    }
+    const line = input.slice(pos, lineEnd);
+    if (line.trim().length === 0 && bodyEnd !== -1 && sepLen > 0) {
+      pos = lineEnd + sepLen;
       continue;
     }
     if (!isPemBodyLine(line)) break;
     bodyEnd = lineEnd;
-    pos = lineEnd + 1;
+    if (hitQuote || sepLen === 0) break;
+    pos = lineEnd + sepLen;
   }
   return bodyEnd;
 }
 
 function redactPemPrivateKeys(input: string): { text: string; count: number } {
-  if (!input.includes(PEM_BEGIN_PREFIX)) return { text: input, count: 0 };
+  const lowerInput = input.toLowerCase();
+  if (!lowerInput.includes(PEM_BEGIN_PREFIX_LOWER)) return { text: input, count: 0 };
   let out = "";
   let cursor = 0;
   let count = 0;
-  let cachedEnd: PemMarker | null | undefined;
   while (cursor < input.length) {
-    const begin = findPemMarker(input, PEM_BEGIN_PREFIX, cursor);
+    const begin = findPemMarker(lowerInput, PEM_BEGIN_PREFIX_LOWER, cursor);
     if (!begin) break;
-    const nextBegin = findPemMarker(input, PEM_BEGIN_PREFIX, begin.end);
-    if (cachedEnd === undefined || (cachedEnd !== null && cachedEnd.start < begin.end)) {
-      cachedEnd = findPemMarker(input, PEM_END_PREFIX, begin.end);
+    const nextBegin = findPemMarker(lowerInput, PEM_BEGIN_PREFIX_LOWER, begin.end);
+    const limit = nextBegin ? nextBegin.start : input.length;
+    let matchedEnd: PemMarker | null = null;
+    let endSearch = begin.end;
+    while (endSearch < limit) {
+      const candidate = findPemMarker(lowerInput, PEM_END_PREFIX_LOWER, endSearch, limit);
+      if (!candidate) break;
+      if (candidate.label === begin.label) {
+        matchedEnd = candidate;
+        break;
+      }
+      endSearch = candidate.end;
     }
-    const end = cachedEnd;
-    if (end && end.label === begin.label && (!nextBegin || end.start < nextBegin.start)) {
+    if (matchedEnd) {
       out += input.slice(cursor, begin.start) + REDACTED_SECRET;
-      cursor = end.end;
+      cursor = matchedEnd.end;
       count += 1;
       continue;
     }
-    const unclosedEnd = findUnclosedPemEnd(input, begin.end);
-    if (unclosedEnd !== -1 && (!nextBegin || unclosedEnd <= nextBegin.start)) {
+    const unclosedEnd = findUnclosedPemEnd(input, begin.end, limit);
+    if (unclosedEnd !== -1) {
       out += input.slice(cursor, begin.start) + REDACTED_SECRET;
       cursor = unclosedEnd;
       count += 1;
@@ -566,7 +623,10 @@ function redactEmails(input: string): { text: string; count: number } {
     while (domEnd < input.length && domEnd - (at + 1) < 253 && isEmailDomainChar(input.charCodeAt(domEnd))) {
       domEnd += 1;
     }
-    while (domEnd > at + 1 && input.charCodeAt(domEnd - 1) === 46) {
+    while (
+      domEnd > at + 1 &&
+      (input.charCodeAt(domEnd - 1) === 46 || input.charCodeAt(domEnd - 1) === 45)
+    ) {
       domEnd -= 1;
     }
     if (domEnd < input.length && isAsciiAlphaNum(input.charCodeAt(domEnd))) continue;
@@ -613,6 +673,93 @@ function recordRule(rules: string[], ruleId: string): void {
   }
 }
 
+function isAsciiHexDigit(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 70) ||
+    (code >= 97 && code <= 102)
+  );
+}
+
+function redactUnicodeEscapedTokens(input: string): { text: string; count: number } {
+  if (!input.includes("\\u00")) return { text: input, count: 0 };
+  const chars: string[] = [];
+  const origStarts: number[] = [];
+  const origEnds: number[] = [];
+  let decodedAny = false;
+  let i = 0;
+  while (i < input.length) {
+    if (
+      input[i] === "\\" &&
+      i + 5 < input.length &&
+      input[i + 1] === "u" &&
+      input[i + 2] === "0" &&
+      input[i + 3] === "0" &&
+      isAsciiHexDigit(input.charCodeAt(i + 4)) &&
+      isAsciiHexDigit(input.charCodeAt(i + 5))
+    ) {
+      let backslashes = 0;
+      let k = i - 1;
+      while (k >= 0 && input[k] === "\\") {
+        backslashes += 1;
+        k -= 1;
+      }
+      if (backslashes % 2 === 0) {
+        const code = Number.parseInt(input.slice(i + 4, i + 6), 16);
+        if (code >= 0x20 && code <= 0x7e) {
+          chars.push(String.fromCharCode(code));
+          origStarts.push(i);
+          origEnds.push(i + 6);
+          decodedAny = true;
+          i += 6;
+          continue;
+        }
+      }
+    }
+    chars.push(input[i]!);
+    origStarts.push(i);
+    origEnds.push(i + 1);
+    i += 1;
+  }
+  if (!decodedAny) return { text: input, count: 0 };
+
+  const decoded = chars.join("");
+  const rawSpans: Array<[number, number]> = [];
+  for (const pattern of TOKEN_PATTERNS) {
+    pattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = pattern.exec(decoded)) !== null) {
+      if (m[0].length === 0) {
+        pattern.lastIndex += 1;
+        continue;
+      }
+      const oStart = origStarts[m.index]!;
+      const oEnd = origEnds[m.index + m[0].length - 1]!;
+      if (input.slice(oStart, oEnd).includes("\\u00")) {
+        rawSpans.push([oStart, oEnd]);
+      }
+    }
+  }
+  if (rawSpans.length === 0) return { text: input, count: 0 };
+  rawSpans.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : b[1] - a[1]));
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of rawSpans) {
+    const prev = merged[merged.length - 1];
+    if (!prev || s >= prev[1]) {
+      merged.push([s, e]);
+    } else if (e > prev[1]) {
+      prev[1] = e;
+    }
+  }
+  let out = "";
+  let cursor = 0;
+  for (const [s, e] of merged) {
+    out += input.slice(cursor, s) + REDACTED_SECRET;
+    cursor = e;
+  }
+  return { text: out + input.slice(cursor), count: merged.length };
+}
+
 function scrubTextPass(input: string): ScrubTextDetailedResult {
   let current = input;
   let redactedCount = 0;
@@ -656,6 +803,14 @@ function scrubTextPass(input: string): ScrubTextDetailedResult {
       recordRule(rulesApplied, "bearer-and-api-token");
       return REDACTED_SECRET;
     });
+  }
+
+  // Step 4b: JSON \u00xx unicode-escaped API tokens
+  const uniTokenResult = redactUnicodeEscapedTokens(current);
+  if (uniTokenResult.count > 0) {
+    current = uniTokenResult.text;
+    redactedCount += uniTokenResult.count;
+    recordRule(rulesApplied, "bearer-and-api-token");
   }
 
   // Step 5: US SSN
@@ -765,7 +920,11 @@ function redactSensitiveValue(
   if (typeof val === "number" || typeof val === "bigint") {
     return { value: REDACTED_SECRET, changed: true };
   }
-  if (val instanceof URL || val instanceof Map) {
+  if (
+    val instanceof URL ||
+    val instanceof Map ||
+    (typeof URLSearchParams !== "undefined" && val instanceof URLSearchParams)
+  ) {
     return { value: REDACTED_SECRET, changed: true };
   }
   if (typeof val === "object" && val !== null) {
@@ -917,6 +1076,17 @@ function toScrubbableEntries(node: object): Array<[string, unknown]> {
     for (const [k, v] of node.entries()) pairs.push([String(k), v]);
     return pairs;
   }
+  if (typeof URLSearchParams !== "undefined" && node instanceof URLSearchParams) {
+    const pairs: Array<[string, unknown]> = [];
+    const seen = new Set<string>();
+    for (const key of node.keys()) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const vals = node.getAll(key);
+      pairs.push([key, vals.length === 1 ? vals[0] : vals]);
+    }
+    return pairs;
+  }
   const maybeToJson = (node as { toJSON?: unknown }).toJSON;
   if (typeof maybeToJson === "function") {
     const jsonVal = maybeToJson.call(node);
@@ -1026,25 +1196,41 @@ export function scrubValueDetailed<T>(
       }
       arr.push({ text, apply });
     };
-    const collect = (node: unknown, leafPath: string, assign: (next: string) => void): void => {
+    const collect = (
+      node: unknown,
+      leafPath: string,
+      assign: (next: string) => void,
+      depth: number
+    ): void => {
+      if (depth >= MAX_WALK_DEPTH) return;
       if (typeof node === "string") {
         pushSeg(leafPath, node, assign);
         return;
       }
       if (Array.isArray(node)) {
         for (let i = 0; i < node.length; i += 1) {
-          collect(node[i], `${leafPath}[${i}]`, (next) => {
-            node[i] = next;
-          });
+          collect(
+            node[i],
+            `${leafPath}[${i}]`,
+            (next) => {
+              node[i] = next;
+            },
+            depth + 1
+          );
         }
         return;
       }
       if (node !== null && typeof node === "object") {
         const rec = node as Record<string, unknown>;
         for (const k of Object.keys(rec)) {
-          collect(rec[k], leafPath ? `${leafPath}.${k}` : k, (next) => {
-            rec[k] = next;
-          });
+          collect(
+            rec[k],
+            leafPath ? `${leafPath}.${k}` : k,
+            (next) => {
+              rec[k] = next;
+            },
+            depth + 1
+          );
         }
       }
     };
@@ -1056,7 +1242,7 @@ export function scrubValueDetailed<T>(
           items[i] = next;
         });
       } else {
-        collect(item, "", () => {});
+        collect(item, "", () => {}, 0);
       }
     }
 
@@ -1136,12 +1322,20 @@ export function scrubValueDetailed<T>(
     }
   };
 
-  const scrubSseString = (raw: string, path: string): string => {
-    if (!raw.includes("data:")) return raw;
+  let hitMaxDepth = false;
+
+  const scrubSseString = (raw: string, path: string, depth: number): string => {
+    if (!raw.includes("data:") || depth >= MAX_WALK_DEPTH) return raw;
     const lines = raw.split(/\r?\n/);
-    const entries: Array<{ lineIdx: number; prefix: string; payload: Record<string, unknown> }> = [];
+    const entries: Array<{
+      lineIdx: number;
+      prefix: string;
+      payload: Record<string, unknown>;
+      walkChanged: boolean;
+    }> = [];
+    let changed = false;
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i];
+      const line = lines[i]!;
       const stripped = line.trimStart();
       if (!stripped.startsWith("data:")) continue;
       const leadLen = line.length - stripped.length;
@@ -1151,24 +1345,52 @@ export function scrubValueDetailed<T>(
       const prefix = `${line.slice(0, leadLen)}data:${rest.slice(0, wsLen)}`;
       const trimmedJson = rawJson.trimEnd();
       if (!trimmedJson.startsWith("{")) continue;
+      let parsed: unknown;
       try {
-        const parsed = JSON.parse(trimmedJson) as unknown;
-        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-          entries.push({ lineIdx: i, prefix, payload: parsed as Record<string, unknown> });
+        parsed = JSON.parse(trimmedJson) as unknown;
+      } catch (err) {
+        if (err instanceof RangeError) {
+          lines[i] = `${prefix}"[MAX_DEPTH]"`;
+          changed = true;
         }
-      } catch {
-        // Ignore non-JSON SSE data lines
+        continue;
+      }
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const prevCount = redactedCount;
+        const prevHit = hitMaxDepth;
+        hitMaxDepth = false;
+        const walked = walk(
+          parsed,
+          path ? `${path}.sse[${entries.length}]` : `sse[${entries.length}]`,
+          depth + 1
+        );
+        const didHitMax = hitMaxDepth;
+        hitMaxDepth = prevHit || didHitMax;
+        if (walked !== null && typeof walked === "object" && !Array.isArray(walked)) {
+          entries.push({
+            lineIdx: i,
+            prefix,
+            payload: walked as Record<string, unknown>,
+            walkChanged: redactedCount > prevCount || didHitMax,
+          });
+        } else if (didHitMax || redactedCount > prevCount) {
+          lines[i] = `${prefix}${JSON.stringify(walked)}`;
+          changed = true;
+        }
       }
     }
-    if (entries.length < 2) return raw;
+    if (entries.length === 0) {
+      return changed ? lines.join(raw.includes("\r\n") ? "\r\n" : "\n") : raw;
+    }
     const payloads = entries.map((e) => e.payload);
-    const before = payloads.map((p) => JSON.stringify(p));
-    scrubCrossChunkArray(payloads, path || "<root>");
-    let changed = false;
+    const beforeCross = payloads.map((p) => JSON.stringify(p));
+    if (payloads.length >= 2) {
+      scrubCrossChunkArray(payloads, path || "<root>");
+    }
     for (let i = 0; i < entries.length; i += 1) {
       const after = JSON.stringify(payloads[i]);
-      if (after !== before[i]) {
-        lines[entries[i].lineIdx] = `${entries[i].prefix}${after}`;
+      if (entries[i]!.walkChanged || after !== beforeCross[i]) {
+        lines[entries[i]!.lineIdx] = `${entries[i]!.prefix}${after}`;
         changed = true;
       }
     }
@@ -1179,10 +1401,13 @@ export function scrubValueDetailed<T>(
     if (typeof node === "string") {
       const res = scrubTextDetailed(node);
       if (res.redactedCount > 0) mergeMeta(res.redactedCount, res.rulesApplied, [path || "<root>"]);
-      return scrubSseString(res.text, path);
+      return scrubSseString(res.text, path, depth);
     }
     if (node === null || typeof node !== "object") return node;
-    if (depth >= MAX_WALK_DEPTH) return "[MAX_DEPTH]";
+    if (depth >= MAX_WALK_DEPTH) {
+      hitMaxDepth = true;
+      return "[MAX_DEPTH]";
+    }
     if (ancestors.has(node)) return "[CIRCULAR]";
 
     ancestors.add(node);

@@ -22,22 +22,15 @@ import {
 export interface OpenAIClientLike {
   chat?: {
     completions: {
-      create: (
-        params: Record<string, unknown>,
-        options?: unknown
-      ) => Promise<unknown>;
-      [key: string]: unknown;
+      // Method syntax keeps parameter checking bivariant for real OpenAI SDK classes under strictFunctionTypes.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      create(params: any, ...args: any[]): PromiseLike<unknown>;
     };
-    [key: string]: unknown;
   };
   responses?: {
-    create: (
-      params: Record<string, unknown>,
-      options?: unknown
-    ) => Promise<unknown>;
-    [key: string]: unknown;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    create(params: any, ...args: any[]): PromiseLike<unknown>;
   };
-  [key: string]: unknown;
 }
 
 interface PendingToolCall {

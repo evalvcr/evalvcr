@@ -321,6 +321,35 @@ def _is_utf8_encoding(encoding: str) -> bool:
         return False
 
 
+_BINARY_MIME_TYPES: frozenset[str] = frozenset(
+    {
+        "application/octet-stream",
+        "application/pdf",
+        "application/zip",
+        "application/gzip",
+        "application/x-gzip",
+        "application/wasm",
+        "application/protobuf",
+        "application/x-protobuf",
+        "application/grpc",
+        "application/msgpack",
+        "application/cbor",
+    }
+)
+
+
+def _is_binary_content_type(headers: Mapping[str, str]) -> bool:
+    for k, v in headers.items():
+        if k.lower() == "content-type":
+            mime = v.split(";", 1)[0].strip().lower()
+            if mime == "image/svg+xml":
+                return False
+            if mime.startswith(("image/", "audio/", "video/", "font/")):
+                return True
+            return mime in _BINARY_MIME_TYPES
+    return False
+
+
 def _is_json_content_type(headers: Mapping[str, str]) -> bool:
     for k, v in headers.items():
         if k.lower() == "content-type":
@@ -466,7 +495,8 @@ def _build_stream_response_record(
             }
 
     # 2) UTF-8 lossless per-chunk path (most SSE/NDJSON/API streams)
-    utf8_chunks = _chunks_roundtrip_utf8(raw_chunks) if is_utf8 else None
+    is_binary_ct = _is_binary_content_type(headers)
+    utf8_chunks = _chunks_roundtrip_utf8(raw_chunks) if (is_utf8 and not is_binary_ct) else None
     if utf8_chunks is not None:
         if scrub_enabled and len(utf8_chunks) > 1:
             scrubbed_joined = scrub_text(decoded_joined)
@@ -508,20 +538,29 @@ def _build_buffered_response_record(
 ) -> dict[str, Any]:
     encoding = _encoding_from_headers(headers)
     is_utf8 = _is_utf8_encoding(encoding)
-    decoded = raw_bytes.decode(encoding, errors="replace")
-    is_json, parsed = _try_parse_json(decoded)
+    is_binary_ct = _is_binary_content_type(headers)
 
-    if is_json:
-        body_value: Any = parsed
-        response_dict: dict[str, Any] = {
+    if not raw_bytes:
+        resp_empty: dict[str, Any] = {
             "status": status_code,
             "headers": headers,
-            "body": body_value,
         }
-        return {"response": response_dict}
+        if not _is_json_content_type(headers):
+            resp_empty["body"] = ""
+        return {"response": resp_empty}
 
-    # Preserve non-UTF-8/binary buffered bodies losslessly when no secrets were redacted
-    if not is_utf8 and raw_bytes:
+    is_valid_utf8 = is_utf8 and (_chunks_roundtrip_utf8([raw_bytes]) is not None)
+    if not is_utf8 or not is_valid_utf8 or is_binary_ct:
+        decoded = raw_bytes.decode(encoding, errors="replace")
+        if is_utf8 and not is_valid_utf8:
+            return {
+                "response": {
+                    "status": status_code,
+                    "headers": headers,
+                    "body": "",
+                    "sdk": {"chunks": _encode_base64_chunks([raw_bytes])},
+                }
+            }
         scrubbed = scrub_text(decoded) if scrub_enabled else decoded
         if not scrub_enabled or scrubbed == decoded:
             return {
@@ -542,6 +581,18 @@ def _build_buffered_response_record(
                 },
             }
         }
+
+    decoded = raw_bytes.decode(encoding, errors="replace")
+    is_json, parsed = _try_parse_json(decoded)
+
+    if is_json:
+        body_value: Any = parsed
+        response_dict: dict[str, Any] = {
+            "status": status_code,
+            "headers": headers,
+            "body": body_value,
+        }
+        return {"response": response_dict}
 
     return {
         "response": {
@@ -576,11 +627,11 @@ def _extract_replay_chunks(
     is_json_ct = _is_json_content_type(headers)
     if body is None:
         return [b"null"] if is_json_ct else []
-    if body == "":
-        return []
     if isinstance(body, str):
         if is_json_ct:
             return [_json_dumps(body, ensure_ascii=False).encode(encoding)]
+        if body == "":
+            return []
         return [body.encode(encoding, errors="replace")]
     return [_json_dumps(body, ensure_ascii=False).encode(encoding)]
 

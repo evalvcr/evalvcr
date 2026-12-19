@@ -6,7 +6,7 @@
 import { canonicalJson } from "evalvcr/schemas";
 import { createScorer } from "evalvcr/scorer";
 import type { Scorer } from "evalvcr/types";
-import { extractToolCalls } from "../guard-helpers.js";
+import { extractToolCalls, normalizeToolArgs } from "../guard-helpers.js";
 
 export interface ToolCallSpec {
   name: string;
@@ -38,7 +38,7 @@ export function toolCallAccuracy(options: ToolCallAccuracyOptions = {}): Scorer 
         const idx = actual.findIndex((act, i) => {
           if (used.has(i) || act.name !== exp.name) return false;
           if (!matchArgs || exp.args === undefined) return true;
-          return canonicalJson(act.args) === canonicalJson(exp.args);
+          return canonicalJson(normalizeToolArgs(act.args)) === canonicalJson(normalizeToolArgs(exp.args));
         });
         if (idx !== -1) {
           used.add(idx);

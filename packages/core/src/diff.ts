@@ -71,18 +71,43 @@ export interface FormatDiffOptions {
   compact?: boolean;
 }
 
+function stripVolatileChunkFields(chunks: unknown[]): unknown[] {
+  return chunks.map((item) => {
+    if (
+      typeof item === "object" &&
+      item !== null &&
+      !Array.isArray(item) &&
+      "deltaMs" in item
+    ) {
+      const { deltaMs: _ignoredDeltaMs, ...rest } = item as Record<string, unknown>;
+      return rest;
+    }
+    return item;
+  });
+}
+
 function buildComparableResponse(
   response: CassetteInteractionResponseV1
 ): Record<string, unknown> {
-  const scrubbed = scrubValue(response);
-  if (!scrubbed.mcp) {
-    return scrubbed as unknown as Record<string, unknown>;
+  const scrubbed = scrubValue(response) as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...scrubbed };
+  if (Array.isArray(out.chunks)) {
+    out.chunks = stripVolatileChunkFields(out.chunks);
   }
-  const { id: _ignoredId, ...mcpRest } = scrubbed.mcp;
-  return {
-    ...scrubbed,
-    mcp: mcpRest,
-  };
+  if (out.sdk && typeof out.sdk === "object" && !Array.isArray(out.sdk)) {
+    const sdkRec = out.sdk as Record<string, unknown>;
+    if (Array.isArray(sdkRec.chunks)) {
+      out.sdk = {
+        ...sdkRec,
+        chunks: stripVolatileChunkFields(sdkRec.chunks),
+      };
+    }
+  }
+  if (out.mcp && typeof out.mcp === "object" && !Array.isArray(out.mcp)) {
+    const { id: _ignoredId, ...mcpRest } = out.mcp as Record<string, unknown>;
+    out.mcp = mcpRest;
+  }
+  return out;
 }
 
 function normalizeDiffItems(items: DriftDiffItem[]): CassetteDiffField[] {

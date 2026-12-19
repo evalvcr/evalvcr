@@ -49,7 +49,8 @@ describe("guard-helpers exported utility contracts", () => {
 
     const empty = new Set<string>();
     expect(classifySsrfUrl("mailto:user@example.com", empty)).toBeNull();
-    expect(classifySsrfUrl("ws://127.0.0.1:8080/", empty)).toBeNull();
+    expect(classifySsrfUrl("ws://127.0.0.1:8080/", empty)).toBe("loopback-host");
+    expect(classifySsrfUrl("ws://93.184.216.34:8080/", empty)).toBeNull();
     expect(classifySsrfUrl("http://[invalid", empty)).toBeNull();
     expect(classifySsrfUrl("http://93.184.216.34/", empty)).toBeNull();
     expect(classifySsrfUrl("http://169.254.1.1/", empty)).toBe("private-network");

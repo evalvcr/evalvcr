@@ -625,7 +625,7 @@ function readLocalTextFile(
     );
   }
   try {
-    return readFileSync(absPath, "utf8");
+    return readFileSync(absPath, "utf8").replace(/^\uFEFF/, "");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     throw new McpToolExecutionError(`Unable to read file "${displayPath}": ${msg}`);

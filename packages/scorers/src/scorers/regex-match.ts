@@ -25,7 +25,7 @@ function toText(value: unknown): string {
       return rec.content;
     }
   }
-  return value === undefined ? "" : JSON.stringify(value);
+  return value === undefined || value === null ? "" : JSON.stringify(value);
 }
 
 export function regexMatch(

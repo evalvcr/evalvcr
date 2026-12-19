@@ -6,7 +6,40 @@
 import type { ReportV1 } from "../types.js";
 
 function escapeCell(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]")
+    .replace(/\|/g, "\\|")
+    .replace(/\r\n|\r|\n/g, " ");
+}
+
+function formatInlineCode(value: string, inTableCell = false): string {
+  let singleLine = value.replace(/\r\n|\r|\n/g, " ");
+  if (inTableCell) {
+    singleLine = singleLine.replace(/\|/g, "\\|");
+  }
+  let maxTicks = 0;
+  let current = 0;
+  for (let i = 0; i < singleLine.length; i += 1) {
+    if (singleLine[i] === "`") {
+      current += 1;
+      if (current > maxTicks) {
+        maxTicks = current;
+      }
+    } else {
+      current = 0;
+    }
+  }
+  const fence = "`".repeat(maxTicks + 1);
+  const needsPadding =
+    singleLine.startsWith("`") ||
+    singleLine.endsWith("`") ||
+    (singleLine.length > 0 && singleLine.startsWith(" ") && singleLine.endsWith(" "));
+  return needsPadding ? `${fence} ${singleLine} ${fence}` : `${fence}${singleLine}${fence}`;
 }
 
 export function toMarkdown(report: ReportV1): string {
@@ -18,10 +51,10 @@ export function toMarkdown(report: ReportV1): string {
         : "⚠️";
   const lines: string[] = [];
 
-  lines.push(`## ${statusIcon} evalvcr Report — \`${report.status.toUpperCase()}\``);
+  lines.push(`## ${statusIcon} evalvcr Report — ${formatInlineCode(report.status.toUpperCase())}`);
   lines.push("");
   lines.push(
-    `- **Mode:** \`${report.mode}\` | **Threshold:** \`${report.threshold}\` | **Duration:** \`${report.durationMs}ms\``
+    `- **Mode:** ${formatInlineCode(String(report.mode))} | **Threshold:** ${formatInlineCode(String(report.threshold))} | **Duration:** ${formatInlineCode(`${report.durationMs}ms`)}`
   );
   lines.push(
     `- **Suites:** ${report.summary.suitesPassed}/${report.summary.suitesTotal} passed | **Cases:** ${report.summary.casesPassed}/${report.summary.casesTotal} passed`
@@ -51,7 +84,7 @@ export function toMarkdown(report: ReportV1): string {
     lines.push("| :--- | :--- | :--- | :--- |");
     for (const f of report.findings) {
       lines.push(
-        `| \`${f.severity}\` | \`${escapeCell(f.ruleId)}\` | ${escapeCell(f.message)} | ${escapeCell(f.remediation)} |`
+        `| ${formatInlineCode(String(f.severity), true)} | ${formatInlineCode(String(f.ruleId), true)} | ${escapeCell(f.message)} | ${escapeCell(f.remediation)} |`
       );
     }
     lines.push("");

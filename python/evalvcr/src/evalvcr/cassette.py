@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 
 from evalvcr._version import __version__
 from evalvcr.normalizers import RequestNormalizer, apply_request_normalizers
-from evalvcr.scrub import scrub_text, scrub_value, scrub_value_detailed
+from evalvcr.scrub import scrub_text, scrub_text_detailed, scrub_value, scrub_value_detailed
 
 VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
     {
@@ -42,6 +42,13 @@ VALID_REPORT_STATUSES: frozenset[str] = frozenset({"passed", "failed", "error"})
 
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
 _SANITIZE_RE = re.compile(r"[^a-z0-9._-]+", re.ASCII)
+_WINDOWS_RESERVED_RE = re.compile(
+    r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)",
+    re.ASCII,
+)
+_CASSETTE_NAME_MAX_LEN = 100
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+_MAX_SAFE_INT = 9007199254740991
 _MISSING = object()
 
 
@@ -72,14 +79,38 @@ def _diagnostic_string(value: Any, *, canonical: bool = False) -> str:
         return "[unserializable]"
 
 
+def _slice_centered_around(raw: str, diff_idx: int, max_len: int) -> str:
+    if len(raw) <= max_len:
+        return raw
+    if diff_idx < max_len - 12:
+        return raw[: max_len - 3] + "..."
+    inner_len = max(16, max_len - 6)
+    context_before = inner_len // 3
+    start = max(0, min(diff_idx - context_before, len(raw) - inner_len))
+    end = min(len(raw), start + inner_len)
+    prefix = "..." if start > 0 else ""
+    suffix = "..." if end < len(raw) else ""
+    return f"{prefix}{raw[start:end]}{suffix}"
+
+
+def _format_centered_diff_pair(expected: Any, actual: Any, max_len: int = 80) -> tuple[str, str]:
+    exp_raw = scrub_text(_diagnostic_string(scrub_value(expected)))
+    act_raw = scrub_text(_diagnostic_string(scrub_value(actual)))
+    if len(exp_raw) <= max_len and len(act_raw) <= max_len:
+        return exp_raw, act_raw
+    min_len = min(len(exp_raw), len(act_raw))
+    diff_idx = 0
+    while diff_idx < min_len and exp_raw[diff_idx] == act_raw[diff_idx]:
+        diff_idx += 1
+    return (
+        _slice_centered_around(exp_raw, diff_idx, max_len),
+        _slice_centered_around(act_raw, diff_idx, max_len),
+    )
+
+
 def _format_miss_diff(diff: dict[str, Any]) -> str:
     path = diff.get("path") or "<root>"
-    expected = scrub_text(_diagnostic_string(diff.get("expected")))
-    actual = scrub_text(_diagnostic_string(diff.get("actual")))
-    if len(expected) > 80:
-        expected = expected[:77] + "..."
-    if len(actual) > 80:
-        actual = actual[:77] + "..."
+    expected, actual = _format_centered_diff_pair(diff.get("expected"), diff.get("actual"), 80)
     return f"{path}: expected={expected} actual={actual}"
 
 
@@ -134,10 +165,11 @@ class CassetteDriftError(RuntimeError):
         diffs: list[dict[str, Any]],
         message: str | None = None,
     ) -> None:
-        summary = "; ".join(
-            f"{d['path']}: expected={json.dumps(d.get('expected'))} actual={json.dumps(d.get('actual'))}"
-            for d in diffs[:5]
-        )
+        summary_parts: list[str] = []
+        for d in diffs[:5]:
+            exp_s, act_s = _format_centered_diff_pair(d.get("expected"), d.get("actual"), 160)
+            summary_parts.append(f"{d['path']}: expected={exp_s} actual={act_s}")
+        summary = "; ".join(summary_parts)
         msg = message or (
             f'Cassette strict drift in "{cassette_name}" at seq={seq}: {summary}'
         )
@@ -160,6 +192,29 @@ def _utc_now_iso() -> str:
         .isoformat(timespec="milliseconds")
         .replace("+00:00", "Z")
     )
+
+
+def _utf16_sort_key(key: str) -> bytes:
+    return key.encode("utf-16-be", errors="surrogatepass")
+
+
+def _encode_jcs_string(value: str) -> str:
+    encoded = json.dumps(value, ensure_ascii=False)
+    if _LONE_SURROGATE_RE.search(encoded):
+        encoded = _LONE_SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", encoded)
+    return encoded
+
+
+def _encode_jcs_int(value: int) -> str:
+    if abs(value) > _MAX_SAFE_INT:
+        try:
+            fval = float(value)
+        except OverflowError:
+            return "null"
+        if not math.isfinite(fval):
+            return "null"
+        return _json_stringify_float(fval)
+    return str(value)
 
 
 def _normalize_canonical(value: Any, ancestors: set[int] | None = None) -> Any:
@@ -193,8 +248,10 @@ def _normalize_canonical(value: Any, ancestors: set[int] | None = None) -> Any:
             if isinstance(value, (list, tuple)):
                 return [_normalize_canonical(item, ancestors) for item in value]
             raw_by_str = {str(k): v for k, v in value.items()}
-            return {k: _normalize_canonical(raw_by_str[k], ancestors)
-                    for k in sorted(raw_by_str, key=lambda k: k.encode("utf-16-be"))}
+            return {
+                k: _normalize_canonical(raw_by_str[k], ancestors)
+                for k in sorted(raw_by_str, key=_utf16_sort_key)
+            }
         finally:
             ancestors.remove(identity)
     return None
@@ -258,29 +315,77 @@ class _CanonicalEncoder(json.JSONEncoder):
 
 
 def _encode_canonical(value: Any) -> str:
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
-    if isinstance(value, float):
-        return _json_stringify_float(value)
-    if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
-    if isinstance(value, list):
-        return "[" + ",".join(_encode_canonical(item) for item in value) + "]"
-    if isinstance(value, dict):
-        parts = [
-            _encode_canonical(str(key)) + ":" + _encode_canonical(item)
-            for key, item in value.items()
-        ]
-        return "{" + ",".join(parts) + "}"
-    return "null"
+    """Iterative RFC 8785 JCS serializer immune to deep-nesting RecursionError."""
+    out: list[str] = []
+    ancestors: set[int] = set()
+    # Stack items: (0, value) -> encode value; (1, text) -> literal token; (2, obj_id) -> pop ancestor
+    stack: list[tuple[int, Any]] = [(0, value)]
+    while stack:
+        tag, cur = stack.pop()
+        if tag == 1:
+            out.append(cur)
+            continue
+        if tag == 2:
+            ancestors.discard(cur)
+            continue
+        if cur is None:
+            out.append("null")
+        elif isinstance(cur, bool):
+            out.append("true" if cur else "false")
+        elif isinstance(cur, int):
+            out.append(_encode_jcs_int(cur))
+        elif isinstance(cur, float):
+            if not math.isfinite(cur):
+                out.append("null")
+            elif not cur:
+                out.append("0")
+            else:
+                out.append(_json_stringify_float(cur))
+        elif isinstance(cur, str):
+            out.append(_encode_jcs_string(cur))
+        elif isinstance(cur, datetime):
+            dt = cur if cur.tzinfo is not None else cur.replace(tzinfo=timezone.utc)
+            iso = dt.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace(
+                "+00:00", "Z"
+            )
+            out.append(_encode_jcs_string(iso))
+        elif isinstance(cur, (list, tuple)):
+            obj_id = id(cur)
+            if obj_id in ancestors:
+                out.append('"[CIRCULAR]"')
+                continue
+            ancestors.add(obj_id)
+            out.append("[")
+            stack.append((2, obj_id))
+            stack.append((1, "]"))
+            for idx in range(len(cur) - 1, -1, -1):
+                stack.append((0, cur[idx]))
+                if idx > 0:
+                    stack.append((1, ","))
+        elif isinstance(cur, dict):
+            obj_id = id(cur)
+            if obj_id in ancestors:
+                out.append('"[CIRCULAR]"')
+                continue
+            ancestors.add(obj_id)
+            out.append("{")
+            stack.append((2, obj_id))
+            stack.append((1, "}"))
+            raw_by_str = {str(k): v for k, v in cur.items()}
+            ordered_keys = sorted(raw_by_str, key=_utf16_sort_key)
+            for idx in range(len(ordered_keys) - 1, -1, -1):
+                k = ordered_keys[idx]
+                stack.append((0, raw_by_str[k]))
+                stack.append((1, _encode_jcs_string(k) + ":"))
+                if idx > 0:
+                    stack.append((1, ","))
+        else:
+            out.append("null")
+    return "".join(out)
 
 
 def canonical_json(value: Any) -> str:
-    return _encode_canonical(_normalize_canonical(value))
+    return _encode_canonical(value)
 
 
 def _envelope_from_scrubbed(
@@ -351,8 +456,17 @@ def fingerprint_from_scrubbed(
 
 
 def sanitize_cassette_name(name: str) -> str:
-    cleaned = _SANITIZE_RE.sub("-", name.strip().lower()).strip("-")
-    return cleaned or "default"
+    has_non_ascii = any(ord(ch) > 127 for ch in name)
+    cleaned = _SANITIZE_RE.sub("-", name.strip().lower()).strip("-.")
+    base = cleaned or "default"
+    is_reserved = bool(_WINDOWS_RESERVED_RE.match(base))
+    if is_reserved:
+        base = f"cassette-{base}"
+    if has_non_ascii or is_reserved or len(base) > _CASSETTE_NAME_MAX_LEN:
+        digest = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]
+        prefix = base[: _CASSETTE_NAME_MAX_LEN - 9].rstrip("-.") or "default"
+        return f"{prefix}-{digest}"
+    return base
 
 
 def _diff_side(value: Any, ancestors: dict[int, int]) -> Any:
@@ -451,7 +565,7 @@ def _compare_diff_values(
         act_by_str = {str(k): v for k, v in actual.items()}
         keys = sorted(
             set(exp_by_str.keys()) | set(act_by_str.keys()),
-            key=lambda key: key.encode("utf-16-be"),
+            key=_utf16_sort_key,
         )
         exp_ancestors[id(expected)] = depth
         act_ancestors[id(actual)] = depth
@@ -694,7 +808,10 @@ class CassetteVCR:
                 raise ValueError("Cassette path must not contain null bytes")
             self.cassette_path = Path(raw_path).resolve()
         else:
-            base_dir = Path(cassette_dir).resolve()
+            raw_dir = str(cassette_dir)
+            if "\x00" in raw_dir:
+                raise ValueError("Cassette directory must not contain null bytes")
+            base_dir = Path(raw_dir).resolve()
             safe_stem = sanitize_cassette_name(name)
             candidate = (base_dir / f"{safe_stem}.evalvcr.json").resolve()
             if not candidate.is_relative_to(base_dir):
@@ -731,7 +848,7 @@ class CassetteVCR:
             self._recorded = []
             return
 
-        raw_text = self.cassette_path.read_text(encoding="utf-8")
+        raw_text = self.cassette_path.read_text(encoding="utf-8-sig")
         try:
             parsed = json.loads(raw_text)
         except json.JSONDecodeError as exc:
@@ -1301,6 +1418,25 @@ class CassetteVCR:
         interactions = [copy.deepcopy(item) for item in raw_interactions if isinstance(item, dict)]
         for seq, item in enumerate(interactions):
             item["seq"] = seq
+        cassette_name = self.name
+        cassette_metadata = self.metadata
+        redacted_count = self._total_redacted_count
+        rules_applied = list(self._rules_applied)
+        if self.scrub_enabled:
+            name_res = scrub_text_detailed(self.name)
+            cassette_name = name_res.text
+            redacted_count += name_res.redacted_count
+            for rule in name_res.rules_applied:
+                if rule not in rules_applied:
+                    rules_applied.append(rule)
+            if self.metadata is not None:
+                meta_res = scrub_value_detailed(self.metadata, "metadata")
+                cassette_metadata = meta_res.value
+                redacted_count += meta_res.redacted_count
+                for rule in meta_res.rules_applied:
+                    if rule not in rules_applied:
+                        rules_applied.append(rule)
+
         cassette: dict[str, Any] = {
             "schemaVersion": "evalvcr.cassette.v1",
             "id": (
@@ -1308,7 +1444,7 @@ class CassetteVCR:
                 if self._loaded_cassette is not None
                 else str(uuid.uuid4())
             ),
-            "name": self.name,
+            "name": cassette_name,
             "createdAt": (
                 self._loaded_cassette["createdAt"]
                 if self._loaded_cassette is not None
@@ -1322,13 +1458,13 @@ class CassetteVCR:
             },
             "scrubbing": {
                 "enabled": self.scrub_enabled,
-                "redactedCount": self._total_redacted_count,
-                "rulesApplied": list(self._rules_applied),
+                "redactedCount": redacted_count,
+                "rulesApplied": rules_applied,
             },
             "interactions": list(interactions),
         }
-        if self.metadata is not None:
-            cassette["metadata"] = self.metadata
+        if cassette_metadata is not None:
+            cassette["metadata"] = cassette_metadata
         return cassette
 
     def get_stats(self) -> dict[str, Any]:

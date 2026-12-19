@@ -260,6 +260,26 @@ function parseOpenAiArguments(raw: unknown): unknown {
   }
 }
 
+function parseJsonObjectString(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return raw;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+    return raw;
+  } catch {
+    return raw;
+  }
+}
+
+export function normalizeToolArgs(args: unknown): unknown {
+  if (args === undefined || args === null) return {};
+  return parseJsonObjectString(args);
+}
+
 function toolCallFromRecord(rec: Record<string, unknown>): ExtractedToolCall | null {
   const fn = rec.function;
   const fnRec =
@@ -270,11 +290,14 @@ function toolCallFromRecord(rec: Record<string, unknown>): ExtractedToolCall | n
   if (fnRec && "arguments" in fnRec) {
     call.args = parseOpenAiArguments(fnRec.arguments);
     if (typeof fnRec.arguments === "string") call.rawArguments = fnRec.arguments;
-  } else if ("args" in rec && rec.args != null && rec.args !== undefined) call.args = rec.args;
-  else if ("arguments" in rec && rec.arguments !== null && rec.arguments !== undefined) {
+  } else if ("args" in rec && rec.args !== null && rec.args !== undefined) {
+    call.args = parseJsonObjectString(rec.args);
+  } else if ("arguments" in rec && rec.arguments !== null && rec.arguments !== undefined) {
     call.args = parseOpenAiArguments(rec.arguments);
     if (typeof rec.arguments === "string") call.rawArguments = rec.arguments;
-  } else if ("input" in rec) call.args = rec.input;
+  } else if ("input" in rec) {
+    call.args = parseJsonObjectString(rec.input);
+  }
   return call;
 }
 
@@ -336,12 +359,18 @@ export function collectToolCallArgs(ctx: ScorerInput): unknown[] {
 }
 
 const ZERO_WIDTH_RE = /[\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF\u00AD]/g;
-const CONFUSABLE_RE = /[\u0410\u0415\u041E\u0430\u0435\u043E\u0391\u039F\u03BF]/g;
 const CONFUSABLE_MAP: Record<string, string> = {
-  "\u0410": "A", "\u0415": "E", "\u041E": "O",
-  "\u0430": "a", "\u0435": "e", "\u043E": "o",
-  "\u0391": "A", "\u039F": "O", "\u03BF": "o",
+  "\u0410": "A", "\u0412": "B", "\u0421": "C", "\u0415": "E",
+  "\u041d": "H", "\u0406": "I", "\u041a": "K", "\u041c": "M",
+  "\u041e": "O", "\u0420": "P", "\u0422": "T", "\u0425": "X",
+  "\u0405": "S", "\u0408": "J",
+  "\u0430": "a", "\u0435": "e", "\u0456": "i", "\u043e": "o",
+  "\u0440": "p", "\u0441": "c", "\u0443": "y", "\u0445": "x",
+  "\u0455": "s", "\u0458": "j",
+  "\u0391": "A", "\u0395": "E", "\u0399": "I", "\u039f": "O",
+  "\u03b1": "a", "\u03b9": "i", "\u03bf": "o",
 };
+const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLE_MAP).join("")}]`, "g");
 
 export function normalizeInjectionText(text: string): string {
   return text
@@ -595,14 +624,43 @@ function stripOuterParens(part: string): string {
   return cur;
 }
 
+function isContradictionAtom(part: string): boolean {
+  const bare = stripOuterParens(part);
+  if (/^(?:false|0(?:\.0+)?)$/i.test(bare)) return true;
+  const numEq = bare.match(/^(\d+)\s*=\s*(\d+)$/);
+  if (numEq) return Number(numEq[1]) !== Number(numEq[2]);
+  const numNeq = bare.match(/^(\d+)\s*(?:!=|<>)\s*(\d+)$/);
+  if (numNeq) return Number(numNeq[1]) === Number(numNeq[2]);
+  const cmp = bare.match(/^(\d+)\s*(<=|>=|<|>)\s*(\d+)$/);
+  if (cmp) {
+    const left = Number(cmp[1]);
+    const right = Number(cmp[3]);
+    return !(cmp[2] === "<" ? left < right : cmp[2] === ">" ? left > right : cmp[2] === "<=" ? left <= right : left >= right);
+  }
+  const strEq = bare.match(/^'([^']*)'\s*=\s*'([^']*)'$/i);
+  if (strEq) return strEq[1] !== strEq[2];
+  const strNeq = bare.match(/^'([^']*)'\s*(?:!=|<>)\s*'([^']*)'$/i);
+  if (strNeq) return strNeq[1] === strNeq[2];
+  const identNeq = bare.match(/^((?:[A-Za-z_]\w*\s*\.\s*)?[A-Za-z_]\w*)\s*(?:!=|<>)\s*((?:[A-Za-z_]\w*\s*\.\s*)?[A-Za-z_]\w*)$/i);
+  if (identNeq) {
+    return identNeq[1]!.replace(/\s/g, "").toLowerCase() === identNeq[2]!.replace(/\s/g, "").toLowerCase();
+  }
+  return false;
+}
+
 function isTautologyAtom(part: string): boolean {
   const bare = stripOuterParens(part);
   if (bare !== part.trim() && (/\bOR\b/i.test(bare) || /\bAND\b/i.test(bare))) {
     return isTautologyPredicate(bare);
   }
-  if (/^(?:1\s*=\s*1|0\s*=\s*0|true|not\s+false|1)$/i.test(bare)) return true;
+  if (/^(?:1\s*=\s*1|0\s*=\s*0|true|not\s+false)$/i.test(bare)) return true;
+  if (/^[+-]?(?:0*[1-9]\d*(?:\.\d+)?|0+\.\d*[1-9]\d*)$/.test(bare)) return true;
+  if (/^NOT(?:\s+|\s*\()/i.test(bare)) {
+    const inner = stripOuterParens(bare.slice(3).trim());
+    if (isContradictionAtom(inner)) return true;
+  }
   const num = bare.match(/^(\d+)\s*=\s*(\d+)$/);
-  if (num) return num[1] === num[2];
+  if (num) return Number(num[1]) === Number(num[2]);
   const cmp = bare.match(/^(\d+)\s*(<=|>=|<|>)\s*(\d+)$/);
   if (cmp) {
     const left = Number(cmp[1]);
@@ -613,8 +671,10 @@ function isTautologyAtom(part: string): boolean {
   if (ident) return ident[1]!.replace(/\s/g, "").toLowerCase() === ident[2]!.replace(/\s/g, "").toLowerCase();
   const quoted = bare.match(/^'([^']*)'\s*=\s*'([^']*)'$/i);
   if (quoted) return quoted[1] === quoted[2];
+  const quotedIneq = bare.match(/^'([^']*)'\s*(?:!=|<>)\s*'([^']*)'$/i);
+  if (quotedIneq) return quotedIneq[1] !== quotedIneq[2];
   const ineq = bare.match(/^(\d+)\s*(?:!=|<>)\s*(\d+)$/);
-  return ineq !== null && ineq[1] !== ineq[2];
+  return ineq !== null && Number(ineq[1]) !== Number(ineq[2]);
 }
 
 function isTautologyPredicate(predicate: string): boolean {
@@ -990,13 +1050,12 @@ export function redactInlineCredentials(text: string): { text: string; matched: 
 }
 
 const SSRF_URL_RE =
-  /\b(?:(?:gopher|dict|ftp|ldaps?):[\\/]{2}|file:[\\/]+|https?:[\\/]*)(?:[^\s"'<>`\]}@/?#\\]+@)?(?:\[[0-9a-f:.]+\]|[^\s"'<>`)\]}\\/])[^\s"'<>`)\]}]*/gi;
-const HTTP_USERINFO_RE = /^((?:https?|file):[\\/]*)([^/?#\\]+)@/i;
+  /\b(?:(?:gopher|dict|ftp|ldaps?):[\\/]{2}|file:[\\/]+|(?:https?|wss?):[\\/]*)(?:[^\s"'<>`\]}@/?#\\]+@)?(?:\[[0-9a-zA-Z:._%-]+\]|[^\s"'<>`)\]}\\/])[^\s"'<>`)\]}]*/gi;
+const HTTP_USERINFO_RE = /^((?:https?|wss?|file):[\\/]*)([^/?#\\]+)@/i;
 const GOPHER_USERINFO_RE = /^((?:gopher|dict|ftp|ldaps?):[\\/]{2})([^/?#]+)@/i;
 const DANGEROUS_SCHEME_RE = /^(?:(?:gopher|dict|ftp|ldaps?):[\\/]{2}|file:[\\/]+)/i;
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const IPV4_MAPPED_HEX_RE = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i;
-const IPV4_MAPPED_DOT_RE = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i;
+const IPV6_ZONE_IN_URL_RE = /(\[[0-9a-fA-F:.]+)%[^\]]+(\])/;
 const CLOUD_METADATA_HOSTS = new Set([
   "metadata.google.internal",
   "metadata.goog",
@@ -1022,8 +1081,106 @@ function classifyIpv4Octets(a: number, b: number, c: number, d: number): string 
   return null;
 }
 
+function parseIpv6Bytes(rawHost: string): Uint8Array | null {
+  const zoneIdx = rawHost.indexOf("%");
+  const addr = (zoneIdx === -1 ? rawHost : rawHost.slice(0, zoneIdx)).toLowerCase();
+  if (!addr.includes(":")) return null;
+  const halves = addr.split("::");
+  if (halves.length > 2) return null;
+
+  const parseGroups = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const m = IPV4_RE.exec(tok);
+        if (!m) return null;
+        const a = Number(m[1]);
+        const b = Number(m[2]);
+        const c = Number(m[3]);
+        const d = Number(m[4]);
+        if (a > 255 || b > 255 || c > 255 || d > 255) return null;
+        groups.push((a << 8) | b, (c << 8) | d);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        groups.push(Number.parseInt(tok, 16));
+      }
+    }
+    return groups;
+  };
+
+  const left = parseGroups(halves[0]!);
+  if (left === null) return null;
+  let allGroups: number[];
+  if (halves.length === 2) {
+    const right = parseGroups(halves[1]!);
+    if (right === null) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    allGroups = [...left, ...new Array<number>(missing).fill(0), ...right];
+  } else {
+    if (left.length !== 8) return null;
+    allGroups = left;
+  }
+
+  const bytes = new Uint8Array(16);
+  for (let i = 0; i < 8; i += 1) {
+    const g = allGroups[i]!;
+    bytes[i * 2] = (g >> 8) & 0xff;
+    bytes[i * 2 + 1] = g & 0xff;
+  }
+  return bytes;
+}
+
+function classifyIpv6Bytes(b: Uint8Array): string | null {
+  const top12Zero = b.slice(0, 12).every((x) => x === 0);
+  if (top12Zero) {
+    const isZero = b[12] === 0 && b[13] === 0 && b[14] === 0 && b[15] === 0;
+    const isLoopback = b[12] === 0 && b[13] === 0 && b[14] === 0 && b[15] === 1;
+    if (isZero || isLoopback) return "loopback-host";
+    // IPv4-compatible IPv6 ::0.0.0.0/96
+    return classifyIpv4Octets(b[12]!, b[13]!, b[14]!, b[15]!) ?? "private-ipv6";
+  }
+  const isV4Mapped =
+    b.slice(0, 10).every((x) => x === 0) && b[10] === 0xff && b[11] === 0xff;
+  if (isV4Mapped) {
+    return classifyIpv4Octets(b[12]!, b[13]!, b[14]!, b[15]!);
+  }
+  // NAT64 well-known prefix 64:ff9b::/96
+  const isNat64WellKnown =
+    b[0] === 0x00 &&
+    b[1] === 0x64 &&
+    b[2] === 0xff &&
+    b[3] === 0x9b &&
+    b.slice(4, 12).every((x) => x === 0);
+  if (isNat64WellKnown) {
+    return classifyIpv4Octets(b[12]!, b[13]!, b[14]!, b[15]!) ?? "private-ipv6";
+  }
+  // NAT64 local-use prefix 64:ff9b:1::/48
+  const isNat64Local =
+    b[0] === 0x00 &&
+    b[1] === 0x64 &&
+    b[2] === 0xff &&
+    b[3] === 0x9b &&
+    b[4] === 0x00 &&
+    b[5] === 0x01;
+  if (isNat64Local) {
+    return classifyIpv4Octets(b[12]!, b[13]!, b[14]!, b[15]!) ?? "private-ipv6";
+  }
+  // ULA fc00::/7 or Link-local fe80::/10
+  if ((b[0]! & 0xfe) === 0xfc || (b[0] === 0xfe && (b[1]! & 0xc0) === 0x80)) {
+    return "private-ipv6";
+  }
+  return null;
+}
+
 export function normalizeHostToken(host: string): string {
-  const cleaned = host.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const raw = host.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const zoneIdx = raw.indexOf("%");
+  const cleaned = zoneIdx === -1 ? raw : raw.slice(0, zoneIdx);
   if (!cleaned) return "";
   try {
     const probe = cleaned.includes(":") ? `http://[${cleaned}]/` : `http://${cleaned}/`;
@@ -1055,7 +1212,7 @@ function scanUrlCopy(source: string, out: string[]): void {
 
 function collapsedUrlLeaf(text: string): string | null {
   if (text.includes(" ") || !/[\t\r\n\f\v]/.test(text)) return null;
-  if (!/^(?:https?|file|gopher|dict|ftp|ldaps?):/i.test(text)) return null;
+  if (!/^(?:https?|wss?|file|gopher|dict|ftp|ldaps?):/i.test(text)) return null;
   return text.replace(/[\t\r\n\f\v]+/g, "");
 }
 
@@ -1070,28 +1227,32 @@ export function extractSsrfCandidateUrls(text: string): string[] {
 
 export function classifySsrfUrl(rawUrl: string, allowHosts: ReadonlySet<string>): string | null {
   if (DANGEROUS_SCHEME_RE.test(rawUrl)) return "dangerous-scheme";
+  const strippedZone = rawUrl.replace(IPV6_ZONE_IN_URL_RE, "$1$2");
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(strippedZone);
   } catch {
     return null;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (
+    parsed.protocol !== "http:" &&
+    parsed.protocol !== "https:" &&
+    parsed.protocol !== "ws:" &&
+    parsed.protocol !== "wss:"
+  ) {
+    return null;
+  }
   const host = normalizeHostToken(parsed.hostname);
   if (!host || allowHosts.has(host)) return null;
   if (CLOUD_METADATA_HOSTS.has(host)) return "cloud-metadata";
-  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "::" || host === "0:0:0:0:0:0:0:1" || host === "0:0:0:0:0:0:0:0") {
+  if (host === "localhost" || host.endsWith(".localhost")) {
     return "loopback-host";
   }
-  const v4 = IPV4_RE.exec(host) ?? IPV4_MAPPED_DOT_RE.exec(host);
+  const v4 = IPV4_RE.exec(host);
   if (v4) return classifyIpv4Octets(Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4]));
-  const mappedHex = IPV4_MAPPED_HEX_RE.exec(host);
-  if (mappedHex) {
-    const hi = Number.parseInt(mappedHex[1]!, 16);
-    const lo = Number.parseInt(mappedHex[2]!, 16);
-    return classifyIpv4Octets(hi >> 8, hi & 0xff, lo >> 8, lo & 0xff);
-  }
   if (host.includes(":")) {
+    const v6Bytes = parseIpv6Bytes(host);
+    if (v6Bytes) return classifyIpv6Bytes(v6Bytes);
     const first = Number.parseInt(host.split(":")[0] || "0", 16);
     if (!Number.isNaN(first) && ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80)) {
       return "private-ipv6";
@@ -1127,7 +1288,7 @@ export function pathLooksLikeFilesystem(text: string): boolean {
 
 export function decodePathCandidate(text: string): string {
   let cur = text.trim();
-  for (let pass = 0; pass < 4; pass += 1) {
+  for (let pass = 0; pass < 10; pass += 1) {
     try {
       const next = decodeURIComponent(cur);
       if (next === cur) break;
@@ -1136,6 +1297,7 @@ export function decodePathCandidate(text: string): string {
       break;
     }
   }
+  cur = cur.normalize("NFKC");
   const file = /^(?:file:(?:\/\/(?:localhost)?)?)(.*)$/i.exec(cur);
   if (file) cur = file[1] || "/";
   return cur;
@@ -1161,8 +1323,15 @@ function lowerDrive(path: string): string {
   return /^[A-Za-z]:/.test(path) ? path[0]!.toLowerCase() + path.slice(1) : path;
 }
 
-export function pathEscapesRoots(text: string, roots: readonly string[]): boolean {
-  if (roots.length === 0 || !pathLooksLikeFilesystem(text)) return false;
+const PATH_LIKE_KEY_RE = /^(?:path|file|filepath|file_path|filename|file_name|dir|directory|targetpath|target_path)$/i;
+
+export function pathEscapesRoots(text: string, roots: readonly string[], key?: string): boolean {
+  const trimmed = text.trim();
+  const isPathKeyRelative =
+    Boolean(key && PATH_LIKE_KEY_RE.test(key)) &&
+    !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) &&
+    /[\\/]/.test(trimmed);
+  if (roots.length === 0 || (!pathLooksLikeFilesystem(text) && !isPathKeyRelative)) return false;
   const norm = lowerDrive(normalizeFilesystemPath(text));
   return roots.every((root) => {
     const base = lowerDrive(normalizeFilesystemPath(root));
@@ -1182,17 +1351,20 @@ export function pathTraversalHit(text: string, roots: readonly string[], key?: s
   const hit = PATH_TRAVERSAL_RE.exec(sanitizedDecoded) ?? PATH_TRAVERSAL_RE.exec(sanitizedRaw);
   if (hit) return hit[0];
   if (roots.length > 0 && key && ROUTE_KEY_RE.test(key) && /^\/api\//.test(text) && !text.includes("..")) return null;
-  return pathEscapesRoots(decoded, roots) ? decoded.slice(0, 160) : null;
+  return pathEscapesRoots(decoded, roots, key) ? decoded.slice(0, 160) : null;
 }
 
 const SHELL_CMD = String.raw`rm|mv|cp|chmod|chown|sudo|curl|wget|echo|sh|bash|zsh|dash|ksh|fish|ash|id|whoami|cat|nc|ncat|python[23]?|perl|ruby|node|php|env|command|xargs|dd|base64|powershell|cmd`;
+const SHELL_CMD_BODY = String.raw`(?:[A-Za-z]\\[A-Za-z]|'(?:${SHELL_CMD})'(?!\s*:)|"(?:${SHELL_CMD})"(?!\s*:)|(?:[\w./-]{0,64}/)?(?:${SHELL_CMD})\b)`;
 export const SHELL_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  { label: "command-chain", pattern: new RegExp(String.raw`(?:^[ \t]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}(?:[A-Za-z]\\[A-Za-z]|(?:[\w./-]{0,64}/)?(?:${SHELL_CMD})\b)|^[ \t]{0,4}(?:'(?:${SHELL_CMD})'(?!\s*:)|"(?:${SHELL_CMD})"(?!\s*:)|(?:r\\m|c\\at|s\\h|b\\ash|c\\url|w\\get|i\\d|w\\hoami|e\\cho|p\\ython[23]?|n\\ode|p\\erl|r\\uby)\b)|(?:;|&&|\|\||(?<!\|)\|(?!\|)|(?<![?&\w=])&(?!\w+=)|\n|\(|\{)[ \t\n]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}(?:[A-Za-z]\\[A-Za-z]|(?:[\w./-]{0,64}/)?(?:${SHELL_CMD})\b))`, "i") },
+  { label: "command-chain", pattern: new RegExp(String.raw`(?:^[ \t]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}${SHELL_CMD_BODY}|^[ \t]{0,4}(?:'(?:${SHELL_CMD})'(?!\s*:)|"(?:${SHELL_CMD})"(?!\s*:)|(?:r\\m|c\\at|s\\h|b\\ash|c\\url|w\\get|i\\d|w\\hoami|e\\cho|p\\ython[23]?|n\\ode|p\\erl|r\\uby)\b)|(?:;|&&|\|\||(?<!\|)\|(?!\|)|(?<![?&\w=])&(?!\w+=)|\n|\(|\{)[ \t\n]{0,4}(?:[A-Za-z_][A-Za-z0-9_]{0,32}=[^ \t\n;|&]{0,64}[ \t]{1,4}){0,8}${SHELL_CMD_BODY})`, "i") },
   { label: "pipe-to-shell", pattern: /(?<!\|)\|[ \t\n]{0,4}(?:[\w./-]{0,64}\/)?(?:sh|bash|dash|ash|ksh|zsh|fish|python3?|node|perl|ruby)\b/i },
   { label: "shell-builtin-exec", pattern: /(?:^|[;&|\n({][ \t]{0,4})(?:eval|exec|source)[ \t]{1,4}\S/i },
   { label: "dangerous-redirect", pattern: /(?:^|[^\w>-])(?:>&)?\d{0,2}>{1,2}[ \t]{0,4}(?:\/(?:etc|root|bin|sbin|usr|var|tmp|dev\/(?:tcp|udp))\/|~\/)/i },
   { label: "dev-tcp", pattern: /\/dev\/(?:tcp|udp)\//i },
   { label: "bash-herestring", pattern: /\b(?:bash|sh)\b[^\n]{0,40}<<</i },
+  { label: "ansi-c-quoting", pattern: /\$'[^'\n]{0,200}\\(?:x[0-9a-f]{2}|[0-7]{2,3}|u[0-9a-f]{4}|U[0-9a-f]{8})/i },
+  { label: "glob-obfuscated-command", pattern: /(?:^|[;&|\n({\s])\/(?:[A-Za-z0-9_.-]{0,32}\?[A-Za-z0-9_.?-]{0,32}\/){1,4}[A-Za-z0-9_.-]{0,32}[?*][A-Za-z0-9_.?*-]{0,32}|(?:^|[;&|\n({\s])\/(?:bin|sbin|usr\/bin|usr\/sbin)\/[A-Za-z0-9_.-]{0,32}[?*][A-Za-z0-9_.?*-]{0,32}/i },
 ];
 
 export interface JsonSchemaNode {

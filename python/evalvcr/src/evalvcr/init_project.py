@@ -173,16 +173,29 @@ def init_project(
         raise ValueError(f"Init target path is not a directory: {directory}")
     root.mkdir(parents=True, exist_ok=True)
 
+    next_steps: list[str] = []
+    if root != Path(".").resolve():
+        raw_dir = str(directory)
+        if any(ch.isspace() for ch in raw_dir):
+            escaped = raw_dir.replace('"', '\\"')
+            cd_step = f'cd "{escaped}"'
+        else:
+            cd_step = f"cd {raw_dir}"
+        next_steps.append(cd_step)
+    next_steps.extend(
+        [
+            "python -m evalvcr run ./evals --mode auto",
+            "python -m evalvcr run ./evals --mode strict --fail-on error",
+        ]
+    )
+
     result: dict[str, Any] = {
         "rootDir": str(root),
         "runtime": "python",
         "created": [],
         "updated": [],
         "skipped": [],
-        "nextSteps": [
-            "python -m evalvcr run ./evals --mode auto",
-            "python -m evalvcr run ./evals --mode strict --fail-on error",
-        ],
+        "nextSteps": next_steps,
     }
 
     _write_scaffold_file(root, "evals/agent_eval.py", STARTER_EVAL_PY, force=force, result=result)

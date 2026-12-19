@@ -555,8 +555,23 @@ export async function runEvals(
   let totalCostUsd = 0;
   let trialsTotal = 0;
 
+  const preparedSuites: Array<{
+    suite: RegisteredEvalSuite;
+    suiteThreshold: number;
+    suiteMode: VCRMode;
+    suiteCassetteDir: string;
+    trialCount: number;
+    suiteFile: string;
+    rawCasesLength: number;
+    selectedCases: Array<{ tc: EvalCaseData<unknown, unknown>; rawIndex: number; caseName: string }>;
+  }> = [];
+
+  const seenCassettePaths = new Map<
+    string,
+    { suite: string; caseName: string; explicit: boolean; mode: VCRMode }
+  >();
+
   for (const suite of selectedSuites) {
-    const suiteStart = performance.now();
     const suiteThreshold =
       options.threshold ?? suite.options.scoreThreshold ?? defaultThreshold;
     const suiteMode = options.modeExplicit ? mode : (suite.options.mode ?? mode);
@@ -565,28 +580,107 @@ export async function runEvals(
       : (suite.options.cassetteDir ?? cassetteDir);
     const trialCount = Math.max(1, Math.floor(suite.options.trialCount ?? 1));
     const suiteFile = suite.file ?? "inline";
-
     const rawCases = loadedCases.get(suite.id) ?? [];
 
-    const nonSkippedCases = rawCases.filter((c) => !c.skip);
-    const hasOnlyCase = nonSkippedCases.some((c) => c.only === true);
+    const indexedCases = rawCases.map((tc, rawIndex) => ({ tc, rawIndex }));
+    const nonSkippedCases = indexedCases.filter(({ tc }) => !tc.skip);
+    const hasOnlyCase = nonSkippedCases.some(({ tc }) => tc.only === true);
     const onlyCases = hasOnlyCase
-      ? nonSkippedCases.filter((c) => c.only === true)
+      ? nonSkippedCases.filter(({ tc }) => tc.only === true)
       : nonSkippedCases;
-    const selectedCases = filter
+    const filteredCases = filter
       ? onlyCases.filter(
-          (c) =>
+          ({ tc }) =>
             suite.name.toLowerCase().includes(filter) ||
-            (c.name ?? "").toLowerCase().includes(filter)
+            (tc.name ?? "").toLowerCase().includes(filter)
         )
       : onlyCases;
+
+    const seenCaseNames = new Set<string>();
+    const selectedCases = filteredCases.map(({ tc, rawIndex }) => {
+      const caseName = tc.name ?? `case-${rawIndex + 1}`;
+      if (seenCaseNames.has(caseName)) {
+        throw new EvalVCRInputError(
+          `Duplicate eval case name "${caseName}" in suite "${suite.name}". Case names must be unique to avoid cassette collisions.`
+        );
+      }
+      seenCaseNames.add(caseName);
+
+      const caseNamePart = sanitizeCassetteName(caseName);
+      let cassetteBase =
+        tc.cassette ??
+        suite.options.cassette ??
+        `${suite.name}--${caseName}`;
+      if (!tc.cassette && !suite.options.cassette && rawCases.length > 1) {
+        cassetteBase = `${suite.name}--${caseNamePart}`;
+      } else if (!tc.cassette && suite.options.cassette && rawCases.length > 1) {
+        cassetteBase = `${suite.options.cassette}--${caseNamePart}`;
+      }
+      const explicit = typeof tc.cassette === "string" && tc.cassette.length > 0;
+      for (let trialIndex = 0; trialIndex < trialCount; trialIndex += 1) {
+        const cassetteName =
+          trialCount > 1
+            ? `${cassetteBase}-trial-${trialIndex + 1}`
+            : cassetteBase;
+        const sanitized = sanitizeCassetteName(cassetteName);
+        const resolvedPath = resolve(suiteCassetteDir, `${sanitized}.evalvcr.json`);
+        const pathKey =
+          process.platform === "win32" ? resolvedPath.toLowerCase() : resolvedPath;
+        const prev = seenCassettePaths.get(pathKey);
+        if (prev) {
+          const allowSharedReadOnly =
+            prev.explicit &&
+            explicit &&
+            prev.mode !== "record" &&
+            prev.mode !== "auto" &&
+            suiteMode !== "record" &&
+            suiteMode !== "auto";
+          if (!allowSharedReadOnly) {
+            throw new EvalVCRInputError(
+              `Colliding cassette path "${sanitized}.evalvcr.json" between "${prev.suite} / ${prev.caseName}" and "${suite.name} / ${caseName}". Use distinct case or cassette names.`
+            );
+          }
+        } else {
+          seenCassettePaths.set(pathKey, {
+            suite: suite.name,
+            caseName,
+            explicit,
+            mode: suiteMode,
+          });
+        }
+      }
+      return { tc, rawIndex, caseName };
+    });
+
+    preparedSuites.push({
+      suite,
+      suiteThreshold,
+      suiteMode,
+      suiteCassetteDir,
+      trialCount,
+      suiteFile,
+      rawCasesLength: rawCases.length,
+      selectedCases,
+    });
+  }
+
+  for (const prepared of preparedSuites) {
+    const {
+      suite,
+      suiteThreshold,
+      suiteMode,
+      suiteCassetteDir,
+      trialCount,
+      suiteFile,
+      rawCasesLength,
+      selectedCases,
+    } = prepared;
+    const suiteStart = performance.now();
 
     const reportCases: ReportCaseV1[] = [];
 
     for (let caseIdx = 0; caseIdx < selectedCases.length; caseIdx += 1) {
-      const tc = selectedCases[caseIdx];
-      const rawIndex = rawCases.indexOf(tc);
-      const caseName = tc.name ?? `case-${rawIndex + 1}`;
+      const { tc, rawIndex, caseName } = selectedCases[caseIdx];
       const caseId = sanitizeCassetteName(`${suite.id}-${caseName}-${rawIndex + 1}`);
       const caseStart = performance.now();
       const trials: ReportTrialV1[] = [];
@@ -603,13 +697,13 @@ export async function runEvals(
         if (
           !tc.cassette &&
           !suite.options.cassette &&
-          rawCases.length > 1
+          rawCasesLength > 1
         ) {
           cassetteBase = `${suite.name}--${caseNamePart}`;
         } else if (
           !tc.cassette &&
           suite.options.cassette &&
-          rawCases.length > 1
+          rawCasesLength > 1
         ) {
           cassetteBase = `${suite.options.cassette}--${caseNamePart}`;
         }

@@ -202,7 +202,13 @@ function parseCliArgs(argv: string[]): ParsedArgs {
         throw new EvalVCRInputError(`Unknown option: --${key}`);
       }
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) {
+      const isNegativeNumber =
+        typeof next === "string" && /^-(?:\d+(?:\.\d+)?|\.\d+)$/.test(next);
+      if (
+        next === undefined ||
+        (next.startsWith("-") &&
+          !(isNegativeNumber && (key === "threshold" || key === "port")))
+      ) {
         throw new EvalVCRInputError(`Missing value for --${key}`);
       }
       flags.set(key, next);
@@ -235,13 +241,31 @@ function getStringFlag(
   return typeof v === "string" ? v : undefined;
 }
 
+function normalizeComparablePath(filePath: string): string {
+  if (process.platform !== "win32") {
+    return filePath;
+  }
+  const normalized = filePath
+    .split(/[\\/]+/)
+    .map((segment, idx) => {
+      if (idx === 0 && /^[a-zA-Z]:$/.test(segment)) {
+        return segment;
+      }
+      if (segment === "" || segment === "." || segment === "..") {
+        return segment;
+      }
+      return segment.replace(/[. ]+$/g, "");
+    })
+    .join("\\");
+  return normalized.toLowerCase();
+}
+
 function isSameTargetFile(sourcePath: string, outputPath: string): boolean {
   const srcResolved = resolveReal(sourcePath);
   const outResolved = resolveReal(outputPath);
   const samePath =
-    process.platform === "win32"
-      ? srcResolved.toLowerCase() === outResolved.toLowerCase()
-      : srcResolved === outResolved;
+    normalizeComparablePath(srcResolved) === normalizeComparablePath(outResolved) ||
+    normalizeComparablePath(resolve(sourcePath)) === normalizeComparablePath(resolve(outputPath));
   if (samePath) {
     return true;
   }
@@ -278,6 +302,7 @@ function writeOutput(
     const abs = resolve(outputPath);
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, text, "utf8");
+    return;
   }
   process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
 }
@@ -290,7 +315,7 @@ function readJsonFileStrict(rawPath: string): unknown {
   if (statSync(abs).isDirectory()) {
     throw new EvalVCRInputError(`Expected a file but got directory: ${rawPath}`);
   }
-  const content = readFileSync(abs, "utf8");
+  const content = readFileSync(abs, "utf8").replace(/^\uFEFF/, "");
   try {
     return JSON.parse(content) as unknown;
   } catch (err) {
@@ -413,6 +438,11 @@ function handleInit(
   positionals: string[],
   flags: Map<string, string | boolean>
 ): number {
+  if (positionals.length > 1) {
+    throw new EvalVCRInputError(
+      `Unexpected argument "${positionals[1]}" for init. Usage: evalvcr init [dir]`
+    );
+  }
   const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
   if (fmtRaw !== "pretty" && fmtRaw !== "json") {
     throw new EvalVCRInputError(
@@ -453,6 +483,11 @@ function handleMigrateEvalite(
   positionals: string[],
   flags: Map<string, string | boolean>
 ): number {
+  if (positionals.length > 1) {
+    throw new EvalVCRInputError(
+      `Unexpected argument "${positionals[1]}" for migrate-evalite. Usage: evalvcr migrate-evalite [dir]`
+    );
+  }
   const dir = positionals[0] ?? ".";
   const write = flags.get("write") === true && flags.get("dry-run") !== true;
   const native = flags.get("native") === true;
@@ -573,6 +608,11 @@ function handleInspect(
   positionals: string[],
   flags: Map<string, string | boolean>
 ): number {
+  if (positionals.length > 1) {
+    throw new EvalVCRInputError(
+      `Unexpected argument "${positionals[1]}" for inspect. Usage: evalvcr inspect <file.json>`
+    );
+  }
   const target = positionals[0];
   if (!target) {
     throw new EvalVCRInputError(
@@ -791,7 +831,7 @@ function handleScrub(
   for (const file of files) {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+      parsed = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as unknown;
     } catch (err) {
       throw new EvalVCRInputError(
         `Malformed JSON in "${file}": ${err instanceof Error ? err.message : String(err)}`
@@ -873,6 +913,11 @@ function handleExport(
   positionals: string[],
   flags: Map<string, string | boolean>
 ): number {
+  if (positionals.length > 1) {
+    throw new EvalVCRInputError(
+      `Unexpected argument "${positionals[1]}" for export. Usage: evalvcr export <report.json> --format sarif|markdown|json|junit`
+    );
+  }
   const target = positionals[0];
   if (!target) {
     throw new EvalVCRInputError(

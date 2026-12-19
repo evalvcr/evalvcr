@@ -319,7 +319,7 @@ describe("ssrfUrlGuard, pathTraversalGuard, mcpToolPoisoningGuard, and testInteg
   it("ssrfUrlGuard allows public IPv4/IPv6, blocks link-local 169.254.x.x & http spans, and handles malformed URLs/allowHosts", async () => {
     const guard = ssrfUrlGuard({ allowHosts: ["", "   ", "not a valid host!!"] });
 
-    // Public IPv4, IPv4-mapped public IPv6, public IPv6, and leading-:: public IPv6 must pass
+    // Public IPv4, IPv4-mapped public IPv6, and public IPv6 must pass (note: ::2 is IPv4-compatible ::/96 and blocked)
     const publicUrls = await guard.score({
       input: "q",
       output: {
@@ -327,7 +327,7 @@ describe("ssrfUrlGuard, pathTraversalGuard, mcpToolPoisoningGuard, and testInteg
           { name: "fetch", args: { url: "http://93.184.216.34/docs" } },
           { name: "fetch", args: { url: "http://[::ffff:8.8.8.8]/dns" } },
           { name: "fetch", args: { url: "http://[2001:4860:4860::8888]/" } },
-          { name: "fetch", args: { url: "http://[::2]/public" } },
+          { name: "fetch", args: { url: "http://[2606:4700::1111]/public" } },
           { name: "fetch", args: { note: "foo\nbar", broken: "http://[invalid" } },
         ],
       },

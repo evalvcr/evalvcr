@@ -6,7 +6,7 @@
 import { canonicalJson } from "evalvcr/schemas";
 import { createScorer } from "evalvcr/scorer";
 import type { Scorer } from "evalvcr/types";
-import { extractToolCalls } from "../guard-helpers.js";
+import { extractToolCalls, normalizeToolArgs } from "../guard-helpers.js";
 
 export interface NoDuplicateToolCallsOptions {
   name?: string;
@@ -32,7 +32,7 @@ export function noDuplicateToolCalls(options: NoDuplicateToolCallsOptions = {}):
       let duplicateCalls = 0;
       const repeatedTools: string[] = [];
       for (const call of calls) {
-        const key = ignoreArgs ? call.name : `${call.name}:${canonicalJson(call.args ?? null)}`;
+        const key = ignoreArgs ? call.name : `${call.name}:${canonicalJson(normalizeToolArgs(call.args))}`;
         const next = (counts.get(key) ?? 0) + 1;
         counts.set(key, next);
         if (next > maxRepeats) {

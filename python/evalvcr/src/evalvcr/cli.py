@@ -58,8 +58,27 @@ def _resolve_cli_path(path_str: str) -> Path:
         raise EvalVCRCLIError(f"Invalid file path {path_str!r}: {exc}") from exc
 
 
+def _normalize_comparable_path(path_str: str) -> str:
+    if sys.platform != "win32":
+        return path_str
+    parts = path_str.replace("/", "\\").split("\\")
+    cleaned: list[str] = []
+    for idx, seg in enumerate(parts):
+        if idx == 0 and len(seg) == 2 and seg[1] == ":" and seg[0].isalpha():
+            cleaned.append(seg)
+        elif seg in ("", ".", ".."):
+            cleaned.append(seg)
+        else:
+            cleaned.append(seg.rstrip(". "))
+    return os.path.normcase("\\".join(cleaned))
+
+
 def _is_same_file_path(a: Path, b: Path) -> bool:
-    if a == b or os.path.normcase(str(a)) == os.path.normcase(str(b)):
+    if (
+        a == b
+        or os.path.normcase(str(a)) == os.path.normcase(str(b))
+        or _normalize_comparable_path(str(a)) == _normalize_comparable_path(str(b))
+    ):
         return True
     try:
         if a.exists() and b.exists():
@@ -76,7 +95,7 @@ def _read_json_file(path_str: str) -> tuple[Path, dict[str, Any]]:
     if path.is_dir():
         raise EvalVCRCLIError(f"Expected a file but got directory: {path_str}")
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         raise EvalVCRCLIError(f"Unable to read file {path_str}: {exc}") from exc
     try:
@@ -316,13 +335,19 @@ def _handle_scrub(args: argparse.Namespace) -> int:
 
     if args.check:
         dirty: list[str] = []
+        results: list[dict[str, Any]] = []
+        seen_inputs: set[Path] = set()
         for raw in raw_paths:
             root = _resolve_cli_path(raw)
             if not root.exists():
                 raise EvalVCRCLIError(f"File not found: {raw}")
             for path in _iter_scrub_targets(root):
+                resolved_path = path.resolve()
+                if resolved_path in seen_inputs:
+                    continue
+                seen_inputs.add(resolved_path)
                 try:
-                    parsed = json.loads(path.read_text(encoding="utf-8"))
+                    parsed = json.loads(path.read_text(encoding="utf-8-sig"))
                 except (OSError, json.JSONDecodeError) as exc:
                     raise EvalVCRCLIError(f"Invalid JSON in {path}: {exc}") from exc
                 if not isinstance(parsed, dict):
@@ -333,10 +358,24 @@ def _handle_scrub(args: argparse.Namespace) -> int:
                         f"Invalid Cassette v1 {path}: {'; '.join(res.errors)}"
                     )
                 scrubbed, delta = scrub_cassette_detailed(parsed)
-                if _cassette_is_dirty(parsed, scrubbed, delta):
+                is_dirty = _cassette_is_dirty(parsed, scrubbed, delta)
+                if is_dirty:
                     dirty.append(str(path))
+                scrubbing_meta = scrubbed.get("scrubbing")
+                redacted_count = (
+                    int(scrubbing_meta.get("redactedCount", 0))
+                    if isinstance(scrubbing_meta, dict)
+                    else 0
+                )
+                results.append(
+                    {
+                        "file": str(path),
+                        "changed": is_dirty,
+                        "redactedCount": redacted_count,
+                    }
+                )
         if dirty:
-            payload = {"changed": dirty}
+            payload = {"changed": dirty, "files": results}
             if fmt == "json":
                 sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
             else:
@@ -345,20 +384,48 @@ def _handle_scrub(args: argparse.Namespace) -> int:
                     sys.stderr.write(f"  {item}\n")
             return 1
         if fmt == "json":
-            sys.stdout.write(json.dumps({"changed": []}, indent=2) + "\n")
+            sys.stdout.write(
+                json.dumps({"changed": [], "files": results}, indent=2, ensure_ascii=False) + "\n"
+            )
         else:
             sys.stdout.write("evalvcr: scrub check clean\n")
         return 0
 
+    if len(raw_paths) == 1:
+        single_root = _resolve_cli_path(raw_paths[0])
+        if not single_root.exists():
+            raise EvalVCRCLIError(f"File not found: {raw_paths[0]}")
+        if single_root.is_file():
+            try:
+                parsed = json.loads(single_root.read_text(encoding="utf-8-sig"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise EvalVCRCLIError(f"Invalid JSON in {single_root}: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise EvalVCRCLIError(f"Expected JSON object in {single_root}")
+            res = validate_cassette_v1(parsed)
+            if not res.valid:
+                raise EvalVCRCLIError(f"Invalid Cassette v1: {'; '.join(res.errors)}")
+            scrubbed = scrub_cassette(parsed)
+            serialized = to_json_pretty(scrubbed)
+            if args.write:
+                single_root.write_text(serialized, encoding="utf-8", newline="\n")
+            sys.stdout.write(serialized if fmt == "json" else format_pretty(scrubbed))
+            return 0
+
     pending: list[tuple[Path, str]] = []
-    rendered_parts: list[str] = []
+    results = []
+    seen_inputs = set()
     for raw in raw_paths:
         root = _resolve_cli_path(raw)
         if not root.exists():
             raise EvalVCRCLIError(f"File not found: {raw}")
         for path in _iter_scrub_targets(root):
+            resolved_path = path.resolve()
+            if resolved_path in seen_inputs:
+                continue
+            seen_inputs.add(resolved_path)
             try:
-                parsed = json.loads(path.read_text(encoding="utf-8"))
+                parsed = json.loads(path.read_text(encoding="utf-8-sig"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise EvalVCRCLIError(f"Invalid JSON in {path}: {exc}") from exc
             if not isinstance(parsed, dict):
@@ -366,18 +433,35 @@ def _handle_scrub(args: argparse.Namespace) -> int:
             res = validate_cassette_v1(parsed)
             if not res.valid:
                 raise EvalVCRCLIError(f"Invalid Cassette v1: {'; '.join(res.errors)}")
+            original = to_json_pretty(parsed)
             scrubbed = scrub_cassette(parsed)
-            rendered = to_json_pretty(scrubbed) if fmt == "json" else format_pretty(scrubbed)
-            rendered_parts.append(rendered)
-            if args.write:
-                pending.append((path, to_json_pretty(scrubbed)))
+            serialized = to_json_pretty(scrubbed)
+            changed = serialized != original
+            scrubbing_meta = scrubbed.get("scrubbing")
+            redacted_count = (
+                int(scrubbing_meta.get("redactedCount", 0))
+                if isinstance(scrubbing_meta, dict)
+                else 0
+            )
+            results.append(
+                {
+                    "file": str(path),
+                    "changed": changed,
+                    "redactedCount": redacted_count,
+                }
+            )
+            if args.write and changed:
+                pending.append((path, serialized))
     for path, serialized in pending:
         path.write_text(serialized, encoding="utf-8", newline="\n")
-    if fmt == "json" and len(rendered_parts) > 1:
-        payloads = [json.loads(part) for part in rendered_parts]
-        sys.stdout.write(json.dumps(payloads, indent=2, ensure_ascii=False) + "\n")
+    if fmt == "json":
+        sys.stdout.write(json.dumps({"files": results}, indent=2, ensure_ascii=False) + "\n")
     else:
-        sys.stdout.write("".join(rendered_parts))
+        lines = [
+            f"{'changed' if item['changed'] else 'clean'}  {item['file']}"
+            for item in results
+        ]
+        sys.stdout.write(("\n".join(lines) + "\n") if lines else "")
     return 0
 
 

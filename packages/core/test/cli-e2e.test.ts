@@ -109,9 +109,10 @@ defineEval("cli-pass", {
       passEval,
     ]);
     expect(passRes.status).toBe(0);
-    const parsedReport = JSON.parse(passRes.stdout) as unknown;
-    expect(validateReportV1(parsedReport).valid).toBe(true);
+    expect(passRes.stdout).toBe("");
     expect(existsSync(reportPath)).toBe(true);
+    const parsedReport = JSON.parse(readFileSync(reportPath, "utf8")) as unknown;
+    expect(validateReportV1(parsedReport).valid).toBe(true);
 
     // Inspect report with --json and pretty
     const inspectReport = runCliProc(["inspect", reportPath, "--json"]);
@@ -319,7 +320,7 @@ defineEval("cli-fail", {
     expect(existsSync(cassettePrettyOut)).toBe(true);
     const casPrettyText = readFileSync(cassettePrettyOut, "utf8");
     expect(casPrettyText).toContain("Cassette: raw-test");
-    expect(casPrettyText).toBe(casPretty.stdout.trimEnd());
+    expect(casPretty.stdout).toBe("");
 
     // Cassette JSON + --output
     const cassetteJsonOut = join(dir, "out", "cassette.json");
@@ -333,7 +334,7 @@ defineEval("cli-fail", {
     expect(casJson.status).toBe(0);
     expect(existsSync(cassetteJsonOut)).toBe(true);
     const casJsonText = readFileSync(cassetteJsonOut, "utf8");
-    expect(casJsonText).toBe(casJson.stdout.trimEnd());
+    expect(casJson.stdout).toBe("");
     expect(JSON.parse(casJsonText)).toMatchObject({
       schemaVersion: "evalvcr.cassette.v1",
       name: "raw-test",
@@ -353,7 +354,7 @@ defineEval("cli-fail", {
     expect(existsSync(reportPrettyOut)).toBe(true);
     const repPrettyText = readFileSync(reportPrettyOut, "utf8");
     expect(repPrettyText).toContain("inspect-suite");
-    expect(repPrettyText).toBe(repPretty.stdout.trimEnd());
+    expect(repPretty.stdout).toBe("");
 
     // Report JSON + --output
     const reportJsonOut = join(dir, "out", "report.json");
@@ -368,7 +369,7 @@ defineEval("cli-fail", {
     expect(repJson.status).toBe(0);
     expect(existsSync(reportJsonOut)).toBe(true);
     const repJsonText = readFileSync(reportJsonOut, "utf8");
-    expect(repJsonText).toBe(repJson.stdout);
+    expect(repJson.stdout).toBe("");
     expect(JSON.parse(repJsonText)).toMatchObject({
       schemaVersion: "evalvcr.report.v1",
       status: "passed",

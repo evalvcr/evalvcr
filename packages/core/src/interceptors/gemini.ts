@@ -16,20 +16,18 @@ import {
 } from "./stream-utils.js";
 
 export interface GoogleGenAIModelsLike {
-  generateContent: (
-    params: Record<string, unknown>
-  ) => Promise<Record<string, unknown>>;
-  generateContentStream?: (
-    params: Record<string, unknown>
-  ) =>
-    | Promise<AsyncIterable<Record<string, unknown>>>
-    | AsyncIterable<Record<string, unknown>>;
-  [key: string]: unknown;
+  // Method syntax keeps parameter checking bivariant for real @google/genai classes under strictFunctionTypes.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  generateContent(params: any, ...args: any[]): PromiseLike<unknown>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  generateContentStream?(
+    params: any,
+    ...args: any[]
+  ): PromiseLike<AsyncIterable<unknown>> | AsyncIterable<unknown>;
 }
 
 export interface GoogleGenAIClientLike {
   models: GoogleGenAIModelsLike;
-  [key: string]: unknown;
 }
 
 function normalizeGeminiModel(rawModel: unknown): string {
@@ -276,7 +274,9 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
             },
             execute: async () => {
               const rawRes = await orig(params);
-              const serialized = serializeGeminiResponse(rawRes);
+              const serialized = serializeGeminiResponse(
+                (rawRes ?? {}) as Record<string, unknown>
+              );
               const sdkInfo = extractGeminiSdkInfo(serialized);
               const usage = extractGeminiUsage(serialized);
               return {
@@ -324,7 +324,9 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
               let usage: CassetteInteractionUsageV1 | undefined;
 
               for await (const rawChunk of iterable) {
-                const chunk = serializeGeminiResponse(rawChunk);
+                const chunk = serializeGeminiResponse(
+                  (rawChunk ?? {}) as Record<string, unknown>
+                );
                 chunks.push(chunk);
                 const info = extractGeminiSdkInfo(chunk);
                 if (typeof info.text === "string") texts.push(info.text);

@@ -11,14 +11,17 @@ import type {
 } from "../types.js";
 
 export interface AISDKModelLike {
-  provider?: string;
-  modelId?: string;
-  specificationVersion?: string;
-  doGenerate: (options: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  doStream?: (
-    options: Record<string, unknown>
-  ) => Promise<{ stream: ReadableStream<unknown>; [key: string]: unknown }>;
-  [key: string]: unknown;
+  readonly provider?: string;
+  readonly modelId?: string;
+  readonly specificationVersion?: string;
+  // Method syntax keeps parameter checking bivariant for real Vercel AI SDK LanguageModel types.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  doGenerate(options: any, ...args: any[]): PromiseLike<unknown>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  doStream?(
+    options: any,
+    ...args: any[]
+  ): PromiseLike<{ stream: ReadableStream<any> }>;
 }
 
 function nestedTokenTotal(value: unknown): number | undefined {
@@ -176,7 +179,7 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
               },
             },
             execute: async () => {
-              const res = await orig(options);
+              const res = ((await orig(options)) ?? {}) as Record<string, unknown>;
               const text = textFromContent(res);
               const toolCalls = extractToolCalls(res);
               const finishReason = finishReasonOf(res.finishReason);

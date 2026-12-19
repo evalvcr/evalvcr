@@ -13,8 +13,7 @@ export interface LevenshteinSimilarityOptions {
   threshold?: number;
 }
 
-function editDistance(a: string, b: string): number {
-  if (a === b) return 0;
+function editDistance(a: readonly string[], b: readonly string[]): number {
   if (a.length === 0) return b.length;
   if (b.length === 0) return a.length;
   let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -27,7 +26,7 @@ function editDistance(a: string, b: string): number {
     }
     [prev, curr] = [curr, prev];
   }
-  return prev[b.length];
+  return prev[b.length]!;
 }
 
 export function levenshteinSimilarity(options: LevenshteinSimilarityOptions = {}): Scorer {
@@ -44,8 +43,8 @@ export function levenshteinSimilarity(options: LevenshteinSimilarityOptions = {}
       }
       const rawA = typeof ctx.output === "string" ? ctx.output : JSON.stringify(ctx.output ?? "");
       const rawB = typeof ctx.expected === "string" ? ctx.expected : JSON.stringify(ctx.expected);
-      const a = caseSensitive ? rawA : rawA.toLowerCase();
-      const b = caseSensitive ? rawB : rawB.toLowerCase();
+      const a = Array.from(caseSensitive ? rawA : rawA.toLowerCase());
+      const b = Array.from(caseSensitive ? rawB : rawB.toLowerCase());
       const maxLen = Math.max(a.length, b.length);
       const distance = editDistance(a, b);
       const score = maxLen === 0 ? 1 : 1 - distance / maxLen;

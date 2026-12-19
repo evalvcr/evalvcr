@@ -20,19 +20,15 @@ import {
 
 export interface AnthropicClientLike {
   messages: {
-    create: (
-      params: Record<string, unknown>,
-      options?: unknown
-    ) => Promise<unknown>;
-    stream?: (
-      params: Record<string, unknown>,
-      options?: unknown
-    ) =>
-      | AsyncIterable<Record<string, unknown>>
-      | Promise<AsyncIterable<Record<string, unknown>>>;
-    [key: string]: unknown;
+    // Method syntax keeps parameter checking bivariant for real Anthropic SDK classes under strictFunctionTypes.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    create(params: any, ...args: any[]): PromiseLike<unknown>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    stream?(
+      params: any,
+      ...args: any[]
+    ): AsyncIterable<unknown> | PromiseLike<AsyncIterable<unknown>>;
   };
-  [key: string]: unknown;
 }
 
 interface PendingAnthropicTool {
@@ -182,10 +178,8 @@ async function collectAnthropicStream(raw: unknown): Promise<{
 }
 
 export interface ClaudeAgentRunnerLike {
-  query: (
-    params: Record<string, unknown>
-  ) => AsyncIterable<Record<string, unknown>>;
-  [key: string]: unknown;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  query(params: any, ...args: any[]): AsyncIterable<unknown>;
 }
 
 function extractAnthropicUsage(
@@ -471,7 +465,8 @@ export function wrapClaudeAgent<T extends ClaudeAgentRunnerLike>(
             execute: async () => {
               const events: Array<Record<string, unknown>> = [];
               let finalText: string | undefined;
-              for await (const ev of orig(params)) {
+              for await (const rawEv of orig(params)) {
+                const ev = (rawEv ?? {}) as Record<string, unknown>;
                 events.push(ev);
                 if (typeof ev.result === "string") {
                   finalText = ev.result;

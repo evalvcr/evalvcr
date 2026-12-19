@@ -14,6 +14,13 @@ function severityRank(level: "error" | "warning" | "note"): number {
   return 1;
 }
 
+function encodeSarifSegment(part: string): string {
+  return encodeURIComponent(part).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
 export function normalizeSarifUri(rawFile?: unknown): string {
   const fallback = "evalvcr.report.json";
   if (typeof rawFile !== "string" || /[\x00-\x1f\x7f-\x9f]/.test(rawFile)) return fallback;
@@ -34,9 +41,14 @@ export function normalizeSarifUri(rawFile?: unknown): string {
   }
   target = target.replace(/\\/g, "/");
   if (/^[a-zA-Z]:/.test(target) || target.startsWith("/") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)) return fallback;
-  const normalized = target.split("/").filter((part) => part && part !== ".").join("/");
+  const parts = target.split("/").filter((part) => part && part !== ".");
+  const normalized = parts.join("/");
   if (!normalized || /^[a-zA-Z]:/.test(normalized) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalized)) return fallback;
-  return normalized;
+  try {
+    return parts.map(encodeSarifSegment).join("/");
+  } catch {
+    return fallback;
+  }
 }
 
 export interface SarifLog {

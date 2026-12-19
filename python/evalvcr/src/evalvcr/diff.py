@@ -13,15 +13,30 @@ from evalvcr.cassette import build_fingerprint_envelope, canonical_json, diff_va
 from evalvcr.scrub import scrub_text, scrub_value
 
 
+def _strip_volatile_chunk_fields(chunks: list[Any]) -> list[Any]:
+    out: list[Any] = []
+    for item in chunks:
+        if isinstance(item, dict) and "deltaMs" in item:
+            out.append({k: v for k, v in item.items() if k != "deltaMs"})
+        else:
+            out.append(item)
+    return out
+
+
 def _build_comparable_response(response: dict[str, Any]) -> dict[str, Any]:
     scrubbed = scrub_value(response)
     if not isinstance(scrubbed, dict):
         return {}
-    mcp_obj = scrubbed.get("mcp")
-    if not isinstance(mcp_obj, dict):
-        return scrubbed
-    mcp_rest = {k: v for k, v in mcp_obj.items() if k != "id"}
-    return {**scrubbed, "mcp": mcp_rest}
+    out = dict(scrubbed)
+    if isinstance(out.get("chunks"), list):
+        out["chunks"] = _strip_volatile_chunk_fields(out["chunks"])
+    sdk_obj = out.get("sdk")
+    if isinstance(sdk_obj, dict) and isinstance(sdk_obj.get("chunks"), list):
+        out["sdk"] = {**sdk_obj, "chunks": _strip_volatile_chunk_fields(sdk_obj["chunks"])}
+    mcp_obj = out.get("mcp")
+    if isinstance(mcp_obj, dict):
+        out["mcp"] = {k: v for k, v in mcp_obj.items() if k != "id"}
+    return out
 
 
 def _tool_schemas(interaction: dict[str, Any]) -> dict[str, str] | None:

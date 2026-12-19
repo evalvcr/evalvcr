@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from evalvcr._version import __version__
 
@@ -244,7 +245,10 @@ def _sarif_artifact_uri(raw: Any) -> str:
     result = "/".join(parts)
     if not result or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", result):
         return fallback
-    return result
+    try:
+        return "/".join(quote(part, safe="-._~") for part in parts)
+    except UnicodeEncodeError:
+        return fallback
 
 
 def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
@@ -344,6 +348,8 @@ def _escape_md_cell(value: Any) -> str:
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
         .replace("|", "\\|")
         .replace("`", "\\`")
         .replace("\r\n", " ")
@@ -442,7 +448,11 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
                     )
                 if trial.get("error") and not seen_error:
                     summary = scrub_text(str(trial["error"])).replace("\n", " ")
-                    if len(summary) > 180:
+                    is_missing_cassette = (
+                        summary.startswith("Cassette file not found on disk:")
+                        or "Use --mode auto or --mode record to create it." in summary
+                    )
+                    if not is_missing_cassette and len(summary) > 180:
                         summary = summary[:177] + "..."
                     lines.append(f"          error: {summary}")
                     seen_error = True

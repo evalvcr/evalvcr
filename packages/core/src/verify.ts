@@ -54,13 +54,29 @@ function safeRealpath(targetPath: string): string {
   }
 }
 
+function isWithinRoot(rootReal: string, targetReal: string): boolean {
+  const normRoot = process.platform === "win32" ? rootReal.toLowerCase() : rootReal;
+  const normTarget = process.platform === "win32" ? targetReal.toLowerCase() : targetReal;
+  if (normTarget === normRoot) return true;
+  const rel = relative(normRoot, normTarget);
+  return (
+    rel.length > 0 &&
+    rel !== ".." &&
+    !rel.startsWith("../") &&
+    !rel.startsWith("..\\") &&
+    !isAbsolute(rel)
+  );
+}
+
 function collectCassettesRecursive(
   dirPath: string,
   visitedDirs: Set<string>,
-  results: string[]
+  results: string[],
+  rootReal?: string
 ): void {
   const realDir = safeRealpath(dirPath);
-  if (visitedDirs.has(realDir)) return;
+  const baseRoot = rootReal ?? realDir;
+  if (!isWithinRoot(baseRoot, realDir) || visitedDirs.has(realDir)) return;
   visitedDirs.add(realDir);
 
   let entries;
@@ -73,11 +89,14 @@ function collectCassettesRecursive(
 
   for (const entry of entries) {
     if (PRUNE_DIRS.has(entry.name)) continue;
+    if (entry.isSymbolicLink()) continue;
     const full = join(dirPath, entry.name);
     if (entry.isDirectory()) {
-      collectCassettesRecursive(full, visitedDirs, results);
+      collectCassettesRecursive(full, visitedDirs, results, baseRoot);
     } else if (entry.isFile() && entry.name.endsWith(".evalvcr.json")) {
-      results.push(full);
+      if (isWithinRoot(baseRoot, safeRealpath(full))) {
+        results.push(full);
+      }
     }
   }
 }
@@ -139,7 +158,7 @@ export function verifyArtifactFile(
   const display = displayVerifyPath(filePath, cwd);
   let rawText: string;
   try {
-    rawText = readFileSync(filePath, "utf8");
+    rawText = readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return {

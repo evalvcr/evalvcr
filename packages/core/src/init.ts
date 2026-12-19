@@ -219,6 +219,10 @@ export function initProject(options: InitProjectOptions = {}): InitProjectResult
   mkdirSync(targetDir, { recursive: true });
 
   const force = options.force === true;
+  const rawCdTarget = options.dir ?? targetDir;
+  const cdStep = /\s/.test(rawCdTarget)
+    ? `cd "${rawCdTarget.replace(/"/g, '\\"')}"`
+    : `cd ${rawCdTarget}`;
   const result: InitProjectResult = {
     rootDir: targetDir,
     runtime: "typescript",
@@ -226,7 +230,7 @@ export function initProject(options: InitProjectOptions = {}): InitProjectResult
     updated: [],
     skipped: [],
     nextSteps: [
-      ...(targetDir !== resolve(".") ? [`cd ${options.dir ?? targetDir}`] : []),
+      ...(targetDir !== resolve(".") ? [cdStep] : []),
       "npx evalvcr run ./evals --mode auto",
       "npx evalvcr run ./evals --mode strict --fail-on error",
       "npx evalvcr serve --host 127.0.0.1 --port 4310",

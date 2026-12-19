@@ -74,8 +74,13 @@ export function formatPretty(
           }
         }
         if (trial.error) {
+          const isMissingCassette =
+            trial.error.startsWith("Cassette file not found on disk:") ||
+            trial.error.includes("Use --mode auto or --mode record to create it.");
           const shown =
-            trial.error.length > 200 ? `${trial.error.slice(0, 200)}…` : trial.error;
+            !isMissingCassette && trial.error.length > 200
+              ? `${trial.error.slice(0, 200)}…`
+              : trial.error;
           lines.push(`      ${c.red}trial #${trial.trialIndex} error:${c.reset} ${shown}`);
         }
       }

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import re
 from typing import Any, Callable, Sequence
 
@@ -263,6 +264,16 @@ def iso8601_normalizer(
     return normalize
 
 
+def _is_safe_integral_number(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return abs(value) < 2**53
+    if isinstance(value, float):
+        return math.isfinite(value) and value.is_integer() and abs(value) < 2**53
+    return False
+
+
 def unix_timestamp_normalizer(
     *,
     paths: Sequence[str] | None = None,
@@ -277,8 +288,7 @@ def unix_timestamp_normalizer(
     def normalize(request: dict[str, Any], context: dict[str, str]) -> dict[str, Any]:
         def transform(value: Any, ctx: dict[str, str]) -> Any:
             if (
-                isinstance(value, bool)
-                or not isinstance(value, int)
+                not _is_safe_integral_number(value)
                 or not matches_normalizer_path(ctx["path"], scoped)
             ):
                 return value
@@ -359,8 +369,7 @@ def _normalize_volatile_scalar(value: Any) -> Any:
         if iso_match and _is_valid_iso_parts(iso_match):
             return "<iso8601>"
         return "<string>"
-    if (type(value) in (int, float) and abs(value) < 2**53
-            and int(value) == value):
+    if _is_safe_integral_number(value):
         if _UNIX_SECONDS_MIN <= value <= _UNIX_SECONDS_MAX:
             return "<unix-s>"
         if _UNIX_MILLIS_MIN <= value <= _UNIX_MILLIS_MAX:

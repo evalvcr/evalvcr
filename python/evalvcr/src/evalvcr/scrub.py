@@ -103,9 +103,9 @@ _URL_CRED_SCHEMES: frozenset[str] = _DB_SCHEMES | frozenset(
     {"http", "https", "ftp", "ftps", "sftp", "ws", "wss", "smtps", "ldaps", "ssh"}
 )
 
-_PEM_BEGIN_PREFIX = "-----BEGIN "
-_PEM_END_PREFIX = "-----END "
-_PEM_SUFFIXES = ("PRIVATE KEY BLOCK-----", "PRIVATE KEY-----")
+_PEM_BEGIN_PREFIX_LOWER = "-----begin "
+_PEM_END_PREFIX_LOWER = "-----end "
+_PEM_SUFFIXES_LOWER = ("private key block-----", "private key-----")
 _MAX_PEM_LABEL_LENGTH = 48
 _MAX_WALK_DEPTH = 64
 
@@ -119,21 +119,26 @@ def _is_pem_label_segment(segment: str) -> bool:
         return False
     for ch in segment:
         code = ord(ch)
-        if not (code == 32 or code == 45 or 48 <= code <= 57 or 65 <= code <= 90):
+        if not (code == 32 or code == 45 or 48 <= code <= 57 or 65 <= code <= 90 or 97 <= code <= 122):
             return False
     return True
 
 
-def _find_pem_marker(text: str, prefix: str, from_index: int) -> tuple[int, int, str] | None:
+def _find_pem_marker(
+    lower_text: str,
+    prefix_lower: str,
+    from_index: int,
+    limit: int | None = None,
+) -> tuple[int, int, str] | None:
     pos = from_index
-    length = len(text)
-    while pos < length:
-        start = text.find(prefix, pos)
+    end_limit = len(lower_text) if limit is None else limit
+    while pos < end_limit:
+        start = lower_text.find(prefix_lower, pos, end_limit)
         if start == -1:
             return None
-        label_start = start + len(prefix)
-        window = text[label_start : min(length, label_start + _MAX_PEM_LABEL_LENGTH + 24)]
-        for suffix in _PEM_SUFFIXES:
+        label_start = start + len(prefix_lower)
+        window = lower_text[label_start : min(end_limit, label_start + _MAX_PEM_LABEL_LENGTH + 24)]
+        for suffix in _PEM_SUFFIXES_LOWER:
             idx = window.find(suffix)
             if idx != -1 and _is_pem_label_segment(window[:idx]):
                 return (start, label_start + idx + len(suffix), window[:idx] + suffix)
@@ -148,55 +153,108 @@ def _is_pem_body_line(line: str) -> bool:
     return bool(_PEM_HEADER_LINE_RE.match(trimmed) or _PEM_B64_LINE_RE.match(trimmed))
 
 
-def _find_unclosed_pem_end(text: str, after_begin: int) -> int:
+def _find_unclosed_pem_end(text: str, after_begin: int, limit: int | None = None) -> int:
     pos = after_begin
-    length = len(text)
-    if pos < length and text[pos] == "\r":
+    end_limit = len(text) if limit is None else limit
+    if pos < end_limit and text[pos] in ("\r", "\n"):
+        if text[pos] == "\r":
+            pos += 1
+        if pos >= end_limit or text[pos] != "\n":
+            return -1
         pos += 1
-    if pos >= length or text[pos] != "\n":
-        return -1
-    pos += 1
-    body_end = -1
-    while pos < length:
-        nl = text.find("\n", pos)
-        line_end = length if nl == -1 else nl
-        line = text[pos:line_end]
-        if not line.strip() and body_end != -1:
+        body_end = -1
+        while pos < end_limit:
+            nl = text.find("\n", pos, end_limit)
+            line_end = end_limit if nl == -1 else nl
+            line = text[pos:line_end]
+            if not line.strip() and body_end != -1:
+                pos = line_end + 1
+                continue
+            if not _is_pem_body_line(line):
+                break
+            body_end = line_end
             pos = line_end + 1
+        return body_end
+
+    if text.startswith("\\r\\n", pos, end_limit):
+        pos += 4
+    elif text.startswith("\\n", pos, end_limit):
+        pos += 2
+    else:
+        return -1
+
+    body_end = -1
+    while pos < end_limit:
+        line_end = end_limit
+        sep_len = 0
+        hit_quote = False
+        j = pos
+        while j < end_limit:
+            ch = text[j]
+            if ch == '"':
+                line_end = j
+                hit_quote = True
+                break
+            if ch == "\\" and j + 1 < end_limit:
+                if (
+                    text[j + 1] == "r"
+                    and j + 3 < end_limit
+                    and text[j + 2] == "\\"
+                    and text[j + 3] == "n"
+                ):
+                    line_end = j
+                    sep_len = 4
+                    break
+                if text[j + 1] == "n":
+                    line_end = j
+                    sep_len = 2
+                    break
+            j += 1
+        line = text[pos:line_end]
+        if not line.strip() and body_end != -1 and sep_len > 0:
+            pos = line_end + sep_len
             continue
         if not _is_pem_body_line(line):
             break
         body_end = line_end
-        pos = line_end + 1
+        if hit_quote or sep_len == 0:
+            break
+        pos = line_end + sep_len
     return body_end
 
 
 def _redact_pem_private_keys(text: str) -> tuple[str, int]:
-    if _PEM_BEGIN_PREFIX not in text:
+    lower_text = text.lower()
+    if _PEM_BEGIN_PREFIX_LOWER not in lower_text:
         return text, 0
     parts: list[str] = []
     cursor = 0
     count = 0
     length = len(text)
-    cached_end: tuple[int, int, str] | None = None
-    end_searched = False
     while cursor < length:
-        begin = _find_pem_marker(text, _PEM_BEGIN_PREFIX, cursor)
+        begin = _find_pem_marker(lower_text, _PEM_BEGIN_PREFIX_LOWER, cursor)
         if begin is None:
             break
-        next_begin = _find_pem_marker(text, _PEM_BEGIN_PREFIX, begin[1])
-        if not end_searched or (cached_end is not None and cached_end[0] < begin[1]):
-            cached_end = _find_pem_marker(text, _PEM_END_PREFIX, begin[1])
-            end_searched = True
-        end = cached_end
-        if end is not None and end[2] == begin[2] and (next_begin is None or end[0] < next_begin[0]):
+        next_begin = _find_pem_marker(lower_text, _PEM_BEGIN_PREFIX_LOWER, begin[1])
+        limit = next_begin[0] if next_begin is not None else length
+        matched_end: tuple[int, int, str] | None = None
+        end_search = begin[1]
+        while end_search < limit:
+            candidate = _find_pem_marker(lower_text, _PEM_END_PREFIX_LOWER, end_search, limit)
+            if candidate is None:
+                break
+            if candidate[2] == begin[2]:
+                matched_end = candidate
+                break
+            end_search = candidate[1]
+        if matched_end is not None:
             parts.append(text[cursor : begin[0]])
             parts.append(REDACTED_SECRET)
-            cursor = end[1]
+            cursor = matched_end[1]
             count += 1
             continue
-        unclosed_end = _find_unclosed_pem_end(text, begin[1])
-        if unclosed_end != -1 and (next_begin is None or unclosed_end <= next_begin[0]):
+        unclosed_end = _find_unclosed_pem_end(text, begin[1], limit)
+        if unclosed_end != -1:
             parts.append(text[cursor : begin[0]])
             parts.append(REDACTED_SECRET)
             cursor = unclosed_end
@@ -425,6 +483,17 @@ def _is_valid_email_domain(domain: str) -> bool:
     return True
 
 
+_EMAIL_LOCAL_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._%+-"
+)
+_EMAIL_DOMAIN_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+)
+_ASCII_ALNUM_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+)
+
+
 def _redact_emails(text: str) -> tuple[str, int]:
     if "@" not in text:
         return text, 0
@@ -433,6 +502,9 @@ def _redact_emails(text: str) -> tuple[str, int]:
     search_from = 0
     count = 0
     length = len(text)
+    local_chars = _EMAIL_LOCAL_CHARS
+    domain_chars = _EMAIL_DOMAIN_CHARS
+    alnum_chars = _ASCII_ALNUM_CHARS
     while search_from < length:
         at = text.find("@", search_from)
         if at == -1:
@@ -440,22 +512,22 @@ def _redact_emails(text: str) -> tuple[str, int]:
         search_from = at + 1
 
         local_start = at
-        while local_start > cursor and at - local_start < 64 and _is_email_local_char(ord(text[local_start - 1])):
+        while local_start > cursor and at - local_start < 64 and text[local_start - 1] in local_chars:
             local_start -= 1
         if local_start == at:
             continue
-        if local_start > cursor and _is_email_local_char(ord(text[local_start - 1])):
+        if local_start > cursor and text[local_start - 1] in local_chars:
             continue
         local = text[local_start:at]
-        if local.startswith(".") or local.endswith(".") or ".." in local:
+        if local[0] == "." or local[-1] == "." or ".." in local:
             continue
 
         dom_end = at + 1
-        while dom_end < length and dom_end - (at + 1) < 253 and _is_email_domain_char(ord(text[dom_end])):
+        while dom_end < length and dom_end - (at + 1) < 253 and text[dom_end] in domain_chars:
             dom_end += 1
-        while dom_end > at + 1 and text[dom_end - 1] == ".":
+        while dom_end > at + 1 and text[dom_end - 1] in (".", "-"):
             dom_end -= 1
-        if dom_end < length and _is_ascii_alnum(ord(text[dom_end])):
+        if dom_end < length and text[dom_end] in alnum_chars:
             continue
         domain = text[at + 1 : dom_end]
         if not _is_valid_email_domain(domain):
@@ -498,6 +570,80 @@ def _redact_card_candidate(raw: str) -> tuple[str, bool]:
 def _record_rule(rules: list[str], rule_id: str) -> None:
     if rule_id not in rules:
         rules.append(rule_id)
+
+
+def _is_ascii_hex_digit(ch: str) -> bool:
+    code = ord(ch)
+    return 48 <= code <= 57 or 65 <= code <= 70 or 97 <= code <= 102
+
+
+def _redact_unicode_escaped_tokens(text: str) -> tuple[str, int]:
+    if "\\u00" not in text:
+        return text, 0
+    chars: list[str] = []
+    orig_starts: list[int] = []
+    orig_ends: list[int] = []
+    decoded_any = False
+    i = 0
+    length = len(text)
+    while i < length:
+        if (
+            text[i] == "\\"
+            and i + 5 < length
+            and text[i + 1] == "u"
+            and text[i + 2] == "0"
+            and text[i + 3] == "0"
+            and _is_ascii_hex_digit(text[i + 4])
+            and _is_ascii_hex_digit(text[i + 5])
+        ):
+            backslashes = 0
+            k = i - 1
+            while k >= 0 and text[k] == "\\":
+                backslashes += 1
+                k -= 1
+            if backslashes % 2 == 0:
+                code = int(text[i + 4 : i + 6], 16)
+                if 0x20 <= code <= 0x7E:
+                    chars.append(chr(code))
+                    orig_starts.append(i)
+                    orig_ends.append(i + 6)
+                    decoded_any = True
+                    i += 6
+                    continue
+        chars.append(text[i])
+        orig_starts.append(i)
+        orig_ends.append(i + 1)
+        i += 1
+    if not decoded_any:
+        return text, 0
+
+    decoded = "".join(chars)
+    raw_spans: list[tuple[int, int]] = []
+    for pattern in _TOKEN_PATTERNS:
+        for match in pattern.finditer(decoded):
+            if match.start() == match.end():
+                continue
+            o_start = orig_starts[match.start()]
+            o_end = orig_ends[match.end() - 1]
+            if "\\u00" in text[o_start:o_end]:
+                raw_spans.append((o_start, o_end))
+    if not raw_spans:
+        return text, 0
+    raw_spans.sort(key=lambda item: (item[0], -item[1]))
+    merged: list[list[int]] = []
+    for s, e in raw_spans:
+        if not merged or s >= merged[-1][1]:
+            merged.append([s, e])
+        elif e > merged[-1][1]:
+            merged[-1][1] = e
+    parts: list[str] = []
+    cursor = 0
+    for s, e in merged:
+        parts.append(text[cursor:s])
+        parts.append(REDACTED_SECRET)
+        cursor = e
+    parts.append(text[cursor:])
+    return "".join(parts), len(merged)
 
 
 def _scrub_text_once(text: str) -> ScrubTextDetailedResult:
@@ -545,6 +691,12 @@ def _scrub_text_once(text: str) -> ScrubTextDetailedResult:
 
     for pattern in _TOKEN_PATTERNS:
         current = pattern.sub(_replace_token, current)
+
+    # Step 4b: JSON \u00xx unicode-escaped API tokens
+    current, uni_count = _redact_unicode_escaped_tokens(current)
+    if uni_count > 0:
+        redacted_count += uni_count
+        _record_rule(rules_applied, "bearer-and-api-token")
 
     # Step 5: US SSN
     def _replace_ssn(match: re.Match[str]) -> str:
@@ -789,7 +941,9 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
             return
         groups: dict[str, list[tuple[str, Any]]] = {}
 
-        def _collect(node: Any, leaf_path: str, setter: Any) -> None:
+        def _collect(node: Any, leaf_path: str, setter: Any, depth: int) -> None:
+            if depth >= _MAX_WALK_DEPTH:
+                return
             if isinstance(node, str):
                 groups.setdefault(leaf_path, []).append((node, setter))
                 return
@@ -799,6 +953,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                         elem,
                         f"{leaf_path}[{idx}]",
                         lambda nxt, arr=node, i=idx: arr.__setitem__(i, nxt),
+                        depth + 1,
                     )
                 return
             if isinstance(node, dict):
@@ -808,6 +963,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                         v,
                         nxt_leaf,
                         lambda nxt, d=node, key=k: d.__setitem__(key, nxt),
+                        depth + 1,
                     )
 
         for idx, item in enumerate(items):
@@ -816,7 +972,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                     (item, lambda nxt, arr=items, i=idx: arr.__setitem__(i, nxt))
                 )
             else:
-                _collect(item, "", lambda _nxt: None)
+                _collect(item, "", lambda _nxt: None, 0)
 
         markers = (REDACTED_SECRET, REDACTED_PII)
         for leaf_key, segs in groups.items():
@@ -863,7 +1019,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                     break
 
                 offset = 0
-                for seg_text, setter in segs:
+                for seg_idx, (seg_text, setter) in enumerate(segs):
                     s_start = offset
                     s_end = offset + len(seg_text)
                     offset = s_end
@@ -882,21 +1038,23 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                     if touched:
                         if cursor < s_end:
                             updated_parts.append(seg_text[cursor - s_start :])
-                        setter("".join(updated_parts))
-                    segs[segs.index((seg_text, setter))] = (
-                        "".join(updated_parts) if touched else seg_text,
-                        setter,
-                    )
+                        updated_text = "".join(updated_parts)
+                        setter(updated_text)
+                        segs[seg_idx] = (updated_text, setter)
 
                 field_path = list_path if leaf_key == "<root>" else f"{list_path}[*].{leaf_key}"
                 merge_meta(res.redacted_count, res.rules_applied, [field_path])
 
-    def _scrub_sse_string(raw: str, path: str) -> str:
-        if "data:" not in raw:
+    hit_max_depth = False
+
+    def _scrub_sse_string(raw: str, path: str, depth: int) -> str:
+        nonlocal hit_max_depth
+        if "data:" not in raw or depth >= _MAX_WALK_DEPTH:
             return raw
         sep = "\r\n" if "\r\n" in raw else "\n"
         lines = raw.splitlines()
-        entries: list[tuple[int, str, dict[str, Any]]] = []
+        entries: list[tuple[int, str, dict[str, Any], bool]] = []
+        changed = False
         for idx, line in enumerate(lines):
             stripped = line.lstrip()
             if not stripped.startswith("data:"):
@@ -910,29 +1068,45 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                 continue
             try:
                 parsed = json.loads(raw_json)
+            except RecursionError:
+                lines[idx] = f'{prefix}"[MAX_DEPTH]"'
+                changed = True
+                continue
             except Exception:
                 continue
             if isinstance(parsed, dict):
-                entries.append((idx, prefix, parsed))
-        if len(entries) < 2:
-            return raw
+                prev_count = redacted_count
+                prev_hit = hit_max_depth
+                hit_max_depth = False
+                sse_path = f"{path}.sse[{len(entries)}]" if path else f"sse[{len(entries)}]"
+                walked = walk(parsed, sse_path, depth + 1)
+                did_hit = hit_max_depth
+                hit_max_depth = prev_hit or did_hit
+                if isinstance(walked, dict):
+                    entries.append((idx, prefix, walked, redacted_count > prev_count or did_hit))
+                elif did_hit or redacted_count > prev_count:
+                    lines[idx] = f"{prefix}{json.dumps(walked, ensure_ascii=False)}"
+                    changed = True
+        if not entries:
+            return sep.join(lines) + (sep if raw.endswith(("\n", "\r")) else "") if changed else raw
         payloads = [e[2] for e in entries]
         before = [json.dumps(p, ensure_ascii=False) for p in payloads]
-        _scrub_cross_chunk_list(payloads, path or "<root>")
-        changed = False
-        for i, (line_idx, prefix, _) in enumerate(entries):
+        if len(payloads) >= 2:
+            _scrub_cross_chunk_list(payloads, path or "<root>")
+        for i, (line_idx, prefix, _, walk_changed) in enumerate(entries):
             after = json.dumps(payloads[i], ensure_ascii=False)
-            if after != before[i]:
+            if walk_changed or after != before[i]:
                 lines[line_idx] = f"{prefix}{after}"
                 changed = True
         return sep.join(lines) + (sep if raw.endswith(("\n", "\r")) else "") if changed else raw
 
     def walk(node: Any, path: str, depth: int) -> Any:
+        nonlocal hit_max_depth
         if isinstance(node, str):
             res = scrub_text_detailed(node)
             if res.redacted_count > 0:
                 merge_meta(res.redacted_count, res.rules_applied, [path or "<root>"])
-            return _scrub_sse_string(res.text, path)
+            return _scrub_sse_string(res.text, path, depth)
         if isinstance(node, (bytes, bytearray)):
             try:
                 decoded = bytes(node).decode("utf-8")
@@ -952,6 +1126,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                 merge_meta(res.redacted_count, res.rules_applied, [path or "<root>"])
             return {"name": type(node).__name__, "message": res.text}
         if depth >= _MAX_WALK_DEPTH:
+            hit_max_depth = True
             return "[MAX_DEPTH]"
         node_id = id(node)
         if node_id in ancestors:

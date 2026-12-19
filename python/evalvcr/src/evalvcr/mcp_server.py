@@ -182,17 +182,30 @@ def _reject_json_constant(token: str) -> NoReturn:
     raise ValueError(f"Unexpected JSON constant: {token}")
 
 
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _escape_lone_surrogates(text: str) -> str:
+    if _LONE_SURROGATE_RE.search(text):
+        return _LONE_SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", text)
+    return text
+
+
 def _dumps_compact(payload: Any) -> str:
-    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return _escape_lone_surrogates(
+        json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    )
 
 
 def _dumps_pretty(payload: Any) -> str:
-    return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
+    return _escape_lone_surrogates(
+        json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
+    )
 
 
 def _ordinal_key(value: str) -> bytes:
     """Match JavaScript UTF-16 code unit ordering."""
-    return value.encode("utf-16-be")
+    return value.encode("utf-16-be", errors="surrogatepass")
 
 
 def _round_delta(value: float) -> int | float:
@@ -415,7 +428,7 @@ def _read_local_text_file(
             f'File "{display_path}" exceeds maximum allowed size ({max_file_bytes} bytes).'
         )
     try:
-        return raw_bytes.decode("utf-8")
+        return raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise McpToolExecutionError(f'Unable to read file "{display_path}": {exc}') from exc
 
@@ -428,7 +441,7 @@ def _read_local_json_file(
     raw = _read_local_text_file(abs_path, display_path, max_file_bytes)
     try:
         return json.loads(raw, parse_constant=_reject_json_constant)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise McpToolExecutionError(f'Malformed JSON in "{display_path}": {exc}') from exc
 
 
@@ -585,7 +598,7 @@ def _verify_cassette_file(
 
     try:
         parsed = json.loads(raw_text, parse_constant=_reject_json_constant)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         return {
             "path": display,
             "schemaVersion": None,
@@ -1283,7 +1296,7 @@ class McpServer:
             return None
         try:
             parsed = json.loads(trimmed, parse_constant=_reject_json_constant)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return _dumps_compact(
                 _make_rpc_error(None, JSONRPC_PARSE_ERROR, "Parse error: invalid JSON.")
             )
@@ -1344,15 +1357,28 @@ def run_mcp_stdio_server(
         nonlocal closed
         if closed:
             return
-        line_out = f"{serialized}\n"
+        line_out = f"{_escape_lone_surrogates(serialized)}\n"
         try:
             if binary_out:
-                out_stream.write(line_out.encode("utf-8"))
+                out_stream.write(line_out.encode("utf-8", errors="replace"))
             else:
                 out_stream.write(line_out)
             flush_fn = getattr(out_stream, "flush", None)
             if callable(flush_fn):
                 flush_fn()
+        except UnicodeEncodeError:
+            # Never close the server loop due to encoding errors on a single line.
+            fallback = f"{line_out.encode('ascii', errors='backslashreplace').decode('ascii')}"
+            try:
+                if binary_out:
+                    out_stream.write(fallback.encode("utf-8"))
+                else:
+                    out_stream.write(fallback)
+                flush_fn = getattr(out_stream, "flush", None)
+                if callable(flush_fn):
+                    flush_fn()
+            except (BrokenPipeError, OSError, ValueError):
+                closed = True
         except (BrokenPipeError, OSError, ValueError):
             closed = True
 

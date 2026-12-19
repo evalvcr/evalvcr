@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -32,27 +33,81 @@ _PRUNE_DIRS: frozenset[str] = frozenset(
 
 def _safe_realpath(path: Path) -> str:
     try:
-        return str(path.resolve())
+        return os.path.realpath(str(path))
     except (OSError, RuntimeError):
         return os.path.abspath(str(path))
+
+
+def _is_symlink_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junc = getattr(os.path, "isjunction", None)
+    if callable(is_junc):
+        try:
+            if is_junc(path):
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+        if getattr(st, "st_reparse_tag", 0):
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _is_within_root(root_real: str, target_real: str) -> bool:
+    norm_root = root_real.lower() if sys.platform == "win32" else root_real
+    norm_target = target_real.lower() if sys.platform == "win32" else target_real
+    if norm_target == norm_root:
+        return True
+    try:
+        rel = os.path.relpath(norm_target, norm_root)
+    except ValueError:
+        return False
+    if rel in ("", ".."):
+        return False
+    if rel.startswith(f"..{os.sep}") or rel.startswith("../") or rel.startswith("..\\"):
+        return False
+    return not os.path.isabs(rel)
 
 
 def _collect_cassettes_recursive(
     dir_path: Path,
     visited_dirs: set[str],
     results: list[Path],
+    root_real: str | None = None,
 ) -> None:
     real_dir = _safe_realpath(dir_path)
-    if real_dir in visited_dirs:
+    base_root = root_real if root_real is not None else real_dir
+    if not _is_within_root(base_root, real_dir) or real_dir in visited_dirs:
         return
     visited_dirs.add(real_dir)
 
     for root, dirnames, filenames in os.walk(dir_path, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if d not in _PRUNE_DIRS)
         root_path = Path(root)
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d in _PRUNE_DIRS:
+                continue
+            child = root_path / d
+            if _is_symlink_or_junction(child):
+                continue
+            child_real = _safe_realpath(child)
+            if not _is_within_root(base_root, child_real) or child_real in visited_dirs:
+                continue
+            visited_dirs.add(child_real)
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
         for name in sorted(filenames):
-            if name.endswith(".evalvcr.json"):
-                results.append(root_path / name)
+            if not name.endswith(".evalvcr.json"):
+                continue
+            candidate = root_path / name
+            if _is_symlink_or_junction(candidate):
+                continue
+            if _is_within_root(base_root, _safe_realpath(candidate)):
+                results.append(candidate)
 
 
 def discover_verify_targets(paths: Sequence[str | Path]) -> list[Path]:
@@ -104,7 +159,7 @@ def verify_artifact_file(
     display = _display_verify_path(path, base_cwd)
 
     try:
-        raw_text = path.read_text(encoding="utf-8")
+        raw_text = path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         return {
             "file": display,

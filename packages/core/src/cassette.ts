@@ -3,7 +3,7 @@
 // packages/core/src/cassette.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic VCR cassette engine
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -15,7 +15,7 @@ import {
   validateCassetteV1,
 } from "./schemas.js";
 import { applyRequestNormalizers } from "./normalizers.js";
-import { scrubText, scrubValue, scrubValueDetailed } from "./scrub.js";
+import { scrubText, scrubTextDetailed, scrubValue, scrubValueDetailed } from "./scrub.js";
 import type {
   CassetteInteractionRequestV1,
   CassetteInteractionV1,
@@ -51,10 +51,39 @@ function diagnosticString(value: unknown, canonical = false): string {
   }
 }
 
-function formatMissDiffValue(value: unknown, maxLen = 80): string {
-  const raw = scrubText(diagnosticString(scrubValue(value)));
+function sliceCenteredAround(raw: string, diffIdx: number, maxLen: number): string {
   if (raw.length <= maxLen) return raw;
-  return `${raw.slice(0, maxLen - 3)}...`;
+  if (diffIdx < maxLen - 12) {
+    return `${raw.slice(0, maxLen - 3)}...`;
+  }
+  const innerLen = Math.max(16, maxLen - 6);
+  const contextBefore = Math.floor(innerLen / 3);
+  const start = Math.max(0, Math.min(diffIdx - contextBefore, raw.length - innerLen));
+  const end = Math.min(raw.length, start + innerLen);
+  const prefix = start > 0 ? "..." : "";
+  const suffix = end < raw.length ? "..." : "";
+  return `${prefix}${raw.slice(start, end)}${suffix}`;
+}
+
+function formatCenteredDiffPair(
+  expected: unknown,
+  actual: unknown,
+  maxLen = 80
+): [string, string] {
+  const expRaw = scrubText(diagnosticString(scrubValue(expected)));
+  const actRaw = scrubText(diagnosticString(scrubValue(actual)));
+  if (expRaw.length <= maxLen && actRaw.length <= maxLen) {
+    return [expRaw, actRaw];
+  }
+  const minLen = Math.min(expRaw.length, actRaw.length);
+  let diffIdx = 0;
+  while (diffIdx < minLen && expRaw.charCodeAt(diffIdx) === actRaw.charCodeAt(diffIdx)) {
+    diffIdx += 1;
+  }
+  return [
+    sliceCenteredAround(expRaw, diffIdx, maxLen),
+    sliceCenteredAround(actRaw, diffIdx, maxLen),
+  ];
 }
 
 function collectLeafFields(
@@ -140,10 +169,10 @@ export class CassetteMissError extends Error {
   }) {
     const diffSummary = (params.diffs ?? [])
       .slice(0, 3)
-      .map(
-        (d) =>
-          `${scrubText(d.path || "<root>")}: expected=${formatMissDiffValue(d.expected)} actual=${formatMissDiffValue(d.actual)}`
-      )
+      .map((d) => {
+        const [expStr, actStr] = formatCenteredDiffPair(d.expected, d.actual, 80);
+        return `${scrubText(d.path || "<root>")}: expected=${expStr} actual=${actStr}`;
+      })
       .join("; ");
     const candidateTag =
       params.candidateIndex !== undefined
@@ -185,10 +214,10 @@ export class CassetteDriftError extends Error {
   }) {
     const summary = params.diffs
       .slice(0, 5)
-      .map(
-        (d) =>
-          `${d.path}: expected=${JSON.stringify(d.expected)} actual=${JSON.stringify(d.actual)}`
-      )
+      .map((d) => {
+        const [expStr, actStr] = formatCenteredDiffPair(d.expected, d.actual, 160);
+        return `${d.path}: expected=${expStr} actual=${actStr}`;
+      })
       .join("; ");
     super(
       params.message ??
@@ -201,22 +230,46 @@ export class CassetteDriftError extends Error {
   }
 }
 
-function trimDashes(value: string): string {
+const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const CASSETTE_NAME_MAX_LEN = 100;
+
+function trimDashesAndDots(value: string): string {
   let start = 0;
   let end = value.length;
-  while (start < end && value[start] === "-") start += 1;
-  while (end > start && value[end - 1] === "-") end -= 1;
+  while (start < end && (value[start] === "-" || value[start] === ".")) start += 1;
+  while (end > start && (value[end - 1] === "-" || value[end - 1] === ".")) end -= 1;
   return value.slice(start, end);
 }
 
 export function sanitizeCassetteName(name: string): string {
-  const cleaned = trimDashes(
+  let hasNonAscii = false;
+  for (let i = 0; i < name.length; i += 1) {
+    if (name.charCodeAt(i) > 127) {
+      hasNonAscii = true;
+      break;
+    }
+  }
+  const cleaned = trimDashesAndDots(
     name
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9._-]+/g, "-")
   );
-  return cleaned || "default";
+  let base = cleaned || "default";
+  const isReserved = WINDOWS_RESERVED_NAME_RE.test(base);
+  if (isReserved) {
+    base = `cassette-${base}`;
+  }
+  if (hasNonAscii || isReserved || base.length > CASSETTE_NAME_MAX_LEN) {
+    const digest = createHash("sha256").update(name, "utf8").digest("hex").slice(0, 8);
+    let prefix = base.slice(0, CASSETTE_NAME_MAX_LEN - 9);
+    while (prefix.length > 0 && (prefix.endsWith("-") || prefix.endsWith("."))) {
+      prefix = prefix.slice(0, -1);
+    }
+    if (!prefix) prefix = "default";
+    return `${prefix}-${digest}`;
+  }
+  return base;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -395,6 +448,12 @@ export class VCREngine implements VCRController {
     this.metadata = options.metadata;
 
     const cassetteDir = options.cassetteDir ?? ".evalvcr/cassettes";
+    if (cassetteDir.includes("\0")) {
+      throw new Error("Cassette directory must not contain null bytes");
+    }
+    if (options.cassettePath !== undefined && options.cassettePath.includes("\0")) {
+      throw new Error("Cassette path must not contain null bytes");
+    }
     this.cassettePath =
       options.cassettePath ??
       join(cassetteDir, `${sanitizeCassetteName(options.name)}.evalvcr.json`);
@@ -417,7 +476,7 @@ export class VCREngine implements VCRController {
       return;
     }
 
-    const rawText = readFileSync(this.cassettePath, "utf8");
+    const rawText = readFileSync(this.cassettePath, "utf8").replace(/^\uFEFF/, "");
     const parsed: unknown = JSON.parse(rawText);
     const validated = validateCassetteV1(parsed);
     if (!validated.valid) {
@@ -827,10 +886,32 @@ export class VCREngine implements VCRController {
           .map((item, index) => ({ ...item, seq: index }))
       : this.recorded;
 
+    let cassetteName = this.name;
+    let cassetteMetadata = this.metadata;
+    let redactedCount = this.totalRedactedCount;
+    const rulesApplied = [...this.rulesApplied];
+
+    if (this.scrubEnabled) {
+      const nameRes = scrubTextDetailed(this.name);
+      cassetteName = nameRes.text;
+      redactedCount += nameRes.redactedCount;
+      for (const r of nameRes.rulesApplied) {
+        if (!rulesApplied.includes(r)) rulesApplied.push(r);
+      }
+      if (this.metadata !== undefined) {
+        const metaRes = scrubValueDetailed(this.metadata, "metadata");
+        cassetteMetadata = metaRes.value as Record<string, unknown>;
+        redactedCount += metaRes.redactedCount;
+        for (const r of metaRes.rulesApplied) {
+          if (!rulesApplied.includes(r)) rulesApplied.push(r);
+        }
+      }
+    }
+
     return {
       schemaVersion: "evalvcr.cassette.v1",
       id: this.loadedCassette?.id ?? randomUUID(),
-      name: this.name,
+      name: cassetteName,
       createdAt: this.loadedCassette?.createdAt ?? now,
       updatedAt: now,
       runtime: {
@@ -840,10 +921,10 @@ export class VCREngine implements VCRController {
       },
       scrubbing: {
         enabled: this.scrubEnabled,
-        redactedCount: this.totalRedactedCount,
-        rulesApplied: [...this.rulesApplied],
+        redactedCount,
+        rulesApplied,
       },
-      ...(this.metadata !== undefined ? { metadata: this.metadata } : {}),
+      ...(cassetteMetadata !== undefined ? { metadata: cassetteMetadata } : {}),
       interactions,
     };
   }
