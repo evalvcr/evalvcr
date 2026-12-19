@@ -34,6 +34,60 @@ function isLocalhostHost(hostname) {
   );
 }
 
+function hasAsciiControlChar(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripTrailingSlashes(text) {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0x2f) {
+    end -= 1;
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
+function sanitizeGitHubOutputText(value) {
+  const text = String(value ?? "");
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0x0d && text.charCodeAt(i + 1) === 0x0a) {
+      out += " ";
+      i += 1;
+    } else if (
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x00 ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      out += " ";
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+function trimTrailingSpacesAndNewlines(text) {
+  let end = text.length;
+  while (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code === 0x20 || code === 0x09 || code === 0x0a) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
 export function normalizeSarifUri(rawFile) {
   if (typeof rawFile !== "string" || /[\x00-\x1f\x7f-\x9f]/.test(rawFile)) {
     return SARIF_URI_DEFAULT;
@@ -84,7 +138,7 @@ function severityRank(level) {
 }
 
 function validateNextLinkUrl(rawNextUrl, apiUrl) {
-  if (typeof rawNextUrl !== "string" || /[\x00-\x1f\x7f]/.test(rawNextUrl)) {
+  if (typeof rawNextUrl !== "string" || hasAsciiControlChar(rawNextUrl)) {
     return null;
   }
   const trimmed = rawNextUrl.trim();
@@ -113,7 +167,7 @@ function validateNextLinkUrl(rawNextUrl, apiUrl) {
   if (parsed.username || parsed.password) {
     return null;
   }
-  const apiBasePath = baseUrl.pathname.replace(/\/+$/, "");
+  const apiBasePath = stripTrailingSlashes(baseUrl.pathname);
   const requiredPrefix = `${apiBasePath}/repos/`;
   if (!parsed.pathname.startsWith(requiredPrefix)) {
     return null;
@@ -397,10 +451,10 @@ export function appendGitHubOutputs(outputFile, outputs) {
   const lines = Object.entries(outputs).map(([key, value]) => {
     if (!GITHUB_OUTPUT_KEY_RE.test(key)) {
       throw new Error(
-        `Invalid GitHub output key "${String(key).replace(/\r\n|[\r\n\u2028\u2029\x00]/g, " ")}"`
+        `Invalid GitHub output key "${sanitizeGitHubOutputText(key)}"`
       );
     }
-    const safeVal = String(value ?? "").replace(/\r\n|[\r\n\u2028\u2029\x00]/g, " ");
+    const safeVal = sanitizeGitHubOutputText(value);
     return `${key}=${safeVal}`;
   });
   appendFileSync(outputFile, `${lines.join("\n")}\n`, "utf8");
@@ -423,7 +477,7 @@ export function formatInlineCode(value, options = {}) {
   const inTable = options.inTable === true;
   let raw = String(value ?? "").replace(/\r\n|\r|\n/g, " ");
   if (inTable) {
-    raw = raw.replace(/\|/g, "\\|");
+    raw = raw.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
   }
   if (raw === "") {
     return "";
@@ -626,7 +680,7 @@ function snapToCleanMarkdownBoundary(raw, cut, budgetLength) {
       }
     }
   }
-  return cut.replace(/[ \t]+$/g, "").replace(/\n+$/g, "");
+  return trimTrailingSpacesAndNewlines(cut);
 }
 
 export function truncateMarkdown(text, maxChars, notice) {

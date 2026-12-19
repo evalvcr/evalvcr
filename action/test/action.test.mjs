@@ -1165,6 +1165,7 @@ test("escapeCell blocks markdown link/image injection, formatInlineCode avoids d
   assert.equal(formatInlineCode("evalvcr/custom`rule&<tag>"), "``evalvcr/custom`rule&<tag>``");
   assert.equal(formatInlineCode("`edge`"), "`` `edge` ``");
   assert.equal(formatInlineCode("a|b", { inTable: true }), "`a\\|b`");
+  assert.equal(formatInlineCode("a\\|b", { inTable: true }), "`a\\\\\\|b`");
   assert.equal(formatInlineCode("a|b", { inTable: false }), "`a|b`");
 
   const report = makeSampleReport({
