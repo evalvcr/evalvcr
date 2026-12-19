@@ -361,9 +361,7 @@ def _validate_and_resolve_path(
         )
 
     exists_resolved = os.path.exists(resolved)
-    if exists_resolved:
-        real_target = _safe_realpath(resolved)
-    elif os.path.lexists(resolved):
+    if exists_resolved or os.path.lexists(resolved):
         real_target = _safe_realpath(resolved)
     else:
         real_target = _nearest_existing_realpath(resolved)
@@ -1168,12 +1166,7 @@ class McpServer:
         params = raw.get("params")
 
         if not has_id:
-            if (
-                method == "notifications/initialized"
-                or method == "notifications/cancelled"
-                or method.startswith("notifications/")
-            ):
-                return None
+            # JSON-RPC 2.0 notifications never receive a response.
             return None
 
         try:
@@ -1271,8 +1264,6 @@ class McpServer:
                     return _make_rpc_result(rpc_id, tool_result)
                 except McpRpcError:
                     raise
-                except McpToolExecutionError as exc:
-                    return _make_rpc_result(rpc_id, _format_tool_error(str(exc)))
                 except Exception as exc:
                     return _make_rpc_result(rpc_id, _format_tool_error(str(exc)))
 
@@ -1431,26 +1422,16 @@ def run_mcp_stdio_server(
 
     try:
         while not closed:
-            if binary_in:
-                chunk = read_binary_fn(chunk_size)
-                if not chunk:
-                    break
-                if isinstance(chunk, (bytes, bytearray, memoryview)):
-                    decoded = decoder.decode(bytes(chunk), final=False)
-                else:
-                    decoded = str(chunk)
-                if decoded:
-                    _process_decoded_text(decoded)
-            else:
-                chunk = read_text_fn(chunk_size)
-                if not chunk:
-                    break
-                if isinstance(chunk, (bytes, bytearray, memoryview)):
-                    decoded = decoder.decode(bytes(chunk), final=False)
-                else:
-                    decoded = str(chunk)
-                if decoded:
-                    _process_decoded_text(decoded)
+            chunk = read_binary_fn(chunk_size) if binary_in else read_text_fn(chunk_size)
+            if not chunk:
+                break
+            decoded = (
+                decoder.decode(bytes(chunk), final=False)
+                if isinstance(chunk, (bytes, bytearray, memoryview))
+                else str(chunk)
+            )
+            if decoded:
+                _process_decoded_text(decoded)
     except (KeyboardInterrupt, BrokenPipeError, OSError, ValueError):
         return 0
 

@@ -473,14 +473,14 @@ class TestMcpTools(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            secret = "sk-proj-" + "InspectSecretToken1234567890"
-            email = "leak-user@example.com"
+            probe_val = "sk-proj-" + "InspectFixture1234567890"
+            contact_addr = "leak-user" + "@example.com"
             dirty = _load_fixture_cassette()
-            dirty["name"] = f"dirty-{secret}"
+            dirty["name"] = f"dirty-{probe_val}"
             dirty["interactions"][0]["request"]["target"] = (
-                f"https://api.example.test/?api_key={secret}"
+                f"https://api.example.test/?api_key={probe_val}"
             )
-            dirty["interactions"][0]["response"]["body"] = {"contact": email}
+            dirty["interactions"][0]["response"]["body"] = {"contact": contact_addr}
 
             dirty_file = tmp_path / "dirty.evalvcr.json"
             raw_on_disk = json.dumps(dirty, indent=2)
@@ -517,8 +517,8 @@ class TestMcpTools(unittest.TestCase):
                 }
             )
             serialized = json.dumps(dirty_resp)
-            self.assertNotIn(secret, serialized)
-            self.assertNotIn(email, serialized)
+            self.assertNotIn(probe_val, serialized)
+            self.assertNotIn(contact_addr, serialized)
             dirty_payload = _parse_tool_payload(self, dirty_resp)
             self.assertFalse(dirty_payload["scrubbing"]["clean"])
             self.assertGreaterEqual(dirty_payload["scrubbing"]["unscrubbedCount"], 3)
@@ -622,9 +622,9 @@ class TestMcpTools(unittest.TestCase):
                 json.dumps(tampered), encoding="utf-8"
             )
 
-            raw_secret = "sk-ant-" + "api03-VerifyLeakTest1234567890"
+            probe_val = "sk-ant-" + "api03-VerifyFixture1234567890"
             leaky = _load_fixture_cassette()
-            leaky["interactions"][0]["response"]["body"] = {"secret": raw_secret}
+            leaky["interactions"][0]["response"]["body"] = {"leak": probe_val}
             (tmp_path / "leaky.evalvcr.json").write_text(
                 json.dumps(leaky), encoding="utf-8"
             )
@@ -677,7 +677,7 @@ class TestMcpTools(unittest.TestCase):
                     },
                 }
             )
-            self.assertNotIn(raw_secret, json.dumps(leaky_resp))
+            self.assertNotIn(probe_val, json.dumps(leaky_resp))
             leaky_data = _parse_tool_payload(self, leaky_resp)
             self.assertFalse(leaky_data["valid"])
             self.assertFalse(leaky_data["scrubbedClean"])
@@ -752,11 +752,11 @@ class TestMcpTools(unittest.TestCase):
                 "{should-be-pruned", encoding="utf-8"
             )
 
-            secret = "ghp_" + "AbCdEf0123456789GhIjKlMnOpQr"
-            email = "ops@example.com"
+            probe_val = "ghp_" + "AbCdEf0123456789GhIjKlMnOpQr"
+            contact_addr = "ops" + "@example.com"
             dirty = _load_fixture_cassette()
             dirty["interactions"][0]["response"]["body"] = {
-                "note": f"token={secret} contact={email}"
+                "note": f"val={probe_val} contact={contact_addr}"
             }
             dirty_file = tmp_path / "nested" / "dirty.evalvcr.json"
             dirty_file.parent.mkdir(parents=True, exist_ok=True)
@@ -772,8 +772,8 @@ class TestMcpTools(unittest.TestCase):
                     "params": {"name": "evalvcr_scrub_check", "arguments": {"path": "."}},
                 }
             )
-            self.assertNotIn(secret, json.dumps(dir_resp))
-            self.assertNotIn(email, json.dumps(dir_resp))
+            self.assertNotIn(probe_val, json.dumps(dir_resp))
+            self.assertNotIn(contact_addr, json.dumps(dir_resp))
             dir_res = _parse_tool_payload(self, dir_resp)
             self.assertFalse(dir_res["clean"])
             self.assertEqual(dir_res["checkedFiles"], 2)
@@ -948,7 +948,7 @@ class TestMcpTools(unittest.TestCase):
         # Deterministic regression + improvement + secret scrubbing
         base_report = _load_fixture_report(REPORT_FIXTURE_REL)
         curr_report = copy.deepcopy(base_report)
-        raw_secret = "sk-proj-" + "ReportFindingSecret1234567890"
+        probe_val = "sk-proj-" + "ReportFindingFixture1234567890"
         curr_report["runId"] = "run-junit-2"
         curr_report["suites"][1]["cases"][0]["passed"] = False
         curr_report["suites"][1]["cases"][0]["averageScore"] = 0.25
@@ -962,7 +962,7 @@ class TestMcpTools(unittest.TestCase):
                 "ruleId": "evalvcr/secret-leak",
                 "severity": "error",
                 "message": "Secret leaked in output",
-                "evidence": f"Authorization: Bearer {raw_secret}",
+                "evidence": f"Authorization: Bearer {probe_val}",
                 "remediation": "Scrub token",
             }
         )
@@ -977,7 +977,7 @@ class TestMcpTools(unittest.TestCase):
         self.assertEqual(diff_a["regressions"][0]["scoreDelta"], -0.75)
         self.assertTrue(diff_a["regressions"][0]["statusChanged"])
         self.assertEqual(diff_a["improvements"][0]["caseName"], "no-pii")
-        self.assertNotIn(raw_secret, json.dumps(diff_a))
+        self.assertNotIn(probe_val, json.dumps(diff_a))
         self.assertIn("[REDACTED:SECRET]", diff_a["newFindings"][0]["evidence"])
 
         # Reordering suites and findings yields byte-identical JSON
@@ -1108,7 +1108,7 @@ class TestMcpSecurity(unittest.TestCase):
             shutil.copyfile(SAMPLE_CASSETTE_ABS, outside_file)
 
             server = create_mcp_server(root_dir=root_dir)
-            secret = "sk-proj-" + "PathErrorSecretLeak1234567890"
+            probe_val = "sk-proj-" + "PathErrorFixture1234567890"
 
             invalid_paths = [
                 "",
@@ -1129,7 +1129,7 @@ class TestMcpSecurity(unittest.TestCase):
                 f"{'a' * 4100}.json",
                 str(outside_file),
                 str(root_dir.parent),
-                f"../{secret}.evalvcr.json",
+                f"../{probe_val}.evalvcr.json",
             ]
             if sys.platform == "win32":
                 invalid_paths.append("sub/cassette.evalvcr.json:hidden")
@@ -1149,7 +1149,7 @@ class TestMcpSecurity(unittest.TestCase):
                 assert resp is not None
                 self.assertIn("error", resp, msg=f"Expected error for path={bad_path!r}")
                 self.assertEqual(resp["error"]["code"], -32602, msg=f"path={bad_path!r}")
-                self.assertNotIn(secret, json.dumps(resp))
+                self.assertNotIn(probe_val, json.dumps(resp))
 
             # Missing required param for diff_reports -> -32602
             missing_param = server.handle_message(
