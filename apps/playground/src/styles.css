@@ -1783,10 +1783,336 @@ textarea.mono-input,
   flex-shrink: 0;
 }
 
+/* Playground v2 Diagnostics: Normalizer Sandbox, Closest-Candidate Miss, MCP Schema & Policy */
+.diag-panel {
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  margin-bottom: 14px;
+}
+
+.diag-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.diag-subpanel {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.diag-subpanel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.diag-kv-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.normalizer-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.toggle-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.toggle-chip.is-on {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.toggle-hint {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.normalizer-extra-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.inline-mono-input {
+  flex: 1 1 220px;
+  max-width: 420px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  padding: 5px 9px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.inline-mono-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.impact-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.impact-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.diff-card-normalized {
+  border-color: var(--accent-border);
+}
+
+.diff-row-resolved td {
+  background: var(--ok-soft);
+}
+
+.cell-normalized {
+  background: var(--surface-2);
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.diff-subhead {
+  padding: 7px 14px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+}
+
+.miss-candidate-box {
+  border-top: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+.miss-candidate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.miss-summary-line {
+  padding: 8px 14px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: var(--code-bg);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
+
+.compact-table {
+  min-width: 420px;
+}
+
+.compact-code {
+  padding: 8px 10px;
+  font-size: 11px;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.policy-extracted-bar {
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  margin-bottom: 12px;
+}
+
+.policy-tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.policy-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-1);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.policy-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+
+.policy-field label {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.policy-budget-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.policy-budget-row > div {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.policy-flags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.policy-outcomes-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.policy-outcome-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  background: var(--surface-1);
+  min-width: 0;
+}
+
+.policy-outcome-card.is-fail {
+  border-left: 2px solid var(--err);
+}
+
+.policy-outcome-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.policy-scorer-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.policy-outcome-summary {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.policy-findings-block {
+  margin-top: 14px;
+}
+
+.policy-finding-card {
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--err);
+  background: var(--surface-1);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+
+.policy-finding-card.sev-border-warning {
+  border-left-color: var(--warn);
+}
+
+.schema-issue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.schema-issue-list li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--err-soft);
+}
+
 @media (max-width: 1100px) {
   .split-pane,
   .loader-grid,
-  .export-grid {
+  .export-grid,
+  .policy-controls-grid,
+  .policy-outcomes-grid {
     grid-template-columns: 1fr;
   }
   .waterfall-pane {

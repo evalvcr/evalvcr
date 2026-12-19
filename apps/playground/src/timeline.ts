@@ -209,15 +209,47 @@ export function buildTimelineFromCassette(cassette: CassetteV1): {
         interaction.request.sdk?.operation ??
         interaction.request.target,
     ];
-    const toolCalls = interaction.response?.sdk?.toolCalls;
+    const sdkToolCalls = interaction.response?.sdk?.toolCalls;
+    const bodyObj =
+      interaction.response?.body &&
+      typeof interaction.response.body === "object" &&
+      !Array.isArray(interaction.response.body)
+        ? (interaction.response.body as Record<string, unknown>)
+        : null;
+    const bodyToolCalls = Array.isArray(bodyObj?.tool_calls)
+      ? bodyObj.tool_calls
+      : Array.isArray(bodyObj?.toolCalls)
+        ? bodyObj.toolCalls
+        : undefined;
+    const toolCalls = Array.isArray(sdkToolCalls) ? sdkToolCalls : bodyToolCalls;
     const toolCallNames = Array.isArray(toolCalls)
-      ? toolCalls.map((tc) => tc?.name).filter((name): name is string => typeof name === "string" && name.length > 0)
+      ? toolCalls
+          .map((tc) =>
+            tc && typeof tc === "object" && "name" in tc
+              ? (tc as { name?: unknown }).name
+              : undefined
+          )
+          .filter((name): name is string => typeof name === "string" && name.length > 0)
       : undefined;
     const model = interaction.request.sdk?.model;
     const chunkCount = interaction.response.sdk?.chunks?.length;
+    const sessionId =
+      interaction.request.headers?.["Mcp-Session-Id"] ??
+      interaction.request.headers?.["mcp-session-id"] ??
+      interaction.response.headers?.["Mcp-Session-Id"] ??
+      interaction.response.headers?.["mcp-session-id"];
+    const lastEventId =
+      interaction.request.headers?.["Last-Event-ID"] ??
+      interaction.request.headers?.["last-event-id"];
     const sublabelParts = [`${interaction.provider} · ${interaction.kind}`];
     if (model) {
       sublabelParts.push(model);
+    }
+    if (sessionId) {
+      sublabelParts.push(`session=${sessionId}`);
+    }
+    if (lastEventId) {
+      sublabelParts.push(`Last-Event-ID=${lastEventId}`);
     }
     if (typeof chunkCount === "number") {
       sublabelParts.push(`${chunkCount} chunks`);
@@ -229,12 +261,14 @@ export function buildTimelineFromCassette(cassette: CassetteV1): {
 
     const isMcp =
       interaction.kind === "mcp.stdio" || interaction.kind === "mcp.http";
-    const isLlm =
-      interaction.kind === "llm.chat" || interaction.kind === "llm.responses";
+    const isLlmOrAgent =
+      interaction.kind === "llm.chat" ||
+      interaction.kind === "llm.responses" ||
+      interaction.kind === "agent.turn";
 
-    // Only indent an MCP tool call when it follows an LLM turn; never emit an orphan guide on seq #0.
+    // Only indent an MCP tool call when it follows an LLM or agent turn; never emit an orphan guide on seq #0.
     const depth = isMcp && sawLlmTurn ? 1 : 0;
-    if (isLlm) {
+    if (isLlmOrAgent) {
       sawLlmTurn = true;
     }
 

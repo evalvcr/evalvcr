@@ -35,7 +35,7 @@ export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcutDescriptor[] = [
   { keys: ["?"], description: "Toggle keyboard shortcuts cheat sheet", scope: "Global" },
   { keys: ["Esc"], description: "Dismiss dialog or clear active search", scope: "Global" },
   { keys: ["/"], description: "Focus waterfall span search", scope: "Global" },
-  { keys: ["1–4"], description: "Switch tabs (Waterfall, Drift, Security, Export)", scope: "Global" },
+  { keys: ["1–5"], description: "Switch tabs (Waterfall, Drift, Security, Policy & Schema, Export)", scope: "Global" },
   { keys: ["←", "→"], description: "Cycle focused tab bar (or [ / ])", scope: "Global" },
   { keys: ["↑", "↓"], description: "Select previous / next visible span (or k / j)", scope: "Waterfall" },
   { keys: ["Home", "End"], description: "Jump to first / last visible span", scope: "Waterfall" },
@@ -148,6 +148,8 @@ export function serializeHashFilterState(state: HashFilterState): string {
   return parts.length > 0 ? `#${parts.join("&")}` : "";
 }
 
+export type PlaygroundTab = "timeline" | "diff" | "findings" | "policy" | "export";
+
 export interface ShortcutKeyInput {
   key: string;
   ctrlKey?: boolean;
@@ -158,7 +160,7 @@ export interface ShortcutKeyInput {
   inTablist?: boolean;
   loaderOpen: boolean;
   shortcutsOpen: boolean;
-  activeTab: "timeline" | "diff" | "findings" | "export";
+  activeTab: PlaygroundTab;
   hasSpanQuery: boolean;
 }
 
@@ -169,15 +171,16 @@ export type PlaygroundShortcutAction =
   | { type: "close-loader" }
   | { type: "toggle-shortcuts" }
   | { type: "focus-search" }
-  | { type: "switch-tab"; tab: "timeline" | "diff" | "findings" | "export" }
+  | { type: "switch-tab"; tab: PlaygroundTab }
   | { type: "cycle-tab"; step: -1 | 1 }
   | { type: "select-span"; target: "first" | "last" | "prev" | "next" }
   | { type: "copy-selected-span" };
 
-const TAB_ORDER: readonly ("timeline" | "diff" | "findings" | "export")[] = [
+const TAB_ORDER: readonly PlaygroundTab[] = [
   "timeline",
   "diff",
   "findings",
+  "policy",
   "export",
 ];
 
@@ -218,7 +221,13 @@ export function resolvePlaygroundShortcut(input: ShortcutKeyInput): PlaygroundSh
     return { type: "focus-search" };
   }
 
-  if (input.key === "1" || input.key === "2" || input.key === "3" || input.key === "4") {
+  if (
+    input.key === "1" ||
+    input.key === "2" ||
+    input.key === "3" ||
+    input.key === "4" ||
+    input.key === "5"
+  ) {
     const tab = TAB_ORDER[Number(input.key) - 1];
     return tab ? { type: "switch-tab", tab } : { type: "noop" };
   }
