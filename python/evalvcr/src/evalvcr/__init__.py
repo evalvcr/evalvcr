@@ -109,6 +109,17 @@ from evalvcr.diff import (
     format_cassette_diff_pretty,
 )
 from evalvcr.init_project import init_project
+from evalvcr.mcp_server import (
+    EVALVCR_MCP_TOOLS,
+    MCP_PROTOCOL_VERSION,
+    SUPPORTED_MCP_PROTOCOL_VERSIONS,
+    McpRpcError,
+    McpServer,
+    McpToolExecutionError,
+    create_mcp_server,
+    diff_reports,
+    run_mcp_stdio_server,
+)
 from evalvcr.verify import (
     discover_verify_targets,
     format_verify_pretty,
@@ -119,6 +130,15 @@ from evalvcr.verify import (
 __all__ = [
     "__version__",
     "init_project",
+    "MCP_PROTOCOL_VERSION",
+    "SUPPORTED_MCP_PROTOCOL_VERSIONS",
+    "EVALVCR_MCP_TOOLS",
+    "McpRpcError",
+    "McpToolExecutionError",
+    "McpServer",
+    "create_mcp_server",
+    "diff_reports",
+    "run_mcp_stdio_server",
     "discover_verify_targets",
     "verify_artifact_file",
     "verify_artifacts",

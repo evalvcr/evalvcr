@@ -9,13 +9,16 @@ import argparse
 import json
 import math
 import os
+import signal
 import sys
+import threading
 from pathlib import Path
 from typing import Any, NoReturn, Sequence
 
 from evalvcr._version import __version__
 from evalvcr.diff import diff_cassettes, format_cassette_diff
 from evalvcr.init_project import init_project
+from evalvcr.mcp_server import run_mcp_stdio_server
 from evalvcr.cassette import (
     VALID_MODES,
     validate_cassette_v1,
@@ -411,6 +414,46 @@ def _handle_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _handle_mcp(args: argparse.Namespace) -> int:
+    root_flag: str | None = args.root
+    root_dir: str | Path = Path.cwd()
+    if root_flag is not None:
+        if not root_flag.strip() or "\x00" in root_flag:
+            raise EvalVCRCLIError(f'Invalid --root path: "{root_flag}"')
+        try:
+            abs_root = Path(root_flag).resolve()
+        except (OSError, RuntimeError) as exc:
+            raise EvalVCRCLIError(f'Invalid --root path: "{root_flag}": {exc}') from exc
+        if not abs_root.exists():
+            raise EvalVCRCLIError(f"Root directory not found: {root_flag}")
+        if not abs_root.is_dir():
+            raise EvalVCRCLIError(
+                f"Expected a directory for --root but got: {root_flag}"
+            )
+        root_dir = abs_root
+
+    prev_sigterm = None
+    installed_sigterm = False
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+        def _on_sigterm(_signum: int, _frame: Any) -> NoReturn:
+            raise KeyboardInterrupt
+
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+            installed_sigterm = True
+        except (OSError, ValueError):
+            installed_sigterm = False
+
+    try:
+        return run_mcp_stdio_server(root_dir=root_dir)
+    finally:
+        if installed_sigterm and prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except (OSError, ValueError):
+                pass
+
+
 def build_parser() -> _StrictArgumentParser:
     parser = _StrictArgumentParser(
         prog="evalvcr",
@@ -512,6 +555,16 @@ def build_parser() -> _StrictArgumentParser:
     export_p.add_argument("--json", action="store_true", help="Alias for --format json")
     export_p.add_argument("--output", default=None)
 
+    mcp_p = sub.add_parser(
+        "mcp",
+        help="Start read-only local MCP stdio server for cassettes and reports",
+    )
+    mcp_p.add_argument(
+        "--root",
+        default=None,
+        help="Workspace root directory for MCP stdio server (default: cwd)",
+    )
+
     return parser
 
 
@@ -544,6 +597,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_verify(args)
         if args.command == "export":
             return _handle_export(args)
+        if args.command == "mcp":
+            return _handle_mcp(args)
         raise EvalVCRCLIError(f"Unknown command: {args.command}")
     except EvalVCRCLIError as exc:
         sys.stderr.write(f"evalvcr: {scrub_text(str(exc))}\n")
