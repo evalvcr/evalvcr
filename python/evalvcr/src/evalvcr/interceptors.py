@@ -320,18 +320,21 @@ class _ReplayStream:
         self._iter = iter(self._chunks)
         self._final_text = final_text
         self._truncation_error = truncation_error
+        self._truncation_raised = False
+        self._closed = False
 
     def __iter__(self) -> _ReplayStream:
         return self
 
     def __next__(self) -> Any:
+        if self._closed:
+            raise StopIteration
         try:
             return _as_replay_object(next(self._iter))
         except StopIteration:
-            if self._truncation_error is not None:
-                err = self._truncation_error
-                self._truncation_error = None
-                raise err from None
+            if self._truncation_error is not None and not self._truncation_raised:
+                self._truncation_raised = True
+                raise self._truncation_error from None
             raise
 
     def __enter__(self) -> _ReplayStream:
@@ -382,6 +385,8 @@ class _ReplayStream:
         return message
 
     def close(self) -> None:
+        self._closed = True
+        self._chunks = []
         self._iter = iter(())
 
 

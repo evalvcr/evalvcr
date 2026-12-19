@@ -14,6 +14,7 @@ import {
   EvalVCRFaultError,
   FaultEngine,
   malformedJsonFault,
+  MAX_FAULT_DELAY_MS,
   mcpToolErrorFault,
   rateLimitFault,
   serviceUnavailableFault,
@@ -1098,5 +1099,392 @@ describe("deterministic fault-injection engine", () => {
       "evalvcr.fault.id": "to-trace",
     });
     expect(traces[2]!.status).toBe("ok");
+  });
+
+  it("enforces safe-integer seed bounds, delayMs cap, RFC header validation, and strict rule/action keys", () => {
+    // Safe integer bounds match Python 1:1
+    for (const validSeed of [0, -1, -2147483648, 0xffffffff, 2 ** 32, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]) {
+      const v = createSeededRng(validSeed)();
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThan(1);
+    }
+    for (const badSeed of [2 ** 53, -(2 ** 53), 1e22, 1e25, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => createSeededRng(badSeed)).toThrow(/safe integer/i);
+    }
+
+    // delayMs cap
+    expect(MAX_FAULT_DELAY_MS).toBe(60_000);
+    expect(() =>
+      validateFaultRules([timeoutFault({ provider: "x" }, { delayMs: MAX_FAULT_DELAY_MS })])
+    ).not.toThrow();
+    for (const hugeDelay of [MAX_FAULT_DELAY_MS + 1, 2147483648, 1e300]) {
+      expect(() =>
+        validateFaultRules([timeoutFault({ provider: "x" }, { delayMs: hugeDelay })])
+      ).toThrow(/delayMs/i);
+    }
+
+    // Strict HTTP header names, CRLF/control/non-Latin-1 values, and factory proto/type checks
+    expect(() =>
+      validateFaultRules([
+        rateLimitFault({ provider: "x" }, { headers: { "X-Custom": "ok\tval" } }),
+      ])
+    ).not.toThrow();
+    for (const badHeaders of [
+      { "x-evil\r\nSet-Cookie": "a=1" },
+      { "bad header": "val" },
+      { "": "val" },
+      { "x-ok": "val\r\nSet-Cookie: admin=1" },
+      { "x-ok": "val\0null" },
+      { "x-ok": "emoji-\u2603" },
+    ]) {
+      expect(() =>
+        validateFaultRules([
+          { match: { provider: "x" }, action: { type: "http_status", status: 500, headers: badHeaders } },
+        ])
+      ).toThrow(/Invalid http_status fault/i);
+    }
+    expect(() =>
+      rateLimitFault({ provider: "x" }, { headers: JSON.parse('{"__proto__":"evil"}') })
+    ).toThrow(/forbidden header key/i);
+    expect(() =>
+      rateLimitFault({ provider: "x" }, { headers: "bad" as unknown as Record<string, string> })
+    ).toThrow(/headers must be a plain object/i);
+    expect(() =>
+      rateLimitFault({ provider: "x" }, { retryAfter: "1\r\nX-Injected: 1" })
+    ).toThrow(/disallowed control/i);
+
+    // Forbidden __proto__ and unknown typo keys on rules and actions
+    const badSchemaRules: unknown[] = [
+      JSON.parse('{"match":{"provider":"x"},"action":{"type":"timeout"},"__proto__":{"p":1}}'),
+      JSON.parse('{"match":{"provider":"x"},"action":{"type":"timeout","__proto__":{"p":1}}}'),
+      { match: { provider: "x" }, action: { type: "timeout", delay_ms: 50 } },
+      { match: { provider: "x" }, action: { type: "truncated_stream", keepChunks: 1, error_message: "x" } },
+      { match: { provider: "x" }, action: { type: "timeout" }, consume_interaction: true },
+    ];
+    for (const rule of badSchemaRules) {
+      expect(() => validateFaultRules([rule as FaultRule])).toThrow(/Invalid/i);
+    }
+
+    // defineEval eagerly validates faultSeed
+    expect(() =>
+      defineEval("bad-seed", {
+        faultSeed: Number.NaN,
+        data: [{ input: "a" }],
+        task: async () => "ok",
+      })
+    ).toThrow(/seed/i);
+  });
+
+  it("handles non-streaming SDK truncated_stream, fetch null-body/1xx/empty-array/cancel, MCP error proxy, deep-clone isolation, and concurrent traces", async () => {
+    const dir = makeTempDir();
+
+    // Non-streaming OpenAI & Anthropic must throw EvalVCRFaultError on truncated_stream (never return AsyncGenerator)
+    const oaiPath = join(dir, "oai-nonstream.evalvcr.json");
+    await withVCR({ name: "oai-ns", cassettePath: oaiPath, mode: "record" }, async (vcr) => {
+      const client = wrapOpenAI(
+        {
+          chat: { completions: { create: async () => ({ choices: [{ message: { content: "ok" } }] }) } },
+          responses: { create: async () => ({ output_text: "ok-resp" }) },
+        },
+        vcr
+      );
+      await client.chat!.completions.create({ model: "gpt-4o", messages: [{ role: "user", content: "hi" }] });
+      await client.responses!.create({ model: "gpt-4o", input: "hi" });
+    });
+    await withVCR(
+      {
+        name: "oai-ns-replay",
+        cassettePath: oaiPath,
+        mode: "strict",
+        faults: [
+          truncatedStreamFault({ seq: 0 }, 1),
+          truncatedStreamFault({ seq: 1 }, 1),
+        ],
+      },
+      async (vcr) => {
+        const client = wrapOpenAI(
+          {
+            chat: { completions: { create: async () => { throw new Error("no live"); } } },
+            responses: { create: async () => { throw new Error("no live"); } },
+          },
+          vcr
+        );
+        await expect(
+          client.chat!.completions.create({ model: "gpt-4o", messages: [{ role: "user", content: "hi" }] })
+        ).rejects.toBeInstanceOf(EvalVCRFaultError);
+        const okChat = (await client.chat!.completions.create({
+          model: "gpt-4o",
+          messages: [{ role: "user", content: "hi" }],
+        })) as { choices: Array<{ message: { content: string } }> };
+        expect(okChat.choices[0]?.message.content).toBe("ok");
+
+        await expect(
+          client.responses!.create({ model: "gpt-4o", input: "hi" })
+        ).rejects.toBeInstanceOf(EvalVCRFaultError);
+        const okResp = (await client.responses!.create({ model: "gpt-4o", input: "hi" })) as { output_text: string };
+        expect(okResp.output_text).toBe("ok-resp");
+      }
+    );
+
+    const antPath = join(dir, "ant-nonstream.evalvcr.json");
+    await withVCR({ name: "ant-ns", cassettePath: antPath, mode: "record" }, async (vcr) => {
+      const client = wrapAnthropic(
+        { messages: { create: async () => ({ content: [{ type: "text", text: "ok" }] }) } },
+        vcr
+      );
+      await client.messages.create({ model: "claude", messages: [{ role: "user", content: "hi" }] });
+    });
+    await withVCR(
+      {
+        name: "ant-ns-replay",
+        cassettePath: antPath,
+        mode: "strict",
+        faults: [truncatedStreamFault({ provider: "anthropic" }, 1)],
+      },
+      async (vcr) => {
+        const client = wrapAnthropic(
+          { messages: { create: async () => { throw new Error("no live"); } } },
+          vcr
+        );
+        await expect(
+          client.messages.create({ model: "claude", messages: [{ role: "user", content: "hi" }] })
+        ).rejects.toBeInstanceOf(EvalVCRFaultError);
+        const ok = (await client.messages.create({
+          model: "claude",
+          messages: [{ role: "user", content: "hi" }],
+        })) as { content: Array<{ text: string }> };
+        expect(ok.content[0]?.text).toBe("ok");
+      }
+    );
+
+    // Fetch null-body 204 + truncated_stream and 1xx http_status raise EvalVCRFaultError (not Undici TypeError/RangeError)
+    const f204Path = join(dir, "f204.evalvcr.json");
+    await withVCR({ name: "f204", cassettePath: f204Path, mode: "record" }, async (vcr) => {
+      await vcr.interact({
+        kind: "http.fetch",
+        provider: "ex.test",
+        request: { method: "DELETE", target: "https://ex.test/item" },
+        execute: () => ({ response: { status: 204 } }),
+      });
+    });
+    await withVCR(
+      {
+        name: "f204-faults",
+        cassettePath: f204Path,
+        mode: "strict",
+        faults: [
+          truncatedStreamFault({ seq: 0, occurrence: 1 }, 0),
+          { match: { seq: 0, occurrence: 1 }, action: { type: "http_status", status: 101 } },
+        ],
+      },
+      async (vcr) => {
+        const fetchFn = createVCRFetch(vcr);
+        await expect(fetchFn("https://ex.test/item", { method: "DELETE" })).rejects.toMatchObject({
+          name: "EvalVCRFaultError",
+          faultType: "truncated_stream",
+        });
+        await expect(fetchFn("https://ex.test/item", { method: "DELETE" })).rejects.toMatchObject({
+          name: "EvalVCRFaultError",
+          faultType: "http_status",
+          status: 101,
+        });
+        const ok = await fetchFn("https://ex.test/item", { method: "DELETE" });
+        expect(ok.status).toBe(204);
+      }
+    );
+
+    // Fetch empty chunked array body: [] yields 0 chunks (no bogus "[]"), and reader.cancel() cleans up cleanly
+    const fArrPath = join(dir, "farr.evalvcr.json");
+    await withVCR({ name: "farr", cassettePath: fArrPath, mode: "record" }, async (vcr) => {
+      await vcr.interact({
+        kind: "http.fetch",
+        provider: "ex.test",
+        request: { method: "GET", target: "https://ex.test/arr" },
+        execute: () => ({
+          response: {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: [],
+            sdk: { chunks: [] },
+          },
+        }),
+      });
+    });
+    await withVCR(
+      {
+        name: "farr-replay",
+        cassettePath: fArrPath,
+        mode: "strict",
+        faults: [truncatedStreamFault({ seq: 0 }, 1)],
+      },
+      async (vcr) => {
+        const fetchFn = createVCRFetch(vcr);
+        const resp = await fetchFn("https://ex.test/arr");
+        const reader = resp.body!.getReader();
+        const got: string[] = [];
+        await expect(
+          (async () => {
+            while (true) {
+              const item = await reader.read();
+              if (item.done) break;
+              got.push(new TextDecoder().decode(item.value));
+            }
+          })()
+        ).rejects.toBeInstanceOf(EvalVCRFaultError);
+        expect(got).toEqual([]);
+        const ok = await fetchFn("https://ex.test/arr");
+        expect(await ok.json()).toEqual([]);
+      }
+    );
+
+    // Stream cancellation on truncated fetch stream releases cleanly without unhandled errors
+    const cancelPath = join(dir, "cancel.evalvcr.json");
+    await recordSampleCassette(cancelPath);
+    await withVCR(
+      {
+        name: "cancel-stream",
+        cassettePath: cancelPath,
+        mode: "strict",
+        faults: [truncatedStreamFault({ seq: 0 }, 1)],
+      },
+      async (vcr) => {
+        const fetchFn = createVCRFetch(vcr);
+        const resp = await fetchFn("https://api.example.test/v1/items");
+        const reader = resp.body!.getReader();
+        const first = await reader.read();
+        expect(first.done).toBe(false);
+        await reader.cancel("abort early");
+        const afterCancel = await reader.read();
+        expect(afterCancel.done).toBe(true);
+        const ok = await fetchFn("https://api.example.test/v1/items");
+        expect(await ok.json()).toEqual({ items: ["a", "b"] });
+      }
+    );
+
+    // createMCPServerProxy must NOT swallow truncated_stream when recorded response had mcp.error
+    const mcpErrPath = join(dir, "mcperr.evalvcr.json");
+    await withVCR({ name: "mcperr", cassettePath: mcpErrPath, mode: "record" }, async (vcr) => {
+      const proxy = createMCPServerProxy({
+        vcr,
+        provider: "m",
+        target: "stdio://m",
+        forward: async (req) => ({
+          jsonrpc: "2.0",
+          id: req.id ?? null,
+          error: { code: -32000, message: "recorded upstream err" },
+        }),
+      });
+      await proxy.handleRequest({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "x" } });
+    });
+    await withVCR(
+      {
+        name: "mcperr-replay",
+        cassettePath: mcpErrPath,
+        mode: "strict",
+        faults: [truncatedStreamFault({ seq: 0 }, 0)],
+      },
+      async (vcr) => {
+        const proxy = createMCPServerProxy({
+          vcr,
+          provider: "m",
+          target: "stdio://m",
+          forward: async () => {
+            throw new Error("no live");
+          },
+        });
+        await expect(
+          proxy.handleRequest({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "x" } })
+        ).rejects.toMatchObject({ faultType: "truncated_stream" });
+        const recorded = await proxy.handleRequest({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "x" },
+        });
+        expect(recorded.error?.message).toBe("recorded upstream err");
+      }
+    );
+
+    // Deep-clone isolation: mutating syntheticInteraction must NOT corrupt recorded cassette in memory
+    const mutPath = join(dir, "mut.evalvcr.json");
+    await withVCR({ name: "mut", cassettePath: mutPath, mode: "record" }, async (vcr) => {
+      await vcr.interact({
+        kind: "http.fetch",
+        provider: "m.test",
+        request: { method: "POST", target: "https://m.test/s", body: { nested: "orig" } },
+        execute: () => ({ response: { status: 200, sdk: { chunks: [{ t: "orig" }] } } }),
+      });
+    });
+    await withVCR(
+      {
+        name: "mut-replay",
+        cassettePath: mutPath,
+        mode: "strict",
+        faults: [truncatedStreamFault({ seq: 0 }, 1)],
+      },
+      async (vcr) => {
+        const synth = await vcr.interact({
+          kind: "http.fetch",
+          provider: "m.test",
+          request: { method: "POST", target: "https://m.test/s", body: { nested: "orig" } },
+          execute: () => {
+            throw new Error("no live");
+          },
+        });
+        (synth.request.body as { nested: string }).nested = "CORRUPTED";
+        (synth.response.sdk!.chunks![0] as { t: string }).t = "CORRUPTED";
+
+        const retry = await vcr.interact({
+          kind: "http.fetch",
+          provider: "m.test",
+          request: { method: "POST", target: "https://m.test/s", body: { nested: "orig" } },
+          execute: () => {
+            throw new Error("no live");
+          },
+        });
+        expect((retry.request.body as { nested: string }).nested).toBe("orig");
+        expect((retry.response.sdk!.chunks![0] as { t: string }).t).toBe("orig");
+      }
+    );
+
+    // Concurrent Promise.all timeout + http_status trace span attribution (no swapped/duplicate fault IDs)
+    const racePath = join(dir, "race-suite--case-1.evalvcr.json");
+    await withVCR({ name: "race-suite--case-1", cassettePath: racePath, mode: "record" }, async (vcr) => {
+      await vcr.interact({
+        kind: "http.fetch",
+        provider: "a.test",
+        request: { method: "GET", target: "https://a.test/1" },
+        execute: () => ({ response: { status: 200, body: { a: 1 } } }),
+      });
+      await vcr.interact({
+        kind: "http.fetch",
+        provider: "b.test",
+        request: { method: "GET", target: "https://b.test/2" },
+        execute: () => ({ response: { status: 200, body: { b: 2 } } }),
+      });
+    });
+    clearRegisteredSuites();
+    defineEval("race-suite", {
+      cassetteDir: dir,
+      faults: [
+        timeoutFault({ provider: "a.test" }, { id: "timeout-A", delayMs: 20 }),
+        rateLimitFault({ provider: "b.test" }, { id: "rl-B" }),
+      ],
+      data: [{ name: "case-1", input: "go" }],
+      task: async (_inp, ctx) => {
+        const fetchFn = createVCRFetch(ctx.vcr);
+        await Promise.all([
+          fetchFn("https://a.test/1").catch(() => "caught-a"),
+          fetchFn("https://b.test/2"),
+        ]);
+        return "done";
+      },
+    });
+    const raceReport = await runEvals({ mode: "replay", cassetteDir: dir, noPersist: true });
+    expect(raceReport.status).toBe("passed");
+    const faultIds = raceReport.suites[0]!.cases[0]!.trials[0]!.traces
+      .map((s) => s.attributes?.["evalvcr.fault.id"])
+      .sort();
+    expect(faultIds).toEqual(["rl-B", "timeout-A"]);
   });
 });

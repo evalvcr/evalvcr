@@ -785,13 +785,12 @@ class AsyncVCRHttpResponse:
                 for offset in range(0, len(raw), chunk_size):
                     self._ensure_readable()
                     yield raw[offset : offset + chunk_size]
+        if self._truncation_error is not None:
+            self.is_stream_consumed = True
+            raise self._truncation_error
         if self._content_cache is None:
             self._content_cache = b"".join(collected)
         self.is_stream_consumed = True
-        if self._truncation_error is not None:
-            err = self._truncation_error
-            self._truncation_error = None
-            raise err
 
     async def aiter_raw(self, chunk_size: int | None = None) -> AsyncIterator[bytes]:
         async for chunk in self.aiter_bytes(chunk_size=chunk_size):
@@ -891,6 +890,8 @@ class AsyncVCRHttpResponse:
         tb: Any = None,
     ) -> None:
         self.is_closed = True
+        if not self._pre_read:
+            self._chunks = []
         if commit and not self._live_failed:
             self._commit_if_needed()
         await self._close_live_upstream(exc_type, exc, tb)
@@ -1062,12 +1063,12 @@ class AsyncVCRHttpClient:
         status_code = int(resp_data.get("status", 200))
         headers = _extract_headers_dict(resp_data.get("headers"), strip_hop_by_hop=True)
         encoding = _encoding_from_headers(headers)
+        sdk_block = resp_data.get("sdk")
+        has_sdk_chunks = isinstance(sdk_block, dict) and isinstance(sdk_block.get("chunks"), list)
         chunks = _extract_replay_chunks(resp_data, encoding, headers, raw_body=raw_body)
-        if trunc_err is not None and not chunks and "body" in resp_data and resp_data["body"] not in (None, ""):
-            keep_chunks = int(fault_meta.action["keepChunks"])  # type: ignore[union-attr]
-            body_val = resp_data["body"]
-            body_text = body_val if isinstance(body_val, str) else _json_dumps(body_val, ensure_ascii=False)
-            chunks = [body_text.encode(encoding, errors="replace")][:keep_chunks]
+        if fault_meta is not None and trunc_err is not None and not has_sdk_chunks:
+            keep_chunks = int(fault_meta.action["keepChunks"])
+            chunks = chunks[:keep_chunks]
         target_url = str(interaction.get("request", {}).get("target", request_meta.url))
         return AsyncVCRHttpResponse(
             status_code=status_code,

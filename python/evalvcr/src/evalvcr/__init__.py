@@ -95,6 +95,7 @@ from evalvcr.scrub import (
 from evalvcr._version import __version__
 from evalvcr.faults import (
     DEFAULT_FAULT_SEED,
+    MAX_FAULT_DELAY_MS,
     AppliedFaultMeta,
     EvalVCRFaultError,
     EvalVCRTimeoutFaultError,
@@ -194,6 +195,7 @@ __all__ = [
     "CassetteDriftError",
     "InvalidCassetteError",
     "DEFAULT_FAULT_SEED",
+    "MAX_FAULT_DELAY_MS",
     "AppliedFaultMeta",
     "EvalVCRFaultError",
     "EvalVCRTimeoutFaultError",

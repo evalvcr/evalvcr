@@ -18,6 +18,7 @@ import {
   isAsyncIterable,
   parseToolArgsJson,
   replayAsyncChunks,
+  shouldReplayAsSdkStream,
 } from "./stream-utils.js";
 
 export interface AnthropicClientLike {
@@ -284,7 +285,7 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
             },
           });
 
-          if (isStream || Array.isArray(interaction.response.sdk?.chunks)) {
+          if (shouldReplayAsSdkStream(interaction, isStream)) {
             const truncErr = getStreamFaultError(interaction);
             return replayAsyncChunks<Record<string, unknown>>(
               getRecordedStreamChunks(interaction),

@@ -65,20 +65,47 @@ export function createTruncatedReadableStream<T = unknown>(
   truncationError?: Error
 ): ReadableStream<T> {
   let index = 0;
+  let cancelled = false;
+  let remaining: ReadonlyArray<unknown> = chunks;
+  let pendingError = truncationError;
   return new ReadableStream<T>({
     pull(controller) {
-      if (index < chunks.length) {
-        controller.enqueue(cloneReplayValue(chunks[index]) as T);
+      if (cancelled) {
+        return;
+      }
+      if (index < remaining.length) {
+        controller.enqueue(cloneReplayValue(remaining[index]) as T);
         index += 1;
         return;
       }
-      if (truncationError !== undefined) {
-        controller.error(truncationError);
+      const err = pendingError;
+      pendingError = undefined;
+      remaining = [];
+      if (err !== undefined) {
+        controller.error(err);
       } else {
         controller.close();
       }
     },
-  });
+    cancel() {
+      cancelled = true;
+      remaining = [];
+      pendingError = undefined;
+    },
+  }, { highWaterMark: 0 });
+}
+
+export function shouldReplayAsSdkStream(
+  interaction: { response: { sdk?: { chunks?: unknown[] } } },
+  isStream: boolean
+): boolean {
+  if (isStream) {
+    return true;
+  }
+  if (getAppliedFaultMeta(interaction)) {
+    return false;
+  }
+  return Array.isArray(interaction.response.sdk?.chunks);
 }
 
 export function assertNoNonStreamSdkFault(interaction: unknown): void {

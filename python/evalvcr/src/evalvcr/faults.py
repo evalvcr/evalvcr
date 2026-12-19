@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import copy
 import math
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Callable, Sequence
+from typing import Any
 
 from evalvcr.scrub import scrub_headers, scrub_text, scrub_value
 
 DEFAULT_FAULT_SEED: int = 0x6D2B79F5
+MAX_FAULT_DELAY_MS: int = 60_000
 
 _VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
     {
@@ -22,6 +25,16 @@ _VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
         "mcp.http",
         "http.fetch",
         "agent.turn",
+    }
+)
+
+_VALID_RULE_KEYS: frozenset[str] = frozenset(
+    {
+        "id",
+        "match",
+        "action",
+        "consumeInteraction",
+        "seed",
     }
 )
 
@@ -39,9 +52,19 @@ _VALID_MATCHER_KEYS: frozenset[str] = frozenset(
     }
 )
 
+_VALID_ACTION_KEYS: dict[str, frozenset[str]] = {
+    "http_status": frozenset({"type", "status", "headers", "body"}),
+    "timeout": frozenset({"type", "message", "delayMs"}),
+    "truncated_stream": frozenset({"type", "keepChunks", "errorMessage"}),
+    "mcp_error": frozenset({"type", "code", "message", "data"}),
+    "malformed_json": frozenset({"type", "rawBody"}),
+}
+
 _DANGEROUS_KEYS: frozenset[str] = frozenset(
     {"__proto__", "constructor", "prototype"}
 )
+
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$", re.ASCII)
 
 _MISSING = object()
 _MAX_SAFE_INT = 9007199254740991
@@ -63,10 +86,53 @@ def _is_finite_number(value: Any) -> bool:
     )
 
 
+def _is_valid_header_value(value: str) -> bool:
+    for ch in value:
+        code = ord(ch)
+        if code == 0x09:
+            continue
+        if code < 0x20 or code == 0x7F or code > 0xFF:
+            return False
+    return True
+
+
+def _assert_allowed_keys(
+    obj: dict[Any, Any],
+    allowed: frozenset[str],
+    label: str,
+) -> None:
+    for key in obj.keys():
+        if not isinstance(key, str) or key in _DANGEROUS_KEYS:
+            raise ValueError(f"Invalid {label}: forbidden key {key!r}")
+        if key not in allowed:
+            raise ValueError(f'Invalid {label}: unknown key "{key}"')
+
+
+def _validate_header_entries(raw_headers: Any, label: str) -> dict[str, str]:
+    if not isinstance(raw_headers, dict):
+        raise ValueError(f"Invalid {label}: headers must be a dict")
+    validated: dict[str, str] = {}
+    for key, val in raw_headers.items():
+        if not isinstance(key, str) or key.lower() in _DANGEROUS_KEYS:
+            raise ValueError(f"Invalid {label}: forbidden header key {key!r}")
+        if not _HEADER_NAME_RE.match(key):
+            raise ValueError(f"Invalid {label}: invalid header name {key!r}")
+        if not isinstance(val, str):
+            raise ValueError(f"Invalid {label}: header {key!r} must be a string")
+        if not _is_valid_header_value(val):
+            raise ValueError(
+                f"Invalid {label}: header {key!r} contains disallowed control or non-Latin-1 characters"
+            )
+        validated[key.lower()] = val
+    return validated
+
+
 def create_seeded_rng(seed: int = DEFAULT_FAULT_SEED) -> Callable[[], float]:
     """Deterministic Mulberry32 PRNG using explicit 32-bit unsigned masking (matches TS 1:1)."""
-    if not _is_strict_int(seed):
-        raise ValueError(f"Invalid fault seed: expected an integer, got {seed!r}")
+    if not _is_strict_int(seed) or abs(seed) > _MAX_SAFE_INT:
+        raise ValueError(
+            f"Invalid fault seed: expected a safe integer, got {seed!r}"
+        )
     state = _u32(seed)
 
     def _next_float() -> float:
@@ -98,20 +164,9 @@ def _merge_http_headers(
     defaults: dict[str, str],
     overrides: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    out: dict[str, str] = {
-        k.lower(): v for k, v in defaults.items() if k.lower() not in _DANGEROUS_KEYS
-    }
+    out = _validate_header_entries(defaults, "http_status fault")
     if overrides is not None:
-        if not isinstance(overrides, dict):
-            raise ValueError("Invalid http_status fault: headers must be a dict")
-        for key, val in overrides.items():
-            if not isinstance(key, str) or key.lower() in _DANGEROUS_KEYS:
-                continue
-            if not isinstance(val, str):
-                raise ValueError(
-                    f"Invalid http_status fault: header {key!r} must be a string"
-                )
-            out[key.lower()] = val
+        out.update(_validate_header_entries(overrides, "http_status fault"))
     return out
 
 
@@ -164,6 +219,15 @@ def get_applied_fault_meta(interaction: Any) -> AppliedFaultMeta | None:
     return meta if isinstance(meta, AppliedFaultMeta) else None
 
 
+def _extract_body_error_message(body: Any) -> str | None:
+    if not isinstance(body, dict):
+        return None
+    err_obj = body.get("error")
+    if isinstance(err_obj, dict) and isinstance(err_obj.get("message"), str):
+        return err_obj["message"]
+    return None
+
+
 def create_fault_error(meta: AppliedFaultMeta) -> EvalVCRFaultError:
     event = meta.event
     action = meta.action
@@ -173,11 +237,7 @@ def create_fault_error(meta: AppliedFaultMeta) -> EvalVCRFaultError:
     if action_type == "http_status":
         status = int(action["status"])
         body = action.get("body", _MISSING)
-        body_msg: str | None = None
-        if isinstance(body, dict):
-            err_obj = body.get("error")
-            if isinstance(err_obj, dict) and isinstance(err_obj.get("message"), str):
-                body_msg = err_obj["message"]
+        body_msg = _extract_body_error_message(body)
         msg = (
             f"Injected HTTP {status} fault ({rule_id}): {body_msg}"
             if body_msg
@@ -267,6 +327,14 @@ def _validate_non_empty_str(value: Any, label: str) -> str:
     return value
 
 
+def _validate_probability(prob: Any) -> float:
+    if not _is_finite_number(prob) or float(prob) < 0.0 or float(prob) > 1.0:
+        raise ValueError(
+            f'Invalid fault matcher "probability": expected finite number in [0, 1], got {prob!r}'
+        )
+    return float(prob)
+
+
 @dataclass
 class _CompiledMatcher:
     seq: set[int] | None = None
@@ -290,77 +358,66 @@ class _CompiledRule:
     match_count: int = 0
 
 
+def _compile_matcher_strings(
+    raw_match: dict[str, Any],
+    compiled: _CompiledMatcher,
+) -> bool:
+    count = 0
+    if raw_match.get("provider") is not None:
+        compiled.provider = _validate_non_empty_str(
+            raw_match["provider"], 'fault matcher "provider"'
+        )
+        count += 1
+    if raw_match.get("httpMethod") is not None:
+        compiled.http_method = _validate_non_empty_str(
+            raw_match["httpMethod"], 'fault matcher "httpMethod"'
+        ).upper()
+        count += 1
+    if raw_match.get("targetIncludes") is not None:
+        compiled.target_includes = _validate_non_empty_str(
+            raw_match["targetIncludes"], 'fault matcher "targetIncludes"'
+        )
+        count += 1
+    if raw_match.get("mcpMethod") is not None:
+        compiled.mcp_method = _validate_non_empty_str(
+            raw_match["mcpMethod"], 'fault matcher "mcpMethod"'
+        )
+        count += 1
+    if raw_match.get("mcpToolName") is not None:
+        compiled.mcp_tool_name = _validate_non_empty_str(
+            raw_match["mcpToolName"], 'fault matcher "mcpToolName"'
+        )
+        count += 1
+    return count > 0
+
+
 def _compile_matcher(raw_match: Any, rule_index: int) -> _CompiledMatcher:
     if not isinstance(raw_match, dict):
         raise ValueError(
             f'Invalid fault rule at index {rule_index}: "match" must be a dict'
         )
-    keys = list(raw_match.keys())
-    for key in keys:
-        if not isinstance(key, str) or key in _DANGEROUS_KEYS:
-            raise ValueError(
-                f"Invalid fault rule at index {rule_index}: forbidden matcher key {key!r}"
-            )
-        if key not in _VALID_MATCHER_KEYS:
-            raise ValueError(
-                f'Invalid fault rule at index {rule_index}: unknown matcher key "{key}"'
-            )
-    if not keys:
-        raise ValueError(
-            f'Invalid fault rule at index {rule_index}: "match" must specify at least one predicate'
-        )
+    _assert_allowed_keys(
+        raw_match, _VALID_MATCHER_KEYS, f"fault rule matcher at index {rule_index}"
+    )
 
     compiled = _CompiledMatcher()
-    if "seq" in raw_match and raw_match["seq"] is not None:
+    has_predicate = _compile_matcher_strings(raw_match, compiled)
+
+    if raw_match.get("seq") is not None:
         compiled.seq = _validate_int_list(raw_match["seq"], "seq", 0)
-    if "kind" in raw_match and raw_match["kind"] is not None:
+        has_predicate = True
+    if raw_match.get("kind") is not None:
         compiled.kind = _validate_kind_list(raw_match["kind"])
-    if "provider" in raw_match and raw_match["provider"] is not None:
-        compiled.provider = _validate_non_empty_str(
-            raw_match["provider"], 'fault matcher "provider"'
-        )
-    if "httpMethod" in raw_match and raw_match["httpMethod"] is not None:
-        compiled.http_method = _validate_non_empty_str(
-            raw_match["httpMethod"], 'fault matcher "httpMethod"'
-        ).upper()
-    if "targetIncludes" in raw_match and raw_match["targetIncludes"] is not None:
-        compiled.target_includes = _validate_non_empty_str(
-            raw_match["targetIncludes"], 'fault matcher "targetIncludes"'
-        )
-    if "mcpMethod" in raw_match and raw_match["mcpMethod"] is not None:
-        compiled.mcp_method = _validate_non_empty_str(
-            raw_match["mcpMethod"], 'fault matcher "mcpMethod"'
-        )
-    if "mcpToolName" in raw_match and raw_match["mcpToolName"] is not None:
-        compiled.mcp_tool_name = _validate_non_empty_str(
-            raw_match["mcpToolName"], 'fault matcher "mcpToolName"'
-        )
-    if "occurrence" in raw_match and raw_match["occurrence"] is not None:
+        has_predicate = True
+    if raw_match.get("occurrence") is not None:
         compiled.occurrence = _validate_int_list(
             raw_match["occurrence"], "occurrence", 1
         )
-    if "probability" in raw_match and raw_match["probability"] is not None:
-        prob = raw_match["probability"]
-        if not _is_finite_number(prob) or float(prob) < 0.0 or float(prob) > 1.0:
-            raise ValueError(
-                f'Invalid fault matcher "probability": expected finite number in [0, 1], got {prob!r}'
-            )
-        compiled.probability = float(prob)
+        has_predicate = True
+    if raw_match.get("probability") is not None:
+        compiled.probability = _validate_probability(raw_match["probability"])
+        has_predicate = True
 
-    has_predicate = any(
-        val is not None
-        for val in (
-            compiled.seq,
-            compiled.kind,
-            compiled.provider,
-            compiled.http_method,
-            compiled.target_includes,
-            compiled.mcp_method,
-            compiled.mcp_tool_name,
-            compiled.occurrence,
-            compiled.probability,
-        )
-    )
     if not has_predicate:
         raise ValueError(
             f'Invalid fault rule at index {rule_index}: "match" must specify at least one predicate'
@@ -374,125 +431,138 @@ def _compile_matcher(raw_match: Any, rule_index: int) -> _CompiledMatcher:
     return compiled
 
 
+def _compile_http_status_action(
+    raw_action: dict[str, Any],
+    rule_index: int,
+) -> dict[str, Any]:
+    label = f"http_status fault at index {rule_index}"
+    _assert_allowed_keys(raw_action, _VALID_ACTION_KEYS["http_status"], label)
+    status = raw_action.get("status")
+    if not _is_strict_int(status) or status < 100 or status > 599:
+        raise ValueError(
+            f"Invalid {label}: status must be an integer between 100 and 599"
+        )
+    out: dict[str, Any] = {"type": "http_status", "status": status}
+    if "headers" in raw_action and raw_action["headers"] is not None:
+        validated = _validate_header_entries(raw_action["headers"], label)
+        out["headers"] = _scrub_fault_headers(validated)
+    if "body" in raw_action:
+        out["body"] = scrub_value(raw_action["body"])
+    return out
+
+
+def _compile_timeout_action(
+    raw_action: dict[str, Any],
+    rule_index: int,
+) -> dict[str, Any]:
+    label = f"timeout fault at index {rule_index}"
+    _assert_allowed_keys(raw_action, _VALID_ACTION_KEYS["timeout"], label)
+    delay_ms = 0.0
+    if "delayMs" in raw_action and raw_action["delayMs"] is not None:
+        raw_delay = raw_action["delayMs"]
+        if (
+            not _is_finite_number(raw_delay)
+            or float(raw_delay) < 0.0
+            or float(raw_delay) > MAX_FAULT_DELAY_MS
+        ):
+            raise ValueError(
+                f"Invalid {label}: delayMs must be a finite number between 0 and {MAX_FAULT_DELAY_MS}"
+            )
+        delay_ms = float(raw_delay)
+    out: dict[str, Any] = {"type": "timeout", "delayMs": delay_ms}
+    if "message" in raw_action and raw_action["message"] is not None:
+        if not isinstance(raw_action["message"], str):
+            raise ValueError(f"Invalid {label}: message must be a string")
+        out["message"] = scrub_text(raw_action["message"])
+    return out
+
+
+def _compile_truncated_stream_action(
+    raw_action: dict[str, Any],
+    rule_index: int,
+) -> dict[str, Any]:
+    label = f"truncated_stream fault at index {rule_index}"
+    _assert_allowed_keys(raw_action, _VALID_ACTION_KEYS["truncated_stream"], label)
+    keep_chunks = raw_action.get("keepChunks")
+    if (
+        not _is_strict_int(keep_chunks)
+        or keep_chunks < 0
+        or keep_chunks > _MAX_SAFE_INT
+    ):
+        raise ValueError(f"Invalid {label}: keepChunks must be a non-negative integer")
+    out: dict[str, Any] = {"type": "truncated_stream", "keepChunks": keep_chunks}
+    if "errorMessage" in raw_action and raw_action["errorMessage"] is not None:
+        if not isinstance(raw_action["errorMessage"], str):
+            raise ValueError(f"Invalid {label}: errorMessage must be a string")
+        out["errorMessage"] = scrub_text(raw_action["errorMessage"])
+    return out
+
+
+def _compile_mcp_error_action(
+    raw_action: dict[str, Any],
+    rule_index: int,
+) -> dict[str, Any]:
+    label = f"mcp_error fault at index {rule_index}"
+    _assert_allowed_keys(raw_action, _VALID_ACTION_KEYS["mcp_error"], label)
+    code = raw_action.get("code")
+    if not _is_strict_int(code) or abs(code) > _MAX_SAFE_INT:
+        raise ValueError(f"Invalid {label}: code must be an integer")
+    message = raw_action.get("message")
+    if not isinstance(message, str):
+        raise ValueError(f"Invalid {label}: message must be a string")
+    out: dict[str, Any] = {
+        "type": "mcp_error",
+        "code": code,
+        "message": scrub_text(message),
+    }
+    if "data" in raw_action:
+        out["data"] = scrub_value(raw_action["data"])
+    return out
+
+
+def _compile_malformed_json_action(
+    raw_action: dict[str, Any],
+    rule_index: int,
+) -> dict[str, Any]:
+    label = f"malformed_json fault at index {rule_index}"
+    _assert_allowed_keys(raw_action, _VALID_ACTION_KEYS["malformed_json"], label)
+    raw_body = raw_action.get("rawBody")
+    if raw_body is not None and not isinstance(raw_body, str):
+        raise ValueError(f"Invalid {label}: rawBody must be a string")
+    return {
+        "type": "malformed_json",
+        "rawBody": scrub_text(raw_body if raw_body is not None else "{truncated"),
+    }
+
+
+_ACTION_COMPILERS: dict[str, Callable[[dict[str, Any], int], dict[str, Any]]] = {
+    "http_status": _compile_http_status_action,
+    "timeout": _compile_timeout_action,
+    "truncated_stream": _compile_truncated_stream_action,
+    "mcp_error": _compile_mcp_error_action,
+    "malformed_json": _compile_malformed_json_action,
+}
+
+
 def _compile_action(raw_action: Any, rule_index: int) -> dict[str, Any]:
     if not isinstance(raw_action, dict):
         raise ValueError(
             f'Invalid fault rule at index {rule_index}: "action" must be a dict'
         )
     action_type = raw_action.get("type")
-
-    if action_type == "http_status":
-        status = raw_action.get("status")
-        if not _is_strict_int(status) or status < 100 or status > 599:
-            raise ValueError(
-                f"Invalid http_status fault at index {rule_index}: "
-                "status must be an integer between 100 and 599"
-            )
-        out: dict[str, Any] = {"type": "http_status", "status": status}
-        if "headers" in raw_action and raw_action["headers"] is not None:
-            raw_headers = raw_action["headers"]
-            if not isinstance(raw_headers, dict):
-                raise ValueError(
-                    f"Invalid http_status fault at index {rule_index}: headers must be a dict"
-                )
-            validated: dict[str, str] = {}
-            for key, val in raw_headers.items():
-                if not isinstance(key, str) or key.lower() in _DANGEROUS_KEYS:
-                    raise ValueError(
-                        f"Invalid http_status fault at index {rule_index}: forbidden header key {key!r}"
-                    )
-                if not isinstance(val, str):
-                    raise ValueError(
-                        f"Invalid http_status fault at index {rule_index}: "
-                        f"header {key!r} must be a string"
-                    )
-                validated[key.lower()] = val
-            out["headers"] = _scrub_fault_headers(validated)
-        if "body" in raw_action:
-            out["body"] = scrub_value(raw_action["body"])
-        return out
-
-    if action_type == "timeout":
-        delay_ms = 0.0
-        if "delayMs" in raw_action and raw_action["delayMs"] is not None:
-            raw_delay = raw_action["delayMs"]
-            if not _is_finite_number(raw_delay) or float(raw_delay) < 0.0:
-                raise ValueError(
-                    f"Invalid timeout fault at index {rule_index}: "
-                    "delayMs must be a finite number >= 0"
-                )
-            delay_ms = float(raw_delay)
-        out = {"type": "timeout", "delayMs": delay_ms}
-        if "message" in raw_action and raw_action["message"] is not None:
-            if not isinstance(raw_action["message"], str):
-                raise ValueError(
-                    f"Invalid timeout fault at index {rule_index}: message must be a string"
-                )
-            out["message"] = scrub_text(raw_action["message"])
-        return out
-
-    if action_type == "truncated_stream":
-        keep_chunks = raw_action.get("keepChunks")
-        if (
-            not _is_strict_int(keep_chunks)
-            or keep_chunks < 0
-            or keep_chunks > _MAX_SAFE_INT
-        ):
-            raise ValueError(
-                f"Invalid truncated_stream fault at index {rule_index}: "
-                "keepChunks must be a non-negative integer"
-            )
-        out = {"type": "truncated_stream", "keepChunks": keep_chunks}
-        if "errorMessage" in raw_action and raw_action["errorMessage"] is not None:
-            if not isinstance(raw_action["errorMessage"], str):
-                raise ValueError(
-                    f"Invalid truncated_stream fault at index {rule_index}: "
-                    "errorMessage must be a string"
-                )
-            out["errorMessage"] = scrub_text(raw_action["errorMessage"])
-        return out
-
-    if action_type == "mcp_error":
-        code = raw_action.get("code")
-        if not _is_strict_int(code) or abs(code) > _MAX_SAFE_INT:
-            raise ValueError(
-                f"Invalid mcp_error fault at index {rule_index}: code must be an integer"
-            )
-        message = raw_action.get("message")
-        if not isinstance(message, str):
-            raise ValueError(
-                f"Invalid mcp_error fault at index {rule_index}: message must be a string"
-            )
-        out = {
-            "type": "mcp_error",
-            "code": code,
-            "message": scrub_text(message),
-        }
-        if "data" in raw_action:
-            out["data"] = scrub_value(raw_action["data"])
-        return out
-
-    if action_type == "malformed_json":
-        raw_body = raw_action.get("rawBody")
-        if raw_body is not None and not isinstance(raw_body, str):
-            raise ValueError(
-                f"Invalid malformed_json fault at index {rule_index}: rawBody must be a string"
-            )
-        return {
-            "type": "malformed_json",
-            "rawBody": scrub_text(raw_body if raw_body is not None else "{truncated"),
-        }
-
-    raise ValueError(
-        f"Invalid fault rule at index {rule_index}: unsupported action type {action_type!r}"
-    )
+    compiler = _ACTION_COMPILERS.get(action_type) if isinstance(action_type, str) else None
+    if compiler is None:
+        raise ValueError(
+            f"Invalid fault rule at index {rule_index}: unsupported action type {action_type!r}"
+        )
+    return compiler(raw_action, rule_index)
 
 
 def _compile_rule(raw_rule: Any, index: int) -> _CompiledRule:
     if not isinstance(raw_rule, dict):
-        raise ValueError(
-            f"Invalid fault rule at index {index}: expected a dict"
-        )
+        raise ValueError(f"Invalid fault rule at index {index}: expected a dict")
+    _assert_allowed_keys(raw_rule, _VALID_RULE_KEYS, f"fault rule at index {index}")
+
     if "id" in raw_rule and raw_rule["id"] is not None:
         rule_id = scrub_text(
             _validate_non_empty_str(raw_rule["id"], f"fault rule id at index {index}")
@@ -531,16 +601,14 @@ def validate_fault_rules(rules: Sequence[dict[str, Any]]) -> None:
         _compile_rule(rule, idx)
 
 
-def _match_compiled_rule(
-    rule: _CompiledRule,
+def _matches_static_predicates(
+    m: _CompiledMatcher,
     slot_index: int,
     kind: str,
     provider: str,
     request: dict[str, Any],
     scrubbed_target: str,
-    fallback_rng: Callable[[], float],
 ) -> bool:
-    m = rule.match
     if m.seq is not None and slot_index not in m.seq:
         return False
     if m.kind is not None and kind not in m.kind:
@@ -553,7 +621,12 @@ def _match_compiled_rule(
             return False
     if m.target_includes is not None and m.target_includes not in scrubbed_target:
         return False
+    return True
 
+
+def _matches_mcp_predicates(m: _CompiledMatcher, request: dict[str, Any]) -> bool:
+    if m.mcp_method is None and m.mcp_tool_name is None:
+        return True
     mcp = request.get("mcp")
     mcp_method = mcp.get("method") if isinstance(mcp, dict) else None
     if m.mcp_method is not None and mcp_method != m.mcp_method:
@@ -565,9 +638,14 @@ def _match_compiled_rule(
         tool_name = mcp_params.get("name") if isinstance(mcp_params, dict) else None
         if tool_name != m.mcp_tool_name:
             return False
+    return True
 
-    rule.match_count += 1
 
+def _passes_dynamic_gates(
+    rule: _CompiledRule,
+    fallback_rng: Callable[[], float],
+) -> bool:
+    m = rule.match
     if m.occurrence is not None and rule.match_count not in m.occurrence:
         return False
     if m.probability is not None:
@@ -575,9 +653,100 @@ def _match_compiled_rule(
             return False
         if m.probability < 1.0:
             draw = rule.rng() if rule.rng is not None else fallback_rng()
-            if not (draw < m.probability):
+            if draw >= m.probability:
                 return False
     return True
+
+
+def _match_compiled_rule(
+    rule: _CompiledRule,
+    slot_index: int,
+    kind: str,
+    provider: str,
+    request: dict[str, Any],
+    scrubbed_target: str,
+    fallback_rng: Callable[[], float],
+) -> bool:
+    if not _matches_static_predicates(
+        rule.match, slot_index, kind, provider, request, scrubbed_target
+    ):
+        return False
+    if not _matches_mcp_predicates(rule.match, request):
+        return False
+    rule.match_count += 1
+    return _passes_dynamic_gates(rule, fallback_rng)
+
+
+def _build_http_status_response(action: dict[str, Any]) -> dict[str, Any]:
+    headers = (
+        _scrub_fault_headers(action["headers"])
+        if "headers" in action
+        else {}
+    )
+    if (
+        "body" in action
+        and not isinstance(action["body"], str)
+        and "content-type" not in headers
+    ):
+        headers["content-type"] = "application/json"
+    resp: dict[str, Any] = {"status": action["status"]}
+    if headers:
+        resp["headers"] = headers
+    if "body" in action:
+        resp["body"] = scrub_value(action["body"])
+    return resp
+
+
+def _build_mcp_error_response(
+    request: dict[str, Any],
+    action: dict[str, Any],
+) -> dict[str, Any]:
+    mcp_req = request.get("mcp")
+    raw_id = mcp_req.get("id") if isinstance(mcp_req, dict) else None
+    req_id = raw_id if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else None
+    err_payload: dict[str, Any] = {
+        "code": action["code"],
+        "message": scrub_text(str(action["message"])),
+    }
+    if "data" in action:
+        err_payload["data"] = scrub_value(action["data"])
+    return {
+        "mcp": {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": err_payload,
+        }
+    }
+
+
+def _build_truncated_stream_response(
+    recorded: dict[str, Any],
+    action: dict[str, Any],
+) -> dict[str, Any]:
+    rec_resp = recorded.get("response") if isinstance(recorded.get("response"), dict) else {}
+    rec_sdk = rec_resp.get("sdk") if isinstance(rec_resp.get("sdk"), dict) else {}
+    has_sdk_chunks = isinstance(rec_sdk.get("chunks"), list)
+    has_body_chunks = isinstance(rec_resp.get("body"), list)
+
+    next_resp: dict[str, Any] = {}
+    if "status" in rec_resp:
+        next_resp["status"] = rec_resp["status"]
+    if isinstance(rec_resp.get("headers"), dict):
+        next_resp["headers"] = dict(rec_resp["headers"])
+
+    if has_sdk_chunks or has_body_chunks:
+        orig_chunks = list(rec_sdk["chunks"]) if has_sdk_chunks else list(rec_resp["body"])
+        sliced = copy.deepcopy(orig_chunks[: int(action["keepChunks"])])
+        if has_body_chunks:
+            next_resp["body"] = copy.deepcopy(sliced)
+        elif "body" in rec_resp:
+            next_resp["body"] = copy.deepcopy(rec_resp["body"])
+        next_resp["sdk"] = {"chunks": sliced}
+        return next_resp
+
+    if "body" in rec_resp:
+        next_resp["body"] = copy.deepcopy(rec_resp["body"])
+    return next_resp
 
 
 def _build_synthetic_interaction(
@@ -586,6 +755,21 @@ def _build_synthetic_interaction(
     event: dict[str, Any],
     action: dict[str, Any],
 ) -> _FaultInteraction:
+    action_type = action["type"]
+    response: dict[str, Any] = {}
+    if action_type == "http_status":
+        response = _build_http_status_response(action)
+    elif action_type == "malformed_json":
+        response = {
+            "status": 200,
+            "headers": {"content-type": "application/json"},
+            "body": scrub_text(str(action.get("rawBody", "{truncated"))),
+        }
+    elif action_type == "mcp_error":
+        response = _build_mcp_error_response(request, action)
+    elif action_type == "truncated_stream":
+        response = _build_truncated_stream_response(recorded, action)
+
     base: dict[str, Any] = {
         "seq": recorded["seq"],
         "kind": recorded["kind"],
@@ -593,71 +777,9 @@ def _build_synthetic_interaction(
         "fingerprint": recorded["fingerprint"],
         "timestamp": recorded["timestamp"],
         "durationMs": 0,
-        "request": recorded["request"],
-        "response": {},
+        "request": copy.deepcopy(recorded["request"]),
+        "response": response,
     }
-    action_type = action["type"]
-
-    if action_type == "http_status":
-        headers = (
-            _scrub_fault_headers(action["headers"])
-            if "headers" in action
-            else {}
-        )
-        if (
-            "body" in action
-            and not isinstance(action["body"], str)
-            and "content-type" not in headers
-        ):
-            headers["content-type"] = "application/json"
-        resp: dict[str, Any] = {"status": action["status"]}
-        if headers:
-            resp["headers"] = headers
-        if "body" in action:
-            resp["body"] = scrub_value(action["body"])
-        base["response"] = resp
-    elif action_type == "malformed_json":
-        base["response"] = {
-            "status": 200,
-            "headers": {"content-type": "application/json"},
-            "body": scrub_text(str(action.get("rawBody", "{truncated"))),
-        }
-    elif action_type == "mcp_error":
-        mcp_req = request.get("mcp")
-        req_id = mcp_req.get("id") if isinstance(mcp_req, dict) else None
-        err_payload: dict[str, Any] = {
-            "code": action["code"],
-            "message": scrub_text(str(action["message"])),
-        }
-        if "data" in action:
-            err_payload["data"] = scrub_value(action["data"])
-        base["response"] = {
-            "mcp": {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "error": err_payload,
-            }
-        }
-    elif action_type == "truncated_stream":
-        rec_resp = recorded.get("response") if isinstance(recorded.get("response"), dict) else {}
-        rec_sdk = rec_resp.get("sdk") if isinstance(rec_resp.get("sdk"), dict) else {}
-        if isinstance(rec_sdk.get("chunks"), list):
-            orig_chunks = list(rec_sdk["chunks"])
-        elif isinstance(rec_resp.get("body"), list):
-            orig_chunks = list(rec_resp["body"])
-        else:
-            orig_chunks = []
-        sliced = copy.deepcopy(orig_chunks[: int(action["keepChunks"])])
-        next_resp = dict(rec_resp)
-        if isinstance(rec_resp.get("headers"), dict):
-            next_resp["headers"] = dict(rec_resp["headers"])
-        if isinstance(rec_resp.get("body"), list):
-            next_resp["body"] = copy.deepcopy(sliced)
-        next_sdk = dict(rec_sdk)
-        next_sdk["chunks"] = sliced
-        next_resp["sdk"] = next_sdk
-        base["response"] = next_resp
-
     return _FaultInteraction(base, AppliedFaultMeta(event=event, action=action))
 
 
@@ -709,7 +831,9 @@ class FaultEngine:
 
         raw_target = request.get("target")
         scrubbed_target = scrub_text(
-            raw_target if isinstance(raw_target, str) else str("" if raw_target is None else raw_target)
+            raw_target
+            if isinstance(raw_target, str)
+            else str("" if raw_target is None else raw_target)
         )
         scrubbed_provider = scrub_text(provider)
 
@@ -770,6 +894,38 @@ def _build_rule_base(
     return rule
 
 
+def _build_http_fault_rule(
+    status: int,
+    error_type: str,
+    message: str,
+    default_headers: dict[str, str],
+    match: dict[str, Any],
+    *,
+    body: Any = _MISSING,
+    headers: dict[str, str] | None = None,
+    rule_id: str | None = None,
+    consume_interaction: bool = False,
+    seed: int | None = None,
+) -> dict[str, Any]:
+    rule = _build_rule_base(
+        match,
+        rule_id=rule_id,
+        consume_interaction=consume_interaction,
+        seed=seed,
+    )
+    rule["action"] = {
+        "type": "http_status",
+        "status": status,
+        "headers": _merge_http_headers(default_headers, headers),
+        "body": (
+            {"error": {"type": error_type, "message": message}}
+            if body is _MISSING
+            else body
+        ),
+    }
+    return rule
+
+
 def rate_limit_fault(
     match: dict[str, Any],
     *,
@@ -782,26 +938,18 @@ def rate_limit_fault(
     seed: int | None = None,
 ) -> dict[str, Any]:
     """Built-in HTTP 429 rate-limit fault rule factory."""
-    rule = _build_rule_base(
+    return _build_http_fault_rule(
+        429,
+        "rate_limit_error",
+        message,
+        {"content-type": "application/json", "retry-after": retry_after},
         match,
+        body=body,
+        headers=headers,
         rule_id=rule_id,
         consume_interaction=consume_interaction,
         seed=seed,
     )
-    rule["action"] = {
-        "type": "http_status",
-        "status": 429,
-        "headers": _merge_http_headers(
-            {"content-type": "application/json", "retry-after": retry_after},
-            headers,
-        ),
-        "body": (
-            {"error": {"type": "rate_limit_error", "message": message}}
-            if body is _MISSING
-            else body
-        ),
-    }
-    return rule
 
 
 def service_unavailable_fault(
@@ -815,26 +963,18 @@ def service_unavailable_fault(
     seed: int | None = None,
 ) -> dict[str, Any]:
     """Built-in HTTP 503 service-unavailable fault rule factory."""
-    rule = _build_rule_base(
+    return _build_http_fault_rule(
+        503,
+        "service_unavailable",
+        message,
+        {"content-type": "application/json"},
         match,
+        body=body,
+        headers=headers,
         rule_id=rule_id,
         consume_interaction=consume_interaction,
         seed=seed,
     )
-    rule["action"] = {
-        "type": "http_status",
-        "status": 503,
-        "headers": _merge_http_headers(
-            {"content-type": "application/json"},
-            headers,
-        ),
-        "body": (
-            {"error": {"type": "service_unavailable", "message": message}}
-            if body is _MISSING
-            else body
-        ),
-    }
-    return rule
 
 
 def timeout_fault(

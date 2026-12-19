@@ -272,7 +272,7 @@ export function createMCPServerProxy(options: MCPServerProxyOptions): {
 
       const faultMeta = getAppliedFaultMeta(interaction);
       const recorded = interaction.response.mcp;
-      if (faultMeta && !recorded?.error) {
+      if (faultMeta && faultMeta.action.type !== "mcp_error") {
         throw createFaultError(faultMeta);
       }
       if (recorded) {

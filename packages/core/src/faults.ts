@@ -6,11 +6,13 @@
 import { scrubHeaders, scrubText, scrubValue } from "./scrub.js";
 import type {
   CassetteInteractionRequestV1,
+  CassetteInteractionResponseV1,
   CassetteInteractionV1,
   InteractionKind,
 } from "./types.js";
 
 export const DEFAULT_FAULT_SEED = 0x6d2b79f5;
+export const MAX_FAULT_DELAY_MS = 60_000;
 
 const VALID_INTERACTION_KINDS: ReadonlySet<string> = new Set<InteractionKind>([
   "llm.chat",
@@ -19,6 +21,14 @@ const VALID_INTERACTION_KINDS: ReadonlySet<string> = new Set<InteractionKind>([
   "mcp.http",
   "http.fetch",
   "agent.turn",
+]);
+
+const VALID_RULE_KEYS: ReadonlySet<string> = new Set([
+  "id",
+  "match",
+  "action",
+  "consumeInteraction",
+  "seed",
 ]);
 
 const VALID_MATCHER_KEYS: ReadonlySet<string> = new Set([
@@ -33,11 +43,21 @@ const VALID_MATCHER_KEYS: ReadonlySet<string> = new Set([
   "probability",
 ]);
 
+const VALID_ACTION_KEYS: Readonly<Record<FaultActionType, ReadonlySet<string>>> = {
+  http_status: new Set(["type", "status", "headers", "body"]),
+  timeout: new Set(["type", "message", "delayMs"]),
+  truncated_stream: new Set(["type", "keepChunks", "errorMessage"]),
+  mcp_error: new Set(["type", "code", "message", "data"]),
+  malformed_json: new Set(["type", "rawBody"]),
+};
+
 const DANGEROUS_KEYS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
   "prototype",
 ]);
+
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 export type FaultActionType =
   | "http_status"
@@ -120,6 +140,7 @@ export interface AppliedFaultMeta {
 }
 
 const APPLIED_FAULTS = new WeakMap<object, AppliedFaultMeta>();
+const FAULT_ERROR_EVENTS = new WeakMap<Error, FaultEvent>();
 
 /** Attach fault metadata to a synthetic interaction without mutating enumerable keys or schemas. */
 export function attachAppliedFaultMeta(
@@ -138,6 +159,15 @@ export function getAppliedFaultMeta(
     return undefined;
   }
   return APPLIED_FAULTS.get(interaction);
+}
+
+/** Retrieve the FaultEvent associated with a thrown EvalVCRFaultError, if any. */
+export function getFaultEventFromError(err: unknown): FaultEvent | undefined {
+  if (err instanceof Error) {
+    const event = FAULT_ERROR_EVENTS.get(err);
+    return event ? { ...event } : undefined;
+  }
+  return undefined;
 }
 
 /** Error raised when a deterministic fault rule aborts or truncates a replayed interaction. */
@@ -183,21 +213,29 @@ export class EvalVCRFaultError extends Error {
   }
 }
 
+function extractBodyErrorMessage(body: unknown): string | undefined {
+  if (!isPlainObject(body)) {
+    return undefined;
+  }
+  const errObj = ownProp(body, "error");
+  if (!isPlainObject(errObj)) {
+    return undefined;
+  }
+  const msg = ownProp(errObj, "message");
+  return typeof msg === "string" ? msg : undefined;
+}
+
 /** Build an EvalVCRFaultError matching an applied synthetic fault. */
 export function createFaultError(meta: AppliedFaultMeta): EvalVCRFaultError {
   const { event, action } = meta;
+  let err: EvalVCRFaultError;
   switch (action.type) {
     case "http_status": {
-      const bodyMsg =
-        isPlainObject(action.body) &&
-        isPlainObject(ownProp(action.body, "error")) &&
-        typeof ownProp(ownProp(action.body, "error"), "message") === "string"
-          ? String(ownProp(ownProp(action.body, "error"), "message"))
-          : undefined;
+      const bodyMsg = extractBodyErrorMessage(action.body);
       const msg = bodyMsg
         ? `Injected HTTP ${action.status} fault (${event.ruleId}): ${bodyMsg}`
         : `Injected HTTP ${action.status} fault (${event.ruleId})`;
-      return new EvalVCRFaultError({
+      err = new EvalVCRFaultError({
         faultId: event.ruleId,
         faultType: "http_status",
         message: msg,
@@ -205,49 +243,52 @@ export function createFaultError(meta: AppliedFaultMeta): EvalVCRFaultError {
         ...(action.headers !== undefined ? { headers: action.headers } : {}),
         ...(action.body !== undefined ? { body: action.body } : {}),
       });
+      break;
     }
     case "timeout":
-      return new EvalVCRFaultError({
+      err = new EvalVCRFaultError({
         faultId: event.ruleId,
         faultType: "timeout",
         message: action.message ?? "Injected timeout fault",
         code: "ETIMEDOUT",
       });
+      break;
     case "truncated_stream":
-      return new EvalVCRFaultError({
+      err = new EvalVCRFaultError({
         faultId: event.ruleId,
         faultType: "truncated_stream",
         message:
           action.errorMessage ??
           `Stream truncated after ${action.keepChunks} chunk(s)`,
       });
+      break;
     case "mcp_error":
-      return new EvalVCRFaultError({
+      err = new EvalVCRFaultError({
         faultId: event.ruleId,
         faultType: "mcp_error",
         message: action.message,
         code: action.code,
         ...(action.data !== undefined ? { data: action.data } : {}),
       });
+      break;
     case "malformed_json":
-      return new EvalVCRFaultError({
+      err = new EvalVCRFaultError({
         faultId: event.ruleId,
         faultType: "malformed_json",
         message: `Injected malformed JSON fault (${event.ruleId})`,
         body: action.rawBody ?? "{truncated",
       });
+      break;
   }
+  FAULT_ERROR_EVENTS.set(err, { ...event });
+  return err;
 }
 
 /** Deterministic Mulberry32 PRNG using explicit 32-bit unsigned masking (matches Python 1:1). */
 export function createSeededRng(seed: number = DEFAULT_FAULT_SEED): () => number {
-  if (
-    typeof seed !== "number" ||
-    !Number.isFinite(seed) ||
-    !Number.isInteger(seed)
-  ) {
+  if (typeof seed !== "number" || !Number.isSafeInteger(seed)) {
     throw new Error(
-      `Invalid fault seed: expected a finite integer, got ${String(seed)}`
+      `Invalid fault seed: expected a safe integer, got ${String(seed)}`
     );
   }
   let state = seed >>> 0;
@@ -272,13 +313,53 @@ function hasOwn(obj: object, key: string): boolean {
 }
 
 function ownProp(obj: unknown, key: string): unknown {
-  if (typeof obj !== "object" || obj === null) {
-    return undefined;
-  }
-  if (!hasOwn(obj, key)) {
+  if (typeof obj !== "object" || obj === null || !hasOwn(obj, key)) {
     return undefined;
   }
   return (obj as Record<string, unknown>)[key];
+}
+
+function cloneFaultValue<T>(value: T): T {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  try {
+    return structuredClone(value);
+  } catch {
+    try {
+      return JSON.parse(JSON.stringify(value)) as T;
+    } catch {
+      return value;
+    }
+  }
+}
+
+function isValidHeaderValue(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 0x09) {
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f || code > 0xff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function assertAllowedKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  label: string
+): void {
+  for (const key of Object.keys(obj)) {
+    if (DANGEROUS_KEYS.has(key)) {
+      throw new Error(`Invalid ${label}: forbidden key "${key}"`);
+    }
+    if (!allowed.has(key)) {
+      throw new Error(`Invalid ${label}: unknown key "${key}"`);
+    }
+  }
 }
 
 function safeAssignHeader(
@@ -298,6 +379,35 @@ function safeAssignHeader(
   });
 }
 
+function validateHeaderEntries(
+  rawHeaders: unknown,
+  label: string
+): Record<string, string> {
+  if (!isPlainObject(rawHeaders)) {
+    throw new Error(`Invalid ${label}: headers must be a plain object`);
+  }
+  const validated: Record<string, string> = {};
+  for (const key of Object.keys(rawHeaders)) {
+    if (DANGEROUS_KEYS.has(key.toLowerCase())) {
+      throw new Error(`Invalid ${label}: forbidden header key "${key}"`);
+    }
+    if (!HEADER_NAME_RE.test(key)) {
+      throw new Error(`Invalid ${label}: invalid header name "${key}"`);
+    }
+    const val = rawHeaders[key];
+    if (typeof val !== "string") {
+      throw new Error(`Invalid ${label}: header "${key}" must be a string`);
+    }
+    if (!isValidHeaderValue(val)) {
+      throw new Error(
+        `Invalid ${label}: header "${key}" contains disallowed control or non-Latin-1 characters`
+      );
+    }
+    safeAssignHeader(validated, key, val);
+  }
+  return validated;
+}
+
 function scrubFaultHeaders(headers: Record<string, string>): Record<string, string> {
   const normalized: Record<string, string> = {};
   for (const key of Object.keys(headers)) {
@@ -312,10 +422,10 @@ function scrubFaultHeaders(headers: Record<string, string>): Record<string, stri
   const scrubbed = scrubHeaders(normalized);
   const out: Record<string, string> = {};
   for (const key of Object.keys(scrubbed)) {
-    if (DANGEROUS_KEYS.has(key.toLowerCase())) {
-      continue;
+    const val = scrubbed[key];
+    if (typeof val === "string" && !DANGEROUS_KEYS.has(key.toLowerCase())) {
+      safeAssignHeader(out, key, val);
     }
-    safeAssignHeader(out, key, scrubbed[key]!);
   }
   return out;
 }
@@ -369,6 +479,20 @@ function validateNonEmptyString(value: unknown, label: string): string {
   return value;
 }
 
+function validateProbability(prob: unknown): number {
+  if (
+    typeof prob !== "number" ||
+    !Number.isFinite(prob) ||
+    prob < 0 ||
+    prob > 1
+  ) {
+    throw new Error(
+      `Invalid fault matcher "probability": expected finite number in [0, 1], got ${String(prob)}`
+    );
+  }
+  return prob;
+}
+
 interface CompiledFaultMatcher {
   seq?: Set<number>;
   kind?: Set<InteractionKind>;
@@ -390,99 +514,80 @@ interface CompiledFaultRule {
   matchCount: number;
 }
 
+function compileMatcherStrings(
+  rawMatch: Record<string, unknown>,
+  compiled: CompiledFaultMatcher
+): boolean {
+  let count = 0;
+  const provider = ownProp(rawMatch, "provider");
+  if (provider !== undefined) {
+    compiled.provider = validateNonEmptyString(provider, 'fault matcher "provider"');
+    count += 1;
+  }
+  const httpMethod = ownProp(rawMatch, "httpMethod");
+  if (httpMethod !== undefined) {
+    compiled.httpMethod = validateNonEmptyString(
+      httpMethod,
+      'fault matcher "httpMethod"'
+    ).toUpperCase();
+    count += 1;
+  }
+  const targetIncludes = ownProp(rawMatch, "targetIncludes");
+  if (targetIncludes !== undefined) {
+    compiled.targetIncludes = validateNonEmptyString(
+      targetIncludes,
+      'fault matcher "targetIncludes"'
+    );
+    count += 1;
+  }
+  const mcpMethod = ownProp(rawMatch, "mcpMethod");
+  if (mcpMethod !== undefined) {
+    compiled.mcpMethod = validateNonEmptyString(mcpMethod, 'fault matcher "mcpMethod"');
+    count += 1;
+  }
+  const mcpToolName = ownProp(rawMatch, "mcpToolName");
+  if (mcpToolName !== undefined) {
+    compiled.mcpToolName = validateNonEmptyString(
+      mcpToolName,
+      'fault matcher "mcpToolName"'
+    );
+    count += 1;
+  }
+  return count > 0;
+}
+
 function compileMatcher(rawMatch: unknown, ruleIndex: number): CompiledFaultMatcher {
   if (!isPlainObject(rawMatch)) {
     throw new Error(
       `Invalid fault rule at index ${ruleIndex}: "match" must be a plain object`
     );
   }
-  const keys = Object.keys(rawMatch);
-  for (const key of keys) {
-    if (DANGEROUS_KEYS.has(key)) {
-      throw new Error(
-        `Invalid fault rule at index ${ruleIndex}: forbidden matcher key "${key}"`
-      );
-    }
-    if (!VALID_MATCHER_KEYS.has(key)) {
-      throw new Error(
-        `Invalid fault rule at index ${ruleIndex}: unknown matcher key "${key}"`
-      );
-    }
-  }
-  if (keys.length === 0) {
-    throw new Error(
-      `Invalid fault rule at index ${ruleIndex}: "match" must specify at least one predicate`
-    );
-  }
+  assertAllowedKeys(rawMatch, VALID_MATCHER_KEYS, `fault rule matcher at index ${ruleIndex}`);
 
   const compiled: CompiledFaultMatcher = {};
-  if (hasOwn(rawMatch, "seq") && rawMatch.seq !== undefined) {
-    compiled.seq = validateIntList(rawMatch.seq, "seq", 0);
+  let hasPredicate = compileMatcherStrings(rawMatch, compiled);
+
+  const seq = ownProp(rawMatch, "seq");
+  if (seq !== undefined) {
+    compiled.seq = validateIntList(seq, "seq", 0);
+    hasPredicate = true;
   }
-  if (hasOwn(rawMatch, "kind") && rawMatch.kind !== undefined) {
-    compiled.kind = validateKindList(rawMatch.kind);
+  const kind = ownProp(rawMatch, "kind");
+  if (kind !== undefined) {
+    compiled.kind = validateKindList(kind);
+    hasPredicate = true;
   }
-  if (hasOwn(rawMatch, "provider") && rawMatch.provider !== undefined) {
-    compiled.provider = validateNonEmptyString(
-      rawMatch.provider,
-      'fault matcher "provider"'
-    );
+  const occurrence = ownProp(rawMatch, "occurrence");
+  if (occurrence !== undefined) {
+    compiled.occurrence = validateIntList(occurrence, "occurrence", 1);
+    hasPredicate = true;
   }
-  if (hasOwn(rawMatch, "httpMethod") && rawMatch.httpMethod !== undefined) {
-    compiled.httpMethod = validateNonEmptyString(
-      rawMatch.httpMethod,
-      'fault matcher "httpMethod"'
-    ).toUpperCase();
-  }
-  if (
-    hasOwn(rawMatch, "targetIncludes") &&
-    rawMatch.targetIncludes !== undefined
-  ) {
-    compiled.targetIncludes = validateNonEmptyString(
-      rawMatch.targetIncludes,
-      'fault matcher "targetIncludes"'
-    );
-  }
-  if (hasOwn(rawMatch, "mcpMethod") && rawMatch.mcpMethod !== undefined) {
-    compiled.mcpMethod = validateNonEmptyString(
-      rawMatch.mcpMethod,
-      'fault matcher "mcpMethod"'
-    );
-  }
-  if (hasOwn(rawMatch, "mcpToolName") && rawMatch.mcpToolName !== undefined) {
-    compiled.mcpToolName = validateNonEmptyString(
-      rawMatch.mcpToolName,
-      'fault matcher "mcpToolName"'
-    );
-  }
-  if (hasOwn(rawMatch, "occurrence") && rawMatch.occurrence !== undefined) {
-    compiled.occurrence = validateIntList(rawMatch.occurrence, "occurrence", 1);
-  }
-  if (hasOwn(rawMatch, "probability") && rawMatch.probability !== undefined) {
-    const prob = rawMatch.probability;
-    if (
-      typeof prob !== "number" ||
-      !Number.isFinite(prob) ||
-      prob < 0 ||
-      prob > 1
-    ) {
-      throw new Error(
-        `Invalid fault matcher "probability": expected finite number in [0, 1], got ${String(prob)}`
-      );
-    }
-    compiled.probability = prob;
+  const probability = ownProp(rawMatch, "probability");
+  if (probability !== undefined) {
+    compiled.probability = validateProbability(probability);
+    hasPredicate = true;
   }
 
-  const hasPredicate =
-    compiled.seq !== undefined ||
-    compiled.kind !== undefined ||
-    compiled.provider !== undefined ||
-    compiled.httpMethod !== undefined ||
-    compiled.targetIncludes !== undefined ||
-    compiled.mcpMethod !== undefined ||
-    compiled.mcpToolName !== undefined ||
-    compiled.occurrence !== undefined ||
-    compiled.probability !== undefined;
   if (!hasPredicate) {
     throw new Error(
       `Invalid fault rule at index ${ruleIndex}: "match" must specify at least one predicate`
@@ -498,6 +603,134 @@ function compileMatcher(rawMatch: unknown, ruleIndex: number): CompiledFaultMatc
   return compiled;
 }
 
+function compileHttpStatusAction(
+  rawAction: Record<string, unknown>,
+  ruleIndex: number
+): HttpStatusFaultAction {
+  const label = `http_status fault at index ${ruleIndex}`;
+  assertAllowedKeys(rawAction, VALID_ACTION_KEYS.http_status, label);
+  const status = ownProp(rawAction, "status");
+  if (
+    typeof status !== "number" ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599
+  ) {
+    throw new Error(
+      `Invalid ${label}: status must be an integer between 100 and 599`
+    );
+  }
+  const rawHeaders = ownProp(rawAction, "headers");
+  const headers =
+    rawHeaders !== undefined
+      ? scrubFaultHeaders(validateHeaderEntries(rawHeaders, label))
+      : undefined;
+  const rawBody = ownProp(rawAction, "body");
+  const body = rawBody !== undefined ? scrubValue(rawBody) : undefined;
+  return {
+    type: "http_status",
+    status,
+    ...(headers !== undefined ? { headers } : {}),
+    ...(body !== undefined ? { body } : {}),
+  };
+}
+
+function compileTimeoutAction(
+  rawAction: Record<string, unknown>,
+  ruleIndex: number
+): TimeoutFaultAction {
+  const label = `timeout fault at index ${ruleIndex}`;
+  assertAllowedKeys(rawAction, VALID_ACTION_KEYS.timeout, label);
+  const rawDelay = ownProp(rawAction, "delayMs");
+  let delayMs = 0;
+  if (rawDelay !== undefined) {
+    if (
+      typeof rawDelay !== "number" ||
+      !Number.isFinite(rawDelay) ||
+      rawDelay < 0 ||
+      rawDelay > MAX_FAULT_DELAY_MS
+    ) {
+      throw new Error(
+        `Invalid ${label}: delayMs must be a finite number between 0 and ${MAX_FAULT_DELAY_MS}`
+      );
+    }
+    delayMs = rawDelay;
+  }
+  const rawMessage = ownProp(rawAction, "message");
+  if (rawMessage !== undefined && typeof rawMessage !== "string") {
+    throw new Error(`Invalid ${label}: message must be a string`);
+  }
+  return {
+    type: "timeout",
+    delayMs,
+    ...(rawMessage !== undefined ? { message: scrubText(rawMessage) } : {}),
+  };
+}
+
+function compileTruncatedStreamAction(
+  rawAction: Record<string, unknown>,
+  ruleIndex: number
+): TruncatedStreamFaultAction {
+  const label = `truncated_stream fault at index ${ruleIndex}`;
+  assertAllowedKeys(rawAction, VALID_ACTION_KEYS.truncated_stream, label);
+  const keepChunks = ownProp(rawAction, "keepChunks");
+  if (
+    typeof keepChunks !== "number" ||
+    !Number.isSafeInteger(keepChunks) ||
+    keepChunks < 0
+  ) {
+    throw new Error(`Invalid ${label}: keepChunks must be a non-negative integer`);
+  }
+  const rawErrMsg = ownProp(rawAction, "errorMessage");
+  if (rawErrMsg !== undefined && typeof rawErrMsg !== "string") {
+    throw new Error(`Invalid ${label}: errorMessage must be a string`);
+  }
+  return {
+    type: "truncated_stream",
+    keepChunks,
+    ...(rawErrMsg !== undefined ? { errorMessage: scrubText(rawErrMsg) } : {}),
+  };
+}
+
+function compileMcpErrorAction(
+  rawAction: Record<string, unknown>,
+  ruleIndex: number
+): McpErrorFaultAction {
+  const label = `mcp_error fault at index ${ruleIndex}`;
+  assertAllowedKeys(rawAction, VALID_ACTION_KEYS.mcp_error, label);
+  const code = ownProp(rawAction, "code");
+  if (typeof code !== "number" || !Number.isSafeInteger(code)) {
+    throw new Error(`Invalid ${label}: code must be an integer`);
+  }
+  const message = ownProp(rawAction, "message");
+  if (typeof message !== "string") {
+    throw new Error(`Invalid ${label}: message must be a string`);
+  }
+  const rawData = ownProp(rawAction, "data");
+  return {
+    type: "mcp_error",
+    code,
+    message: scrubText(message),
+    ...(rawData !== undefined ? { data: scrubValue(rawData) } : {}),
+  };
+}
+
+function compileMalformedJsonAction(
+  rawAction: Record<string, unknown>,
+  ruleIndex: number
+): MalformedJsonFaultAction {
+  const label = `malformed_json fault at index ${ruleIndex}`;
+  assertAllowedKeys(rawAction, VALID_ACTION_KEYS.malformed_json, label);
+  const rawBody = ownProp(rawAction, "rawBody");
+  if (rawBody !== undefined && typeof rawBody !== "string") {
+    throw new Error(`Invalid ${label}: rawBody must be a string`);
+  }
+  return {
+    type: "malformed_json",
+    rawBody: scrubText(rawBody ?? "{truncated"),
+  };
+}
+
 function compileAction(rawAction: unknown, ruleIndex: number): FaultAction {
   if (!isPlainObject(rawAction)) {
     throw new Error(
@@ -506,137 +739,16 @@ function compileAction(rawAction: unknown, ruleIndex: number): FaultAction {
   }
   const type = ownProp(rawAction, "type");
   switch (type) {
-    case "http_status": {
-      const status = ownProp(rawAction, "status");
-      if (
-        typeof status !== "number" ||
-        !Number.isInteger(status) ||
-        status < 100 ||
-        status > 599
-      ) {
-        throw new Error(
-          `Invalid http_status fault at index ${ruleIndex}: status must be an integer between 100 and 599`
-        );
-      }
-      const rawHeaders = ownProp(rawAction, "headers");
-      let headers: Record<string, string> | undefined;
-      if (rawHeaders !== undefined) {
-        if (!isPlainObject(rawHeaders)) {
-          throw new Error(
-            `Invalid http_status fault at index ${ruleIndex}: headers must be a plain object`
-          );
-        }
-        const validated: Record<string, string> = {};
-        for (const key of Object.keys(rawHeaders)) {
-          if (DANGEROUS_KEYS.has(key.toLowerCase())) {
-            throw new Error(
-              `Invalid http_status fault at index ${ruleIndex}: forbidden header key "${key}"`
-            );
-          }
-          const val = rawHeaders[key];
-          if (typeof val !== "string") {
-            throw new Error(
-              `Invalid http_status fault at index ${ruleIndex}: header "${key}" must be a string`
-            );
-          }
-          safeAssignHeader(validated, key, val);
-        }
-        headers = scrubFaultHeaders(validated);
-      }
-      const rawBody = ownProp(rawAction, "body");
-      const body = rawBody !== undefined ? scrubValue(rawBody) : undefined;
-      return {
-        type: "http_status",
-        status,
-        ...(headers !== undefined ? { headers } : {}),
-        ...(body !== undefined ? { body } : {}),
-      };
-    }
-    case "timeout": {
-      const rawDelay = ownProp(rawAction, "delayMs");
-      let delayMs = 0;
-      if (rawDelay !== undefined) {
-        if (
-          typeof rawDelay !== "number" ||
-          !Number.isFinite(rawDelay) ||
-          rawDelay < 0
-        ) {
-          throw new Error(
-            `Invalid timeout fault at index ${ruleIndex}: delayMs must be a finite number >= 0`
-          );
-        }
-        delayMs = rawDelay;
-      }
-      const rawMessage = ownProp(rawAction, "message");
-      if (rawMessage !== undefined && typeof rawMessage !== "string") {
-        throw new Error(
-          `Invalid timeout fault at index ${ruleIndex}: message must be a string`
-        );
-      }
-      return {
-        type: "timeout",
-        delayMs,
-        ...(rawMessage !== undefined ? { message: scrubText(rawMessage) } : {}),
-      };
-    }
-    case "truncated_stream": {
-      const keepChunks = ownProp(rawAction, "keepChunks");
-      if (
-        typeof keepChunks !== "number" ||
-        !Number.isSafeInteger(keepChunks) ||
-        keepChunks < 0
-      ) {
-        throw new Error(
-          `Invalid truncated_stream fault at index ${ruleIndex}: keepChunks must be a non-negative integer`
-        );
-      }
-      const rawErrMsg = ownProp(rawAction, "errorMessage");
-      if (rawErrMsg !== undefined && typeof rawErrMsg !== "string") {
-        throw new Error(
-          `Invalid truncated_stream fault at index ${ruleIndex}: errorMessage must be a string`
-        );
-      }
-      return {
-        type: "truncated_stream",
-        keepChunks,
-        ...(rawErrMsg !== undefined
-          ? { errorMessage: scrubText(rawErrMsg) }
-          : {}),
-      };
-    }
-    case "mcp_error": {
-      const code = ownProp(rawAction, "code");
-      if (typeof code !== "number" || !Number.isSafeInteger(code)) {
-        throw new Error(
-          `Invalid mcp_error fault at index ${ruleIndex}: code must be an integer`
-        );
-      }
-      const message = ownProp(rawAction, "message");
-      if (typeof message !== "string") {
-        throw new Error(
-          `Invalid mcp_error fault at index ${ruleIndex}: message must be a string`
-        );
-      }
-      const rawData = ownProp(rawAction, "data");
-      return {
-        type: "mcp_error",
-        code,
-        message: scrubText(message),
-        ...(rawData !== undefined ? { data: scrubValue(rawData) } : {}),
-      };
-    }
-    case "malformed_json": {
-      const rawBody = ownProp(rawAction, "rawBody");
-      if (rawBody !== undefined && typeof rawBody !== "string") {
-        throw new Error(
-          `Invalid malformed_json fault at index ${ruleIndex}: rawBody must be a string`
-        );
-      }
-      return {
-        type: "malformed_json",
-        rawBody: scrubText(rawBody ?? "{truncated"),
-      };
-    }
+    case "http_status":
+      return compileHttpStatusAction(rawAction, ruleIndex);
+    case "timeout":
+      return compileTimeoutAction(rawAction, ruleIndex);
+    case "truncated_stream":
+      return compileTruncatedStreamAction(rawAction, ruleIndex);
+    case "mcp_error":
+      return compileMcpErrorAction(rawAction, ruleIndex);
+    case "malformed_json":
+      return compileMalformedJsonAction(rawAction, ruleIndex);
     default:
       throw new Error(
         `Invalid fault rule at index ${ruleIndex}: unsupported action type ${String(type)}`
@@ -648,13 +760,13 @@ function compileRule(rawRule: unknown, index: number): CompiledFaultRule {
   if (!isPlainObject(rawRule)) {
     throw new Error(`Invalid fault rule at index ${index}: expected a plain object`);
   }
+  assertAllowedKeys(rawRule, VALID_RULE_KEYS, `fault rule at index ${index}`);
+
   const rawId = ownProp(rawRule, "id");
-  let id: string;
-  if (rawId === undefined) {
-    id = `fault-${index}`;
-  } else {
-    id = scrubText(validateNonEmptyString(rawId, `fault rule id at index ${index}`));
-  }
+  const id =
+    rawId === undefined
+      ? `fault-${index}`
+      : scrubText(validateNonEmptyString(rawId, `fault rule id at index ${index}`));
 
   const rawConsume = ownProp(rawRule, "consumeInteraction");
   if (rawConsume !== undefined && typeof rawConsume !== "boolean") {
@@ -689,16 +801,14 @@ export function validateFaultRules(rules: readonly FaultRule[]): void {
   }
 }
 
-function matchCompiledRule(
-  rule: CompiledFaultRule,
+function matchesStaticPredicates(
+  m: CompiledFaultMatcher,
   slotIndex: number,
   kind: InteractionKind,
   provider: string,
   request: CassetteInteractionRequestV1,
-  scrubbedTarget: string,
-  fallbackRng: () => number
+  scrubbedTarget: string
 ): boolean {
-  const m = rule.match;
   if (m.seq !== undefined && !m.seq.has(slotIndex)) {
     return false;
   }
@@ -717,7 +827,16 @@ function matchCompiledRule(
   if (m.targetIncludes !== undefined && !scrubbedTarget.includes(m.targetIncludes)) {
     return false;
   }
+  return true;
+}
 
+function matchesMcpPredicates(
+  m: CompiledFaultMatcher,
+  request: CassetteInteractionRequestV1
+): boolean {
+  if (m.mcpMethod === undefined && m.mcpToolName === undefined) {
+    return true;
+  }
   const mcp = ownProp(request, "mcp");
   const mcpMethod =
     typeof mcp === "object" && mcp !== null ? ownProp(mcp, "method") : undefined;
@@ -738,9 +857,14 @@ function matchCompiledRule(
       return false;
     }
   }
+  return true;
+}
 
-  rule.matchCount += 1;
-
+function passesDynamicGates(
+  rule: CompiledFaultRule,
+  fallbackRng: () => number
+): boolean {
+  const m = rule.match;
   if (m.occurrence !== undefined && !m.occurrence.has(rule.matchCount)) {
     return false;
   }
@@ -750,12 +874,115 @@ function matchCompiledRule(
     }
     if (m.probability < 1) {
       const draw = rule.rng ? rule.rng() : fallbackRng();
-      if (!(draw < m.probability)) {
+      if (draw >= m.probability) {
         return false;
       }
     }
   }
   return true;
+}
+
+function matchCompiledRule(
+  rule: CompiledFaultRule,
+  slotIndex: number,
+  kind: InteractionKind,
+  provider: string,
+  request: CassetteInteractionRequestV1,
+  scrubbedTarget: string,
+  fallbackRng: () => number
+): boolean {
+  if (
+    !matchesStaticPredicates(
+      rule.match,
+      slotIndex,
+      kind,
+      provider,
+      request,
+      scrubbedTarget
+    )
+  ) {
+    return false;
+  }
+  if (!matchesMcpPredicates(rule.match, request)) {
+    return false;
+  }
+  rule.matchCount += 1;
+  return passesDynamicGates(rule, fallbackRng);
+}
+
+function buildHttpStatusResponse(
+  action: HttpStatusFaultAction
+): CassetteInteractionResponseV1 {
+  const headers: Record<string, string> = action.headers
+    ? scrubFaultHeaders(action.headers)
+    : {};
+  if (
+    action.body !== undefined &&
+    typeof action.body !== "string" &&
+    !hasOwn(headers, "content-type")
+  ) {
+    safeAssignHeader(headers, "content-type", "application/json");
+  }
+  return {
+    status: action.status,
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    ...(action.body !== undefined ? { body: scrubValue(action.body) } : {}),
+  };
+}
+
+function buildMcpErrorResponse(
+  request: CassetteInteractionRequestV1,
+  action: McpErrorFaultAction
+): CassetteInteractionResponseV1 {
+  const mcpReq = ownProp(request, "mcp");
+  const rawId =
+    typeof mcpReq === "object" && mcpReq !== null ? ownProp(mcpReq, "id") : undefined;
+  const reqId: string | number | null =
+    typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
+  return {
+    mcp: {
+      jsonrpc: "2.0",
+      id: reqId,
+      error: {
+        code: action.code,
+        message: scrubText(action.message),
+        ...(action.data !== undefined ? { data: scrubValue(action.data) } : {}),
+      },
+    },
+  };
+}
+
+function buildTruncatedStreamResponse(
+  recorded: CassetteInteractionV1,
+  action: TruncatedStreamFaultAction
+): CassetteInteractionResponseV1 {
+  const recResp = recorded.response;
+  const sdkChunks = recResp.sdk?.chunks;
+  const hasSdkChunks = Array.isArray(sdkChunks);
+  const hasBodyChunks = Array.isArray(recResp.body);
+  const nextResp: CassetteInteractionResponseV1 = {
+    ...(recResp.status !== undefined ? { status: recResp.status } : {}),
+    ...(recResp.headers ? { headers: { ...recResp.headers } } : {}),
+  };
+
+  if (hasSdkChunks || hasBodyChunks) {
+    const origChunks = hasSdkChunks ? sdkChunks : (recResp.body as unknown[]);
+    const sliced = origChunks
+      .slice(0, action.keepChunks)
+      .map((item) => cloneFaultValue(item));
+    if (hasBodyChunks) {
+      nextResp.body = sliced.map((item) => cloneFaultValue(item));
+    } else if (recResp.body !== undefined) {
+      nextResp.body = cloneFaultValue(recResp.body);
+    }
+    nextResp.sdk = { chunks: sliced };
+    return nextResp;
+  }
+
+  if (recResp.body !== undefined) {
+    nextResp.body = cloneFaultValue(recResp.body);
+  }
+  return nextResp;
 }
 
 function buildSyntheticInteraction(
@@ -764,6 +991,21 @@ function buildSyntheticInteraction(
   event: FaultEvent,
   action: FaultAction
 ): CassetteInteractionV1 {
+  let response: CassetteInteractionResponseV1 = {};
+  if (action.type === "http_status") {
+    response = buildHttpStatusResponse(action);
+  } else if (action.type === "malformed_json") {
+    response = {
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: scrubText(action.rawBody ?? "{truncated"),
+    };
+  } else if (action.type === "mcp_error") {
+    response = buildMcpErrorResponse(request, action);
+  } else if (action.type === "truncated_stream") {
+    response = buildTruncatedStreamResponse(recorded, action);
+  }
+
   const base: CassetteInteractionV1 = {
     seq: recorded.seq,
     kind: recorded.kind,
@@ -771,69 +1013,9 @@ function buildSyntheticInteraction(
     fingerprint: recorded.fingerprint,
     timestamp: recorded.timestamp,
     durationMs: 0,
-    request: recorded.request,
-    response: {},
+    request: cloneFaultValue(recorded.request),
+    response,
   };
-
-  if (action.type === "http_status") {
-    const headers: Record<string, string> = action.headers
-      ? scrubFaultHeaders(action.headers)
-      : {};
-    if (
-      action.body !== undefined &&
-      typeof action.body !== "string" &&
-      !hasOwn(headers, "content-type")
-    ) {
-      safeAssignHeader(headers, "content-type", "application/json");
-    }
-    base.response = {
-      status: action.status,
-      ...(Object.keys(headers).length > 0 ? { headers } : {}),
-      ...(action.body !== undefined ? { body: scrubValue(action.body) } : {}),
-    };
-  } else if (action.type === "malformed_json") {
-    base.response = {
-      status: 200,
-      headers: { "content-type": "application/json" },
-      body: scrubText(action.rawBody ?? "{truncated"),
-    };
-  } else if (action.type === "mcp_error") {
-    const mcpReq = ownProp(request, "mcp");
-    const reqId =
-      typeof mcpReq === "object" && mcpReq !== null
-        ? (ownProp(mcpReq, "id") as string | number | null | undefined)
-        : undefined;
-    base.response = {
-      mcp: {
-        jsonrpc: "2.0",
-        id: reqId ?? null,
-        error: {
-          code: action.code,
-          message: scrubText(action.message),
-          ...(action.data !== undefined ? { data: scrubValue(action.data) } : {}),
-        },
-      },
-    };
-  } else if (action.type === "truncated_stream") {
-    const recResp = recorded.response;
-    const origChunks = Array.isArray(recResp.sdk?.chunks)
-      ? recResp.sdk.chunks
-      : Array.isArray(recResp.body)
-        ? recResp.body
-        : [];
-    const sliced = origChunks.slice(0, action.keepChunks);
-    const nextResp: CassetteInteractionV1["response"] = {
-      ...recResp,
-      ...(recResp.headers ? { headers: { ...recResp.headers } } : {}),
-      ...(Array.isArray(recResp.body) ? { body: sliced } : {}),
-      sdk: {
-        ...(recResp.sdk ? { ...recResp.sdk } : {}),
-        chunks: sliced,
-      },
-    };
-    base.response = nextResp;
-  }
-
   return attachAppliedFaultMeta(base, { event, action });
 }
 
@@ -965,19 +1147,40 @@ function mergeHttpHeaders(
   defaults: Record<string, string>,
   overrides?: Record<string, string>
 ): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const key of Object.keys(defaults)) {
-    safeAssignHeader(out, key, defaults[key]!);
-  }
-  if (overrides) {
-    for (const key of Object.keys(overrides)) {
-      if (DANGEROUS_KEYS.has(key.toLowerCase())) {
-        continue;
+  const out = validateHeaderEntries(defaults, "http_status fault");
+  if (overrides !== undefined) {
+    const validatedOverrides = validateHeaderEntries(overrides, "http_status fault");
+    for (const key of Object.keys(validatedOverrides)) {
+      const val = validatedOverrides[key];
+      if (val !== undefined) {
+        safeAssignHeader(out, key, val);
       }
-      safeAssignHeader(out, key, overrides[key]!);
     }
   }
   return out;
+}
+
+function buildHttpFaultRule(
+  status: number,
+  errorType: string,
+  defaultMessage: string,
+  defaultHeaders: Record<string, string>,
+  match: FaultMatcher,
+  options?: HttpFaultFactoryOptions
+): FaultRule {
+  const message = options?.message ?? defaultMessage;
+  return {
+    ...buildRuleBase(match, options),
+    action: {
+      type: "http_status",
+      status,
+      headers: mergeHttpHeaders(defaultHeaders, options?.headers),
+      body:
+        options?.body !== undefined
+          ? options.body
+          : { error: { type: errorType, message } },
+    },
+  };
 }
 
 /** Built-in HTTP 429 rate-limit fault rule factory. */
@@ -985,25 +1188,17 @@ export function rateLimitFault(
   match: FaultMatcher,
   options?: HttpFaultFactoryOptions
 ): FaultRule {
-  const message = options?.message ?? "Rate limit exceeded";
-  return {
-    ...buildRuleBase(match, options),
-    action: {
-      type: "http_status",
-      status: 429,
-      headers: mergeHttpHeaders(
-        {
-          "content-type": "application/json",
-          "retry-after": options?.retryAfter ?? "1",
-        },
-        options?.headers
-      ),
-      body:
-        options?.body !== undefined
-          ? options.body
-          : { error: { type: "rate_limit_error", message } },
+  return buildHttpFaultRule(
+    429,
+    "rate_limit_error",
+    "Rate limit exceeded",
+    {
+      "content-type": "application/json",
+      "retry-after": options?.retryAfter ?? "1",
     },
-  };
+    match,
+    options
+  );
 }
 
 /** Built-in HTTP 503 service-unavailable fault rule factory. */
@@ -1011,22 +1206,14 @@ export function serviceUnavailableFault(
   match: FaultMatcher,
   options?: HttpFaultFactoryOptions
 ): FaultRule {
-  const message = options?.message ?? "Service temporarily unavailable";
-  return {
-    ...buildRuleBase(match, options),
-    action: {
-      type: "http_status",
-      status: 503,
-      headers: mergeHttpHeaders(
-        { "content-type": "application/json" },
-        options?.headers
-      ),
-      body:
-        options?.body !== undefined
-          ? options.body
-          : { error: { type: "service_unavailable", message } },
-    },
-  };
+  return buildHttpFaultRule(
+    503,
+    "service_unavailable",
+    "Service temporarily unavailable",
+    { "content-type": "application/json" },
+    match,
+    options
+  );
 }
 
 /** Built-in deterministic timeout fault rule factory (default delayMs=0). */

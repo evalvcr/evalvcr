@@ -84,7 +84,8 @@ def resolve_fault_options(request: Any) -> tuple[Any, int]:
     marker = node.get_closest_marker("evalvcr") if node is not None else None
     marker_kwargs = dict(getattr(marker, "kwargs", {}) or {}) if marker is not None else {}
     faults = marker_kwargs.get("faults")
-    fault_seed = marker_kwargs.get("fault_seed", DEFAULT_FAULT_SEED)
+    raw_seed = marker_kwargs.get("fault_seed")
+    fault_seed = DEFAULT_FAULT_SEED if raw_seed is None else raw_seed
     return faults, fault_seed
 
 

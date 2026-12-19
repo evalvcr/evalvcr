@@ -1045,7 +1045,18 @@ print("PY_RECORD_NORM_OK")`,
   });
 
   it("matches Mulberry32 PRNG outputs and fault-injection history 1:1 across TS and Python", async () => {
-    const seeds = [0, 1, 42, -1, 0x6d2b79f5, 0xffffffff];
+    const seeds = [
+      Number.MIN_SAFE_INTEGER,
+      -2147483648,
+      -1,
+      0,
+      1,
+      42,
+      0x6d2b79f5,
+      0xffffffff,
+      2 ** 32,
+      Number.MAX_SAFE_INTEGER,
+    ];
     const tsDraws: Record<string, number[]> = {};
     for (const seed of seeds) {
       const rng = createSeededRng(seed);

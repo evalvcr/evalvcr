@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import inspect
@@ -24,6 +25,7 @@ from typing import Any, Callable, Sequence
 from evalvcr._version import __version__
 from evalvcr.faults import (
     DEFAULT_FAULT_SEED,
+    AppliedFaultMeta,
     FaultEngine,
     FaultMatchOutcome,
     create_fault_error,
@@ -835,6 +837,8 @@ class CassetteVCR:
         self._recorded: list[dict[str, Any]] = []
         self._captured: list[dict[str, Any]] = []
         self._consumed_indices: set[int] = set()
+        self._fault_consumed_indices: set[int] = set()
+        self._trace_events: list[tuple[str, dict[str, Any]]] = []
         self._first_strict_drift: CassetteDriftError | None = None
         self._cursor = 0
         self._dirty = False
@@ -1192,13 +1196,24 @@ class CassetteVCR:
         )
         if outcome is None:
             return None, None
+        self._trace_events.append(("fault", dict(outcome.event)))
         if outcome.consume_interaction:
             if strict:
                 self._cursor += 1
             self._consumed_indices.add(slot_index)
+            self._fault_consumed_indices.add(slot_index)
         if outcome.action["type"] == "timeout":
             return None, outcome
         return outcome.synthetic_interaction, None
+
+    @staticmethod
+    def _raise_timeout_fault(timeout_outcome: FaultMatchOutcome) -> None:
+        raise create_fault_error(
+            AppliedFaultMeta(
+                event=timeout_outcome.event,
+                action=timeout_outcome.action,
+            )
+        )
 
     def _replay_interaction_with_fault(
         self,
@@ -1308,6 +1323,7 @@ class CassetteVCR:
 
             self._cursor += 1
             self._consumed_indices.add(seq)
+            self._trace_events.append(("interaction", recorded_item))
             return recorded_item, None
 
         # replay or auto (when cassette existed on disk): FIFO unconsumed match
@@ -1345,6 +1361,7 @@ class CassetteVCR:
             return fault_resp, None
 
         self._consumed_indices.add(matched_index)
+        self._trace_events.append(("interaction", self._recorded[matched_index]))
         return self._recorded[matched_index], None
 
     def _replay_interaction(
@@ -1362,15 +1379,9 @@ class CassetteVCR:
             delay_ms = float(timeout_outcome.action.get("delayMs", 0.0))
             if delay_ms > 0.0:
                 time.sleep(delay_ms / 1000.0)
-            from evalvcr.faults import AppliedFaultMeta
-
-            raise create_fault_error(
-                AppliedFaultMeta(
-                    event=timeout_outcome.event,
-                    action=timeout_outcome.action,
-                )
-            )
-        assert result is not None
+            self._raise_timeout_fault(timeout_outcome)
+        if result is None:
+            raise RuntimeError("Replay produced neither an interaction nor a timeout fault")
         return result
 
     def get_fault_history(self) -> list[dict[str, Any]]:
@@ -1405,6 +1416,7 @@ class CassetteVCR:
             kind, provider, request, scrubbed_req, fingerprint, result, duration_ms
         )
         self._captured[slot] = interaction
+        self._trace_events.append(("interaction", interaction))
         return interaction
 
     def interact(
@@ -1437,6 +1449,7 @@ class CassetteVCR:
                 kind, provider, request, scrubbed_req, fingerprint, result, duration_ms
             )
             self._captured[slot] = interaction
+            self._trace_events.append(("interaction", interaction))
             return interaction
         return self._replay_interaction(
             kind, provider, request, scrubbed_req, fingerprint
@@ -1468,6 +1481,7 @@ class CassetteVCR:
                 kind, provider, request, scrubbed_req, fingerprint, result, duration_ms
             )
             self._captured[slot] = interaction
+            self._trace_events.append(("interaction", interaction))
             return interaction
         result, timeout_outcome = self._replay_interaction_with_fault(
             kind, provider, request, scrubbed_req, fingerprint
@@ -1475,18 +1489,10 @@ class CassetteVCR:
         if timeout_outcome is not None:
             delay_ms = float(timeout_outcome.action.get("delayMs", 0.0))
             if delay_ms > 0.0:
-                import asyncio
-
                 await asyncio.sleep(delay_ms / 1000.0)
-            from evalvcr.faults import AppliedFaultMeta
-
-            raise create_fault_error(
-                AppliedFaultMeta(
-                    event=timeout_outcome.event,
-                    action=timeout_outcome.action,
-                )
-            )
-        assert result is not None
+            self._raise_timeout_fault(timeout_outcome)
+        if result is None:
+            raise RuntimeError("Replay produced neither an interaction nor a timeout fault")
         return result
 
     def verify_complete(self) -> None:

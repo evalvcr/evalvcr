@@ -19,6 +19,7 @@ import {
   parseToolArgsJson,
   rejectUninterceptedMethod,
   replayAsyncChunks,
+  shouldReplayAsSdkStream,
 } from "./stream-utils.js";
 
 export interface OpenAIClientLike {
@@ -401,7 +402,7 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
                 },
               });
 
-              if (isStream || Array.isArray(interaction.response.sdk?.chunks)) {
+              if (shouldReplayAsSdkStream(interaction, isStream)) {
                 const truncErr = getStreamFaultError(interaction);
                 return replayAsyncChunks(
                   getRecordedStreamChunks(interaction),
@@ -527,7 +528,7 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
                 },
               });
 
-              if (isStream || Array.isArray(interaction.response.sdk?.chunks)) {
+              if (shouldReplayAsSdkStream(interaction, isStream)) {
                 const truncErr = getStreamFaultError(interaction);
                 return replayAsyncChunks(
                   getRecordedStreamChunks(interaction),

@@ -377,7 +377,18 @@ class TestInterop(unittest.TestCase):
         ts_faults_js = REPO_ROOT / "packages" / "core" / "dist" / "faults.js"
         self.assertTrue(ts_faults_js.exists(), "Run pnpm build before interop tests")
 
-        seeds = [0, 1, 42, -1, 0x6D2B79F5, 0xFFFFFFFF]
+        seeds = [
+            -9007199254740991,
+            -2147483648,
+            -1,
+            0,
+            1,
+            42,
+            0x6D2B79F5,
+            0xFFFFFFFF,
+            2**32,
+            9007199254740991,
+        ]
         py_draws: dict[str, list[float]] = {}
         for seed in seeds:
             rng = create_seeded_rng(seed)

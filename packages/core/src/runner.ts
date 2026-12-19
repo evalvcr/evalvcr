@@ -14,7 +14,13 @@ import {
   sanitizeCassetteName,
   VCREngine,
 } from "./cassette.js";
-import { getAppliedFaultMeta, validateFaultRules } from "./faults.js";
+import {
+  createSeededRng,
+  getAppliedFaultMeta,
+  getFaultEventFromError,
+  validateFaultRules,
+  type FaultEvent,
+} from "./faults.js";
 import { scrubText } from "./scrub.js";
 import { createLocalStorage } from "./storage/index.js";
 import type {
@@ -128,6 +134,9 @@ function registerSuite<TInput, TOutput, TExpected>(
 ): RegisteredEvalSuite {
   if (options.faults !== undefined) {
     validateFaultRules(options.faults);
+  }
+  if (options.faultSeed !== undefined) {
+    createSeededRng(options.faultSeed);
   }
   const suite: RegisteredEvalSuite = {
     id: sanitizeCassetteName(`${name}-${registryState.suites.length + 1}`),
@@ -358,6 +367,16 @@ function definedAttributes(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function faultSpanAttributes(event: FaultEvent): Record<string, unknown> {
+  return {
+    "evalvcr.fault.injected": true,
+    "evalvcr.fault.type": event.faultType,
+    "evalvcr.fault.id": event.ruleId,
+    "evalvcr.fault.attempt": event.attempt,
+    "evalvcr.fault.consumedInteraction": event.consumedInteraction,
+  };
+}
+
 function wrapVcrWithUsage(
   vcr: VCREngine,
   totals: {
@@ -383,23 +402,17 @@ function wrapVcrWithUsage(
     },
     async interact(input: VCRInteractionInput) {
       const spanStart = performance.now();
-      const historyBefore = vcr.getFaultHistory().length;
       let interaction;
       try {
         interaction = await vcr.interact(input);
       } catch (err) {
         const activeTrace = traceStorage.getStore();
-        const historyAfter = vcr.getFaultHistory();
-        if (activeTrace && historyAfter.length > historyBefore) {
-          const faultEvent = historyAfter[historyAfter.length - 1]!;
+        const faultEvent = getFaultEventFromError(err);
+        if (activeTrace && faultEvent) {
           const attributes = definedAttributes({
             provider: faultEvent.provider,
             target: faultEvent.target,
-            "evalvcr.fault.injected": true,
-            "evalvcr.fault.type": faultEvent.faultType,
-            "evalvcr.fault.id": faultEvent.ruleId,
-            "evalvcr.fault.attempt": faultEvent.attempt,
-            "evalvcr.fault.consumedInteraction": faultEvent.consumedInteraction,
+            ...faultSpanAttributes(faultEvent),
           });
           activeTrace.spans.push({
             spanId: randomUUID(),
@@ -451,15 +464,7 @@ function wrapVcrWithUsage(
           streamChunkCount: Array.isArray(interaction.response.sdk?.chunks)
             ? interaction.response.sdk.chunks.length
             : undefined,
-          ...(faultMeta
-            ? {
-                "evalvcr.fault.injected": true,
-                "evalvcr.fault.type": faultMeta.event.faultType,
-                "evalvcr.fault.id": faultMeta.event.ruleId,
-                "evalvcr.fault.attempt": faultMeta.event.attempt,
-                "evalvcr.fault.consumedInteraction": faultMeta.event.consumedInteraction,
-              }
-            : {}),
+          ...(faultMeta ? faultSpanAttributes(faultMeta.event) : {}),
         });
         const httpStatus = interaction.response.status;
         const spanStatus =

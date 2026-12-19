@@ -20,6 +20,7 @@ if str(SRC_DIR) not in sys.path:
 
 from evalvcr import (  # noqa: E402
     DEFAULT_FAULT_SEED,
+    MAX_FAULT_DELAY_MS,
     CassetteVCR,
     EvalVCRFaultError,
     EvalVCRTimeoutFaultError,
@@ -581,6 +582,248 @@ class TestFaultInjection(unittest.TestCase):
             finally:
                 with self.assertRaises(StopIteration):
                     next(gen)
+
+    def test_red_team_hardening_bounds_headers_streams_and_runner_parity(self) -> None:
+        # 1) Safe-integer seed bounds
+        for valid_seed in (-9007199254740991, -2147483648, -1, 0, 1, 0xFFFFFFFF, 2**32, 9007199254740991):
+            val = create_seeded_rng(valid_seed)()
+            self.assertGreaterEqual(val, 0.0)
+            self.assertLess(val, 1.0)
+        for bad_seed in (2**53, -(2**53), 10**25, math.nan, math.inf):
+            with self.assertRaises(ValueError):
+                create_seeded_rng(bad_seed)  # type: ignore[arg-type]
+
+        # 2) delayMs cap
+        self.assertEqual(MAX_FAULT_DELAY_MS, 60_000)
+        validate_fault_rules([timeout_fault({"provider": "x"}, delay_ms=MAX_FAULT_DELAY_MS)])
+        for huge_delay in (MAX_FAULT_DELAY_MS + 1, 2147483648, 1e300):
+            with self.assertRaises(ValueError):
+                validate_fault_rules([timeout_fault({"provider": "x"}, delay_ms=huge_delay)])
+
+        # 3) RFC header name/value validation & factory proto/type rejection
+        validate_fault_rules([rate_limit_fault({"provider": "x"}, headers={"X-Custom": "ok\tval"})])
+        for bad_headers in (
+            {"x-evil\r\nSet-Cookie": "a=1"},
+            {"bad header": "val"},
+            {"": "val"},
+            {"x-ok": "val\r\nSet-Cookie: admin=1"},
+            {"x-ok": "val\x00null"},
+            {"x-ok": "emoji-\u2603"},
+        ):
+            with self.assertRaises(ValueError):
+                validate_fault_rules(
+                    [{"match": {"provider": "x"}, "action": {"type": "http_status", "status": 500, "headers": bad_headers}}]
+                )
+        with self.assertRaises(ValueError):
+            rate_limit_fault({"provider": "x"}, headers={"__proto__": "evil"})
+        with self.assertRaises(ValueError):
+            rate_limit_fault({"provider": "x"}, retry_after="1\r\nX-Evil: 1")
+
+        # 4) Rule & action __proto__ and unknown typo keys rejected
+        for bad_rule in (
+            {"match": {"provider": "x"}, "action": {"type": "timeout"}, "__proto__": {"p": 1}},
+            {"match": {"provider": "x"}, "action": {"type": "timeout", "__proto__": {"p": 1}}},
+            {"match": {"provider": "x"}, "action": {"type": "timeout", "delay_ms": 50}},
+            {"match": {"provider": "x"}, "action": {"type": "truncated_stream", "keepChunks": 1, "error_message": "x"}},
+            {"match": {"provider": "x"}, "action": {"type": "timeout"}, "consume_interaction": True},
+        ):
+            with self.assertRaises(ValueError):
+                validate_fault_rules([bad_rule])  # type: ignore[list-item]
+
+        # 5) define_eval eagerly validates fault_seed and snapshots rules
+        with self.assertRaises(ValueError):
+            define_eval("bad-seed", data=[{"name": "c", "input": "x"}], task=lambda _i, _c: "ok", fault_seed=1.5)  # type: ignore[arg-type]
+
+        # 6) pytest resolve_fault_options handles explicit fault_seed=None
+        null_seed_req = SimpleNamespace(
+            node=SimpleNamespace(
+                get_closest_marker=lambda name: SimpleNamespace(kwargs={"fault_seed": None}) if name == "evalvcr" else None
+            )
+        )
+        _, resolved_seed = resolve_fault_options(null_seed_req)
+        self.assertEqual(resolved_seed, DEFAULT_FAULT_SEED)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 7) AsyncVCRHttpResponse: empty body=[] yields 0 chunks, buffered keep_chunks=0 yields 0,
+            #    truncated stream never populates _content_cache, repeat aread() still raises, aclose() clears chunks
+            async def _run_async_checks() -> None:
+                arr_path = Path(tmp) / "arr.evalvcr.json"
+                with CassetteVCR("arr", cassette_path=arr_path, mode="record") as vcr:
+                    vcr.interact(
+                        "http.fetch",
+                        "ex.test",
+                        {"method": "GET", "target": "https://ex.test/arr"},
+                        lambda: {
+                            "response": {
+                                "status": 200,
+                                "headers": {"content-type": "application/json"},
+                                "body": [],
+                                "sdk": {"chunks": []},
+                            }
+                        },
+                    )
+                async with CassetteVCR(
+                    "arr-trunc",
+                    cassette_path=arr_path,
+                    mode="replay",
+                    faults=[truncated_stream_fault({"seq": 0}, 1)],
+                ) as vcr:
+                    client = wrap_async_http_client(vcr, None)
+                    got: list[bytes] = []
+                    async with client.stream("GET", "https://ex.test/arr") as resp:
+                        with self.assertRaises(EvalVCRFaultError):
+                            async for ch in resp.aiter_bytes():
+                                got.append(ch)
+                    self.assertEqual(got, [])
+
+                buf_path = Path(tmp) / "buf.evalvcr.json"
+                _record_http_cassette(buf_path)
+                async with CassetteVCR(
+                    "buf-k0",
+                    cassette_path=buf_path,
+                    mode="replay",
+                    faults=[truncated_stream_fault({"seq": 0}, 0)],
+                ) as vcr:
+                    client = wrap_async_http_client(vcr, None)
+                    got_buf: list[bytes] = []
+                    async with client.stream("GET", "https://api.example.test/v1/items") as resp:
+                        with self.assertRaises(EvalVCRFaultError):
+                            async for ch in resp.aiter_bytes():
+                                got_buf.append(ch)
+                    self.assertEqual(got_buf, [])
+
+                sse_path = Path(tmp) / "sse-cache.evalvcr.json"
+                with CassetteVCR("sse-cache", cassette_path=sse_path, mode="record") as vcr:
+                    vcr.interact(
+                        "http.fetch",
+                        "sse.test",
+                        {"method": "GET", "target": "https://sse.test/s"},
+                        lambda: {
+                            "response": {
+                                "status": 200,
+                                "headers": {"content-type": "text/event-stream"},
+                                "body": "a\nb\n",
+                                "sdk": {"chunks": ["a\n", "b\n"]},
+                            }
+                        },
+                    )
+                async with CassetteVCR(
+                    "sse-cache-replay",
+                    cassette_path=sse_path,
+                    mode="replay",
+                    faults=[truncated_stream_fault({"seq": 0}, 1)],
+                ) as vcr:
+                    client = wrap_async_http_client(vcr, None)
+                    async with client.stream("GET", "https://sse.test/s") as resp:
+                        with self.assertRaises(EvalVCRFaultError):
+                            async for _ in resp.aiter_bytes():
+                                pass
+                        with self.assertRaises(RuntimeError):
+                            _ = resp.content
+                        with self.assertRaises(EvalVCRFaultError):
+                            await resp.aread()
+                    self.assertEqual(resp._chunks, [])
+
+            asyncio.run(_run_async_checks())
+
+            # 8) _ReplayStream preserves truncation error in get_final_text/get_final_message and stops cleanly on close()
+            oai_path = Path(tmp) / "oai-stream.evalvcr.json"
+
+            class _FakeOAI:
+                class chat:
+                    class completions:
+                        @staticmethod
+                        def create(**_kw):
+                            return iter(
+                                [
+                                    {"choices": [{"delta": {"content": "one"}}]},
+                                    {"choices": [{"delta": {"content": "two"}}]},
+                                ]
+                            )
+
+            with CassetteVCR("oai-stream", cassette_path=oai_path, mode="record") as vcr:
+                list(wrap_client(vcr, _FakeOAI(), adapter="openai").chat.completions.create(model="gpt", stream=True))
+            with CassetteVCR(
+                "oai-stream-trunc",
+                cassette_path=oai_path,
+                mode="replay",
+                faults=[truncated_stream_fault({"seq": 0}, 1)],
+            ) as vcr:
+                s = wrap_client(vcr, _FakeOAI(), adapter="openai").chat.completions.create(model="gpt", stream=True)
+                with self.assertRaises(EvalVCRFaultError):
+                    list(s)
+                with self.assertRaises(EvalVCRFaultError):
+                    s.get_final_text()
+                with self.assertRaises(EvalVCRFaultError):
+                    s.get_final_message()
+            with CassetteVCR(
+                "oai-stream-close",
+                cassette_path=oai_path,
+                mode="replay",
+                faults=[truncated_stream_fault({"seq": 0}, 1)],
+            ) as vcr:
+                s2 = wrap_client(vcr, _FakeOAI(), adapter="openai").chat.completions.create(model="gpt", stream=True)
+                s2.close()
+                with self.assertRaises(StopIteration):
+                    next(s2)
+
+            # 9) runner.py: consume_interaction=True emits 1 error span (no duplicate ok span, no phantom token usage)
+            #    and retries emit spans in exact chronological order ["error", "ok"]
+            cpath = Path(tmp) / "pyrun--case-1.evalvcr.json"
+            with CassetteVCR("pyrun--case-1", cassette_path=cpath, mode="record") as vcr:
+                vcr.interact(
+                    "llm.chat",
+                    "openai",
+                    {"method": "POST", "target": "https://api.openai.com/v1/chat/completions"},
+                    lambda: {
+                        "response": {"status": 200, "body": {"ok": True}},
+                        "usage": {"inputTokens": 100, "outputTokens": 50, "totalTokens": 150, "costUsd": 0.01},
+                    },
+                )
+            clear_registered_suites()
+            define_eval(
+                "pyrun",
+                data=[{"name": "case-1", "input": "x"}],
+                cassette_dir=tmp,
+                faults=[service_unavailable_fault({"seq": 0}, rule_id="drop-503", consume_interaction=True)],
+                task=lambda _i, ctx: ctx.vcr.interact(
+                    "llm.chat",
+                    "openai",
+                    {"method": "POST", "target": "https://api.openai.com/v1/chat/completions"},
+                    lambda: {},
+                )["response"],
+            )
+            rep_consume = run_evals(mode="strict", cassette_dir=tmp)
+            trial_consume = rep_consume["suites"][0]["cases"][0]["trials"][0]
+            self.assertEqual(len(trial_consume["traces"]), 1)
+            self.assertEqual(trial_consume["traces"][0]["status"], "error")
+            self.assertNotIn("usage", trial_consume)
+
+            clear_registered_suites()
+            define_eval(
+                "pyrun",
+                data=[{"name": "case-1", "input": "x"}],
+                cassette_dir=tmp,
+                faults=[rate_limit_fault({"seq": 0}, rule_id="rl-first")],
+                task=lambda _i, ctx: [
+                    ctx.vcr.interact(
+                        "llm.chat",
+                        "openai",
+                        {"method": "POST", "target": "https://api.openai.com/v1/chat/completions"},
+                        lambda: {},
+                    )["response"]["status"],
+                    ctx.vcr.interact(
+                        "llm.chat",
+                        "openai",
+                        {"method": "POST", "target": "https://api.openai.com/v1/chat/completions"},
+                        lambda: {},
+                    )["response"]["status"],
+                ],
+            )
+            rep_order = run_evals(mode="strict", cassette_dir=tmp)
+            trial_order = rep_order["suites"][0]["cases"][0]["trials"][0]
+            self.assertEqual([s["status"] for s in trial_order["traces"]], ["error", "ok"])
+            self.assertEqual(trial_order["usage"]["totalTokens"], 150)
 
 
 if __name__ == "__main__":

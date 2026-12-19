@@ -556,6 +556,43 @@ export class VCREngine implements VCRController {
     };
   }
 
+  private async evaluateReplayFault(params: {
+    slotIndex: number;
+    kind: InteractionKind;
+    provider: string;
+    request: CassetteInteractionRequestV1;
+    recorded: CassetteInteractionV1;
+    strict: boolean;
+  }): Promise<CassetteInteractionV1 | null> {
+    const fault = this.faultEngine.evaluate({
+      slotIndex: params.slotIndex,
+      kind: params.kind,
+      provider: params.provider,
+      request: params.request,
+      recorded: params.recorded,
+    });
+    if (!fault) {
+      return null;
+    }
+    if (fault.consumeInteraction) {
+      if (params.strict) {
+        this.cursor += 1;
+      }
+      this.consumedIndices.add(params.slotIndex);
+    }
+    if (fault.action.type === "timeout") {
+      const delayMs = fault.action.delayMs ?? 0;
+      if (delayMs > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+      }
+      throw createFaultError({ event: fault.event, action: fault.action });
+    }
+    if (!fault.syntheticInteraction) {
+      throw new Error(`Fault rule "${fault.event.ruleId}" produced no synthetic interaction`);
+    }
+    return fault.syntheticInteraction;
+  }
+
   async interact(input: VCRInteractionInput): Promise<CassetteInteractionV1> {
     const snapshotRequest = <T>(val: T): T => {
       try {
@@ -736,26 +773,16 @@ export class VCREngine implements VCRController {
         throw driftErr;
       }
 
-      const fault = this.faultEngine.evaluate({
+      const faulted = await this.evaluateReplayFault({
         slotIndex: seq,
         kind: input.kind,
         provider: input.provider,
         request: effectiveReq,
         recorded: recordedItem,
+        strict: true,
       });
-      if (fault) {
-        if (fault.consumeInteraction) {
-          this.cursor += 1;
-          this.consumedIndices.add(seq);
-        }
-        if (fault.action.type === "timeout") {
-          const delayMs = fault.action.delayMs ?? 0;
-          if (delayMs > 0) {
-            await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-          }
-          throw createFaultError({ event: fault.event, action: fault.action });
-        }
-        return fault.syntheticInteraction!;
+      if (faulted) {
+        return faulted;
       }
 
       this.cursor += 1;
@@ -881,25 +908,16 @@ export class VCREngine implements VCRController {
       });
     }
 
-    const fault = this.faultEngine.evaluate({
+    const faulted = await this.evaluateReplayFault({
       slotIndex: matchedIndex,
       kind: input.kind,
       provider: input.provider,
       request: effectiveReq,
       recorded: this.recorded[matchedIndex],
+      strict: false,
     });
-    if (fault) {
-      if (fault.consumeInteraction) {
-        this.consumedIndices.add(matchedIndex);
-      }
-      if (fault.action.type === "timeout") {
-        const delayMs = fault.action.delayMs ?? 0;
-        if (delayMs > 0) {
-          await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-        }
-        throw createFaultError({ event: fault.event, action: fault.action });
-      }
-      return fault.syntheticInteraction!;
+    if (faulted) {
+      return faulted;
     }
 
     this.consumedIndices.add(matchedIndex);
