@@ -249,28 +249,13 @@ function inspectTypedCassette(
                 "request.sdk.adapter must be vercel-ai|anthropic|claude-agent|openai|google-genai|custom",
             });
           }
-          if (
-            item.request.sdk.model !== undefined &&
-            typeof item.request.sdk.model !== "string"
-          ) {
-            issues.push({
-              boundary: "typed",
-              pointer: `${base}/request/sdk/model`,
-              keyword: "type",
-              message: "request.sdk.model must be a string",
-            });
-          }
-          if (
-            item.request.sdk.operation !== undefined &&
-            typeof item.request.sdk.operation !== "string"
-          ) {
-            issues.push({
-              boundary: "typed",
-              pointer: `${base}/request/sdk/operation`,
-              keyword: "type",
-              message: "request.sdk.operation must be a string",
-            });
-          }
+          checkOptionalStringFields(
+            item.request.sdk,
+            ["model", "operation"],
+            `${base}/request/sdk`,
+            "request.sdk",
+            issues
+          );
           if (item.request.sdk.tools !== undefined) {
             if (!Array.isArray(item.request.sdk.tools)) {
               issues.push({
@@ -337,28 +322,13 @@ function inspectTypedCassette(
             message: "response.sdk must be an object",
           });
         } else {
-          if (
-            item.response.sdk.text !== undefined &&
-            typeof item.response.sdk.text !== "string"
-          ) {
-            issues.push({
-              boundary: "typed",
-              pointer: `${base}/response/sdk/text`,
-              keyword: "type",
-              message: "response.sdk.text must be a string",
-            });
-          }
-          if (
-            item.response.sdk.finishReason !== undefined &&
-            typeof item.response.sdk.finishReason !== "string"
-          ) {
-            issues.push({
-              boundary: "typed",
-              pointer: `${base}/response/sdk/finishReason`,
-              keyword: "type",
-              message: "response.sdk.finishReason must be a string",
-            });
-          }
+          checkOptionalStringFields(
+            item.response.sdk,
+            ["text", "finishReason"],
+            `${base}/response/sdk`,
+            "response.sdk",
+            issues
+          );
           if (item.response.sdk.toolCalls !== undefined) {
             if (!Array.isArray(item.response.sdk.toolCalls)) {
               issues.push({
@@ -615,6 +585,44 @@ function inspectTypedReport(
   }
 }
 
+function checkOptionalStringFields(
+  obj: Record<string, unknown>,
+  keys: readonly string[],
+  pointerPrefix: string,
+  labelPrefix: string,
+  issues: SchemaCheckIssue[]
+): void {
+  for (const key of keys) {
+    if (obj[key] !== undefined && typeof obj[key] !== "string") {
+      issues.push({
+        boundary: "typed",
+        pointer: `${pointerPrefix}/${key}`,
+        keyword: "type",
+        message: `${labelPrefix}.${key} must be a string`,
+      });
+    }
+  }
+}
+
+function buildSchemaReport(
+  schemaId: SchemaInspectionReport["schemaId"],
+  typedDefRef: string,
+  runtimeIssues: SchemaCheckIssue[],
+  typedIssues: SchemaCheckIssue[],
+  checks: SchemaRuleSummary[]
+): SchemaInspectionReport {
+  return {
+    schemaId,
+    metaSchema: DRAFT_2020_12_META_SCHEMA,
+    typedDefRef,
+    runtimeValid: runtimeIssues.length === 0,
+    typedValid: runtimeIssues.length === 0 && typedIssues.length === 0,
+    runtimeIssues,
+    typedIssues,
+    checks,
+  };
+}
+
 function toRuntimeIssues(errors: readonly string[]): SchemaCheckIssue[] {
   return errors.map((msg) => ({
     boundary: "runtime",
@@ -626,13 +634,10 @@ function toRuntimeIssues(errors: readonly string[]): SchemaCheckIssue[] {
 
 export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport {
   if (!isRecord(input)) {
-    return {
-      schemaId: "unknown",
-      metaSchema: DRAFT_2020_12_META_SCHEMA,
-      typedDefRef: "#",
-      runtimeValid: false,
-      typedValid: false,
-      runtimeIssues: [
+    return buildSchemaReport(
+      "unknown",
+      "#",
+      [
         {
           boundary: "runtime",
           pointer: "/",
@@ -640,8 +645,8 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
           message: "Root JSON value must be an object with schemaVersion",
         },
       ],
-      typedIssues: [],
-      checks: [
+      [],
+      [
         {
           id: "root-object",
           label: "Root JSON object",
@@ -649,8 +654,8 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
           passed: false,
           detail: "Expected an object with schemaVersion",
         },
-      ],
-    };
+      ]
+    );
   }
 
   if (input.schemaVersion === "evalvcr.cassette.v1") {
@@ -698,16 +703,13 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
             : `${typedIssues.length} strict typed issue(s)`,
       },
     ];
-    return {
-      schemaId: "evalvcr.cassette.v1",
-      metaSchema: DRAFT_2020_12_META_SCHEMA,
-      typedDefRef: "#/$defs/CassetteV1",
-      runtimeValid: runtimeIssues.length === 0,
-      typedValid: runtimeIssues.length === 0 && typedIssues.length === 0,
+    return buildSchemaReport(
+      "evalvcr.cassette.v1",
+      "#/$defs/CassetteV1",
       runtimeIssues,
       typedIssues,
-      checks,
-    };
+      checks
+    );
   }
 
   if (input.schemaVersion === "evalvcr.report.v1") {
@@ -739,16 +741,13 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
             : `${typedIssues.length} strict typed issue(s)`,
       },
     ];
-    return {
-      schemaId: "evalvcr.report.v1",
-      metaSchema: DRAFT_2020_12_META_SCHEMA,
-      typedDefRef: "#/$defs/ReportV1",
-      runtimeValid: runtimeIssues.length === 0,
-      typedValid: runtimeIssues.length === 0 && typedIssues.length === 0,
+    return buildSchemaReport(
+      "evalvcr.report.v1",
+      "#/$defs/ReportV1",
       runtimeIssues,
       typedIssues,
-      checks,
-    };
+      checks
+    );
   }
 
   if (input.schemaVersion === "evalvcr.drift-pair.v1") {
@@ -761,15 +760,12 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
     if (isRecord(input.actual)) {
       inspectTypedCassette(input.actual, "/actual", typedIssues);
     }
-    return {
-      schemaId: "evalvcr.drift-pair.v1",
-      metaSchema: DRAFT_2020_12_META_SCHEMA,
-      typedDefRef: "#/$defs/CassetteV1 (expected + actual)",
-      runtimeValid: runtimeIssues.length === 0,
-      typedValid: runtimeIssues.length === 0 && typedIssues.length === 0,
+    return buildSchemaReport(
+      "evalvcr.drift-pair.v1",
+      "#/$defs/CassetteV1 (expected + actual)",
       runtimeIssues,
       typedIssues,
-      checks: [
+      [
         {
           id: "drift-pair-runtime",
           label: "Both baseline & actual cassettes pass runtime boundary (#)",
@@ -790,22 +786,19 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
               ? "All SDK/MCP/header types conform on both sides"
               : `${typedIssues.length} strict typed issue(s)`,
         },
-      ],
-    };
+      ]
+    );
   }
 
   if (input.schemaVersion === "evalvcr.diff.v1") {
     const runtimeRes = validateDiffV1(input);
     const runtimeIssues = runtimeRes.valid ? [] : toRuntimeIssues(runtimeRes.errors);
-    return {
-      schemaId: "evalvcr.diff.v1",
-      metaSchema: DRAFT_2020_12_META_SCHEMA,
-      typedDefRef: "#/evalvcr.diff.v1",
-      runtimeValid: runtimeIssues.length === 0,
-      typedValid: runtimeIssues.length === 0,
+    return buildSchemaReport(
+      "evalvcr.diff.v1",
+      "#/evalvcr.diff.v1",
       runtimeIssues,
-      typedIssues: [],
-      checks: [
+      [],
+      [
         {
           id: "diff-runtime",
           label: "evalvcr.diff.v1 contract check",
@@ -816,17 +809,14 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
               ? "baseline, actual, summary, and diff entries valid"
               : `${runtimeIssues.length} validation error(s)`,
         },
-      ],
-    };
+      ]
+    );
   }
 
-  return {
-    schemaId: "unknown",
-    metaSchema: DRAFT_2020_12_META_SCHEMA,
-    typedDefRef: "#",
-    runtimeValid: false,
-    typedValid: false,
-    runtimeIssues: [
+  return buildSchemaReport(
+    "unknown",
+    "#",
+    [
       {
         boundary: "runtime",
         pointer: "/schemaVersion",
@@ -834,8 +824,8 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
         message: `Unsupported schemaVersion (${JSON.stringify(input.schemaVersion)})`,
       },
     ],
-    typedIssues: [],
-    checks: [
+    [],
+    [
       {
         id: "schema-version",
         label: "Supported schemaVersion",
@@ -843,8 +833,8 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
         passed: false,
         detail: `Got ${JSON.stringify(input.schemaVersion)}`,
       },
-    ],
-  };
+    ]
+  );
 }
 
 export function inspectArtifactSchema(artifact: LoadedArtifact): SchemaInspectionReport {
@@ -878,26 +868,32 @@ function readToolName(item: unknown): string | null {
   return typeof raw === "string" && raw.length > 0 ? raw : null;
 }
 
+function extractDirectCallArray(output: unknown): unknown[] {
+  if (Array.isArray(output)) return output;
+  if (!isRecord(output)) return [];
+  for (const field of ["toolCalls", "tool_calls"]) {
+    const candidate = output[field];
+    if (Array.isArray(candidate)) return candidate;
+  }
+  return [];
+}
+
 export function extractInvokedToolNamesFromTrial(
   output: unknown,
   traces?: readonly TraceSpanV1[]
 ): string[] {
+  const names: string[] = [];
+  for (const entry of extractDirectCallArray(output)) {
+    const name = readToolName(entry);
+    if (name) names.push(name);
+  }
   const rec = isRecord(output) ? output : null;
-  const list = Array.isArray(output)
-    ? output
-    : Array.isArray(rec?.toolCalls)
-      ? rec.toolCalls
-      : Array.isArray(rec?.tool_calls)
-        ? rec.tool_calls
-        : [];
-  const names = list
-    .map(readToolName)
-    .filter((n): n is string => n !== null);
   if (names.length === 0 && Array.isArray(rec?.content)) {
     for (const block of rec.content) {
-      const name =
-        isRecord(block) && block.type === "tool_use" ? readToolName(block) : null;
-      if (name) names.push(name);
+      if (isRecord(block) && block.type === "tool_use") {
+        const name = readToolName(block);
+        if (name) names.push(name);
+      }
     }
   }
   if (names.length > 0 || !Array.isArray(traces)) {

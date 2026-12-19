@@ -35,76 +35,54 @@ export type RequestNormalizer = (
   context: RequestNormalizerContext
 ) => CassetteInteractionRequestV1;
 
-export interface ShapeNormalizerOptions {
+export type ShapeNormalizerOptions = {
+  inline?: boolean;
   paths?: string[];
   placeholder?: string;
-  inline?: boolean;
-}
+};
 
-export interface UnixTimestampNormalizerOptions {
-  paths?: string[];
-  unit?: "auto" | "seconds" | "milliseconds";
-  secondsPlaceholder?: string;
+export type UnixTimestampNormalizerOptions = {
   millisecondsPlaceholder?: string;
-}
+  paths?: string[];
+  secondsPlaceholder?: string;
+  unit?: "auto" | "seconds" | "milliseconds";
+};
 
-export interface VolatileFieldsPresetOptions {
-  keys?: readonly string[];
+export type VolatileFieldsPresetOptions = {
   extraKeys?: readonly string[];
+  keys?: readonly string[];
   paths?: readonly string[];
-}
+};
 
-export const DEFAULT_VOLATILE_KEYS: readonly string[] = [
-  "id",
-  "created",
-  "request_id",
-  "timestamp",
-];
+export const DEFAULT_VOLATILE_KEYS: readonly string[] = "id created request_id timestamp".split(" ");
 
-const MAX_WALK_DEPTH = 64;
+const WALK_DEPTH_CAP = 64;
 
-const UUID_EXACT_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const UUID_INLINE_RE =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const PATTERNS = {
+  uuidExact: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  uuidInline: /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+  isoExact: /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:[Zz]|[+-](\d{2}):(\d{2}))$/,
+  isoInline: /\b(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:[Zz]|[+-](\d{2}):(\d{2}))(?![0-9A-Za-z])/g,
+  pathSegment: /\[[^\]]*$|\[\s*([^\]]+)\s*\]|([^.[\]]+)/g,
+} as const;
 
-const ISO8601_EXACT_RE =
-  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:[Zz]|[+-](\d{2}):(\d{2}))$/;
-const ISO8601_INLINE_RE =
-  /\b(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:[Zz]|[+-](\d{2}):(\d{2}))(?![0-9A-Za-z])/g;
+const EPOCH_BOUNDS = {
+  seconds: [1_000_000_000, 9_999_999_999] as const,
+  milliseconds: [1_000_000_000_000, 9_999_999_999_999] as const,
+};
 
-const UNIX_SECONDS_MIN = 1_000_000_000;
-const UNIX_SECONDS_MAX = 9_999_999_999;
-const UNIX_MILLIS_MIN = 1_000_000_000_000;
-const UNIX_MILLIS_MAX = 9_999_999_999_999;
+const KNOWN_PLACEHOLDERS: ReadonlySet<string> = new Set(
+  "<uuid> <iso8601> <unix-s> <unix-ms> <int> <string>".split(" ")
+);
 
-function tokenizePath(path: string): string[] {
-  if (!path) return [];
-  const tokens: string[] = [];
-  let i = 0;
-  let start = 0;
-  while (i < path.length) {
-    const ch = path[i];
-    if (ch === ".") {
-      if (i > start) tokens.push(path.slice(start, i));
-      i += 1;
-      start = i;
-    } else if (ch === "[") {
-      if (i > start) tokens.push(path.slice(start, i));
-      const close = path.indexOf("]", i + 1);
-      if (close === -1) {
-        tokens.push(path.slice(i));
-        return tokens;
-      }
-      if (close > i + 1) tokens.push(path.slice(i + 1, close));
-      i = close + 1;
-      start = i;
-    } else {
-      i += 1;
-    }
+function splitPathSegments(rawPath: string): string[] {
+  if (!rawPath) return [];
+  const segments: string[] = [];
+  for (const hit of rawPath.matchAll(PATTERNS.pathSegment)) {
+    const seg = hit[1] ?? hit[2] ?? hit[0];
+    if (seg) segments.push(seg);
   }
-  if (start < path.length) tokens.push(path.slice(start));
-  return tokens;
+  return segments;
 }
 
 export function matchesNormalizerPath(
@@ -112,113 +90,60 @@ export function matchesNormalizerPath(
   patterns?: readonly string[]
 ): boolean {
   if (!patterns || patterns.length === 0) return true;
-  const pathTokens = tokenizePath(path);
-  for (const pattern of patterns) {
-    const patternTokens = tokenizePath(pattern);
-    if (patternTokens.length !== pathTokens.length) continue;
-    let matched = true;
-    for (let i = 0; i < patternTokens.length; i += 1) {
-      if (patternTokens[i] !== "*" && patternTokens[i] !== pathTokens[i]) {
-        matched = false;
-        break;
-      }
-    }
-    if (matched) return true;
-  }
-  return false;
+  const targetSegs = splitPathSegments(path);
+  return patterns.some((pattern) => {
+    const patSegs = splitPathSegments(pattern);
+    return (
+      patSegs.length === targetSegs.length &&
+      patSegs.every((seg, idx) => seg === "*" || seg === targetSegs[idx])
+    );
+  });
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
 
-function setSafeProp(
-  obj: Record<string, unknown>,
-  key: string,
-  value: unknown
-): void {
-  Object.defineProperty(obj, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
-}
-
-function cloneAndWalkValue(
+function rewriteNode(
   node: unknown,
   path: string,
+  propertyKey: string | undefined,
   depth: number,
-  ancestors: WeakSet<object>,
-  context: RequestNormalizerContext,
-  transform: ValueNormalizer,
-  propertyKey?: string
+  seen: WeakSet<object>,
+  ctx: RequestNormalizerContext,
+  fn: ValueNormalizer
 ): unknown {
-  if (depth >= MAX_WALK_DEPTH) return node;
+  if (depth >= WALK_DEPTH_CAP) return node;
   if (node === null || typeof node !== "object") {
-    return transform(node, {
-      kind: context.kind,
-      provider: context.provider,
-      path,
-      propertyKey,
-    });
+    return fn(node, { kind: ctx.kind, provider: ctx.provider, path, propertyKey });
   }
-  if (ancestors.has(node)) return "[CIRCULAR]";
+  if (seen.has(node)) return "[CIRCULAR]";
 
-  ancestors.add(node);
+  seen.add(node);
   try {
+    let rewritten: unknown = node;
     if (Array.isArray(node)) {
-      const mapped = node.map((item, idx) =>
-        cloneAndWalkValue(
-          item,
-          `${path}[${idx}]`,
-          depth + 1,
-          ancestors,
-          context,
-          transform
-        )
+      rewritten = node.map((item, idx) =>
+        rewriteNode(item, `${path}[${idx}]`, undefined, depth + 1, seen, ctx, fn)
       );
-      return transform(mapped, {
-        kind: context.kind,
-        provider: context.provider,
-        path,
-      });
-    }
-    if (isPlainObject(node)) {
-      const out: Record<string, unknown> = {};
-      for (const key of Object.keys(node)) {
-        const nextPath = path ? `${path}.${key}` : key;
-        setSafeProp(
-          out,
-          key,
-          cloneAndWalkValue(
-            node[key],
-            nextPath,
-            depth + 1,
-            ancestors,
-            context,
-            transform,
-            key
-          )
-        );
+    } else if (isPlainRecord(node)) {
+      const nextObj: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(node)) {
+        const childPath = path ? `${path}.${k}` : k;
+        Object.defineProperty(nextObj, k, {
+          value: rewriteNode(v, childPath, k, depth + 1, seen, ctx, fn),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
       }
-      return transform(out, {
-        kind: context.kind,
-        provider: context.provider,
-        path,
-      });
+      rewritten = nextObj;
     }
-    return transform(node, {
-      kind: context.kind,
-      provider: context.provider,
-      path,
-    });
+    return fn(rewritten, { kind: ctx.kind, provider: ctx.provider, path });
   } finally {
-    ancestors.delete(node);
+    seen.delete(node);
   }
 }
 
@@ -227,205 +152,142 @@ export function mapRequestValues(
   context: RequestNormalizerContext,
   transform: ValueNormalizer
 ): CassetteInteractionRequestV1 {
-  const ancestors = new WeakSet<object>();
-  const rawTarget = cloneAndWalkValue(
-    request.target,
-    "target",
-    0,
-    ancestors,
-    context,
-    transform
-  );
-  const nextTarget =
-    typeof rawTarget === "string"
-      ? rawTarget
-      : rawTarget === undefined || rawTarget === null
+  const seen = new WeakSet<object>();
+  const targetVal = rewriteNode(request.target, "target", undefined, 0, seen, context, transform);
+  const resolvedTarget =
+    typeof targetVal === "string"
+      ? targetVal
+      : targetVal == null
         ? request.target
-        : String(rawTarget);
+        : String(targetVal);
 
-  const out: CassetteInteractionRequestV1 = {
-    ...(request.method !== undefined ? { method: request.method } : {}),
-    target: nextTarget,
-    ...(request.headers !== undefined ? { headers: { ...request.headers } } : {}),
-  };
-
+  const clone: CassetteInteractionRequestV1 = { target: resolvedTarget };
+  if (request.method !== undefined) clone.method = request.method;
+  if (request.headers !== undefined) clone.headers = { ...request.headers };
+  if (request.sdk !== undefined) clone.sdk = { ...request.sdk };
   if (request.body !== undefined) {
-    out.body = cloneAndWalkValue(
-      request.body,
-      "body",
-      0,
-      ancestors,
-      context,
-      transform
-    );
+    clone.body = rewriteNode(request.body, "body", undefined, 0, seen, context, transform);
   }
-
   if (request.mcp !== undefined) {
-    out.mcp = {
-      ...request.mcp,
-      ...(request.mcp.params !== undefined
-        ? {
-            params: cloneAndWalkValue(
-              request.mcp.params,
-              "mcp.params",
-              0,
-              ancestors,
-              context,
-              transform
-            ),
-          }
-        : {}),
-    };
-  }
-
-  if (request.sdk !== undefined) {
-    out.sdk = { ...request.sdk };
-  }
-
-  return out;
-}
-
-function isLeapYear(year: number): boolean {
-  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-}
-
-function daysInMonth(year: number, month: number): number {
-  switch (month) {
-    case 2:
-      return isLeapYear(year) ? 29 : 28;
-    case 4:
-    case 6:
-    case 9:
-    case 11:
-      return 30;
-    default:
-      return 31;
-  }
-}
-
-function isValidIsoParts(match: RegExpExecArray | RegExpMatchArray): boolean {
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = Number(match[6]);
-  if (month < 1 || month > 12) return false;
-  if (day < 1 || day > daysInMonth(year, month)) return false;
-  if (hour < 0 || hour > 23) return false;
-  if (minute < 0 || minute > 59) return false;
-  if (second < 0 || second > 60) return false;
-  if (match[7] !== undefined && match[8] !== undefined) {
-    const offHour = Number(match[7]);
-    const offMinute = Number(match[8]);
-    if (offHour < 0 || offHour > 23 || offMinute < 0 || offMinute > 59) {
-      return false;
+    clone.mcp = { ...request.mcp };
+    if (request.mcp.params !== undefined) {
+      clone.mcp.params = rewriteNode(
+        request.mcp.params,
+        "mcp.params",
+        undefined,
+        0,
+        seen,
+        context,
+        transform
+      );
     }
+  }
+  return clone;
+}
+
+function isCalendarIsoTimestamp(candidate: string): boolean {
+  const m = PATTERNS.isoExact.exec(candidate);
+  if (!m) return false;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 60) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return false;
+  }
+  if (m[7] !== undefined && m[8] !== undefined) {
+    return Number(m[7]) <= 23 && Number(m[8]) <= 59;
   }
   return true;
 }
 
-export function uuidNormalizer(
-  options: ShapeNormalizerOptions = {}
+function classifyUnixEpoch(
+  value: number,
+  unit: "auto" | "seconds" | "milliseconds",
+  secTag: string,
+  msTag: string
+): string | null {
+  if (!Number.isSafeInteger(value)) return null;
+  const [secMin, secMax] = EPOCH_BOUNDS.seconds;
+  if ((unit === "auto" || unit === "seconds") && value >= secMin && value <= secMax) {
+    return secTag;
+  }
+  const [msMin, msMax] = EPOCH_BOUNDS.milliseconds;
+  if ((unit === "auto" || unit === "milliseconds") && value >= msMin && value <= msMax) {
+    return msTag;
+  }
+  return null;
+}
+
+function createStringShapeNormalizer(
+  exactTest: (text: string) => boolean,
+  inlineRx: RegExp,
+  defaultTag: string,
+  options: ShapeNormalizerOptions
 ): RequestNormalizer {
-  const placeholder = options.placeholder ?? "<uuid>";
-  const inline = options.inline ?? false;
-  const paths = options.paths;
-  return (request, context) =>
-    mapRequestValues(request, context, (value, ctx) => {
-      if (typeof value !== "string" || !matchesNormalizerPath(ctx.path, paths)) {
+  const tag = options.placeholder ?? defaultTag;
+  const inlineMode = options.inline === true;
+  const scopedPaths = options.paths;
+  return (request, ctx) =>
+    mapRequestValues(request, ctx, (value, valCtx) => {
+      if (typeof value !== "string" || !matchesNormalizerPath(valCtx.path, scopedPaths)) {
         return value;
       }
-      if (inline) {
-        return value.replace(UUID_INLINE_RE, () => placeholder);
+      if (!inlineMode) {
+        return exactTest(value) ? tag : value;
       }
-      return UUID_EXACT_RE.test(value) ? placeholder : value;
+      return value.replace(inlineRx, (matched) => (exactTest(matched) ? tag : matched));
     });
 }
 
-export function iso8601Normalizer(
-  options: ShapeNormalizerOptions = {}
-): RequestNormalizer {
-  const placeholder = options.placeholder ?? "<iso8601>";
-  const inline = options.inline ?? false;
-  const paths = options.paths;
-  return (request, context) =>
-    mapRequestValues(request, context, (value, ctx) => {
-      if (typeof value !== "string" || !matchesNormalizerPath(ctx.path, paths)) {
-        return value;
-      }
-      if (inline) {
-        return value.replace(ISO8601_INLINE_RE, (...args) => {
-          const full = args[0] as string;
-          const match = ISO8601_EXACT_RE.exec(full);
-          return match && isValidIsoParts(match) ? placeholder : full;
-        });
-      }
-      const match = ISO8601_EXACT_RE.exec(value);
-      return match && isValidIsoParts(match) ? placeholder : value;
-    });
+export function uuidNormalizer(options: ShapeNormalizerOptions = {}): RequestNormalizer {
+  return createStringShapeNormalizer(
+    (s) => PATTERNS.uuidExact.test(s),
+    PATTERNS.uuidInline,
+    "<uuid>",
+    options
+  );
+}
+
+export function iso8601Normalizer(options: ShapeNormalizerOptions = {}): RequestNormalizer {
+  return createStringShapeNormalizer(isCalendarIsoTimestamp, PATTERNS.isoInline, "<iso8601>", options);
 }
 
 export function unixTimestampNormalizer(
   options: UnixTimestampNormalizerOptions = {}
 ): RequestNormalizer {
   const unit = options.unit ?? "auto";
-  const secondsPlaceholder = options.secondsPlaceholder ?? "<unix-s>";
-  const millisecondsPlaceholder = options.millisecondsPlaceholder ?? "<unix-ms>";
-  const paths = options.paths;
-  return (request, context) =>
-    mapRequestValues(request, context, (value, ctx) => {
-      if (
-        typeof value !== "number" ||
-        !Number.isSafeInteger(value) ||
-        !matchesNormalizerPath(ctx.path, paths)
-      ) {
+  const secTag = options.secondsPlaceholder ?? "<unix-s>";
+  const msTag = options.millisecondsPlaceholder ?? "<unix-ms>";
+  const scopedPaths = options.paths;
+  return (request, ctx) =>
+    mapRequestValues(request, ctx, (value, valCtx) => {
+      if (typeof value !== "number" || !matchesNormalizerPath(valCtx.path, scopedPaths)) {
         return value;
       }
-      if (
-        (unit === "auto" || unit === "seconds") &&
-        value >= UNIX_SECONDS_MIN &&
-        value <= UNIX_SECONDS_MAX
-      ) {
-        return secondsPlaceholder;
-      }
-      if (
-        (unit === "auto" || unit === "milliseconds") &&
-        value >= UNIX_MILLIS_MIN &&
-        value <= UNIX_MILLIS_MAX
-      ) {
-        return millisecondsPlaceholder;
-      }
-      return value;
+      return classifyUnixEpoch(value, unit, secTag, msTag) ?? value;
     });
 }
 
-function normalizeVolatileScalar(value: unknown): unknown {
+function classifyVolatileScalar(value: unknown): unknown {
   if (typeof value === "string") {
-    if (
-      ["<uuid>", "<iso8601>", "<unix-s>", "<unix-ms>", "<int>", "<string>"].includes(
-        value
-      )
-    ) {
-      return value;
-    }
-    if (UUID_EXACT_RE.test(value)) {
-      return "<uuid>";
-    }
-    const isoMatch = ISO8601_EXACT_RE.exec(value);
-    if (isoMatch && isValidIsoParts(isoMatch)) {
-      return "<iso8601>";
-    }
+    if (KNOWN_PLACEHOLDERS.has(value)) return value;
+    if (PATTERNS.uuidExact.test(value)) return "<uuid>";
+    if (isCalendarIsoTimestamp(value)) return "<iso8601>";
     return "<string>";
   }
   if (typeof value === "number" && Number.isSafeInteger(value)) {
-    if (value >= UNIX_SECONDS_MIN && value <= UNIX_SECONDS_MAX) {
-      return "<unix-s>";
-    }
-    if (value >= UNIX_MILLIS_MIN && value <= UNIX_MILLIS_MAX) {
-      return "<unix-ms>";
-    }
-    return "<int>";
+    return classifyUnixEpoch(value, "auto", "<unix-s>", "<unix-ms>") ?? "<int>";
   }
   return value;
 }
@@ -433,24 +295,17 @@ function normalizeVolatileScalar(value: unknown): unknown {
 export function volatileFieldsPreset(
   options: VolatileFieldsPresetOptions = {}
 ): RequestNormalizer {
-  const keySet = new Set<string>(options.keys ?? DEFAULT_VOLATILE_KEYS);
+  const volatileKeys = new Set<string>(options.keys ?? DEFAULT_VOLATILE_KEYS);
   for (const extra of options.extraKeys ?? []) {
-    if (extra.trim()) {
-      keySet.add(extra.trim());
-    }
+    const trimmed = extra.trim();
+    if (trimmed) volatileKeys.add(trimmed);
   }
-  const paths = options.paths?.length ? [...options.paths] : undefined;
-
-  return (request, context) =>
-    mapRequestValues(request, context, (value, ctx) => {
-      const leaf = ctx.propertyKey;
-      if (leaf === undefined || !keySet.has(leaf)) {
-        return value;
-      }
-      if (!matchesNormalizerPath(ctx.path, paths)) {
-        return value;
-      }
-      return normalizeVolatileScalar(value);
+  const scopedPaths = options.paths?.length ? [...options.paths] : undefined;
+  return (request, ctx) =>
+    mapRequestValues(request, ctx, (value, valCtx) => {
+      if (!valCtx.propertyKey || !volatileKeys.has(valCtx.propertyKey)) return value;
+      if (!matchesNormalizerPath(valCtx.path, scopedPaths)) return value;
+      return classifyVolatileScalar(value);
     });
 }
 
@@ -459,11 +314,8 @@ export function applyRequestNormalizers(
   normalizers: readonly RequestNormalizer[],
   context: RequestNormalizerContext
 ): CassetteInteractionRequestV1 {
-  let current = mapRequestValues(request, context, (val) => val);
-  for (const normalizer of normalizers) {
-    current = normalizer(current, context);
-  }
-  return current;
+  const initial = mapRequestValues(request, context, (val) => val);
+  return normalizers.reduce((acc, fn) => fn(acc, context), initial);
 }
 
 export interface NormalizerSandboxConfig {
@@ -497,44 +349,46 @@ export function buildNormalizersFromConfig(
   config: NormalizerSandboxConfig
 ): RequestNormalizer[] {
   const normalizers: RequestNormalizer[] = [];
-  if (config.uuid) {
-    normalizers.push(uuidNormalizer({ inline: config.inline }));
-  }
-  if (config.iso8601) {
-    normalizers.push(iso8601Normalizer({ inline: config.inline }));
-  }
-  if (config.unixTimestamp) {
-    normalizers.push(unixTimestampNormalizer());
-  }
+  if (config.uuid) normalizers.push(uuidNormalizer({ inline: config.inline }));
+  if (config.iso8601) normalizers.push(iso8601Normalizer({ inline: config.inline }));
+  if (config.unixTimestamp) normalizers.push(unixTimestampNormalizer());
   if (config.volatileFieldsPreset) {
     normalizers.push(volatileFieldsPreset({ extraKeys: config.extraKeys }));
   }
   return normalizers;
 }
 
-export function describeActiveNormalizers(
-  config: NormalizerSandboxConfig
-): string[] {
-  const names: string[] = [];
+export function describeActiveNormalizers(config: NormalizerSandboxConfig): string[] {
+  const labels: string[] = [];
   if (config.uuid) {
-    names.push(config.inline ? "uuidNormalizer({ inline: true })" : "uuidNormalizer()");
+    labels.push(config.inline ? "uuidNormalizer({ inline: true })" : "uuidNormalizer()");
   }
   if (config.iso8601) {
-    names.push(
+    labels.push(
       config.inline ? "iso8601Normalizer({ inline: true })" : "iso8601Normalizer()"
     );
   }
   if (config.unixTimestamp) {
-    names.push("unixTimestampNormalizer()");
+    labels.push("unixTimestampNormalizer()");
   }
   if (config.volatileFieldsPreset) {
-    names.push(
+    labels.push(
       config.extraKeys.length > 0
         ? `volatileFieldsPreset({ extraKeys: ${JSON.stringify(config.extraKeys)} })`
         : "volatileFieldsPreset()"
     );
   }
-  return names;
+  return labels;
+}
+
+function projectMcpEnvelope(mcp: CassetteInteractionRequestV1["mcp"]): Record<string, unknown> | null {
+  if (!mcp) return null;
+  return { jsonrpc: "2.0", method: mcp.method, params: mcp.params ?? null, transport: mcp.transport };
+}
+
+function projectSdkEnvelope(sdk: CassetteInteractionRequestV1["sdk"]): Record<string, unknown> | null {
+  if (!sdk) return null;
+  return { adapter: sdk.adapter, model: sdk.model ?? null, operation: sdk.operation ?? null };
 }
 
 export function buildComparableEnvelopeFromRequest(
@@ -548,21 +402,8 @@ export function buildComparableEnvelopeFromRequest(
     method: request.method ?? "",
     target: request.target,
     body: request.body ?? null,
-    mcp: request.mcp
-      ? {
-          jsonrpc: "2.0",
-          method: request.mcp.method,
-          params: request.mcp.params ?? null,
-          transport: request.mcp.transport,
-        }
-      : null,
-    sdk: request.sdk
-      ? {
-          adapter: request.sdk.adapter,
-          model: request.sdk.model ?? null,
-          operation: request.sdk.operation ?? null,
-        }
-      : null,
+    mcp: projectMcpEnvelope(request.mcp),
+    sdk: projectSdkEnvelope(request.sdk),
   };
 }
 
@@ -574,10 +415,7 @@ function buildComparableResponse(
     return scrubbed as unknown as Record<string, unknown>;
   }
   const { id: _ignoredId, ...mcpRest } = scrubbed.mcp;
-  return {
-    ...scrubbed,
-    mcp: mcpRest,
-  };
+  return { ...scrubbed, mcp: mcpRest };
 }
 
 export function computeNormalizedInteractionEnvelope(
@@ -604,92 +442,91 @@ export function computeNormalizedInteractionEnvelope(
     normalizedReq
   );
   const fingerprint =
-    normalizers.length > 0
-      ? sha256Hex(canonicalJson(envelope))
-      : interaction.fingerprint;
+    normalizers.length > 0 ? sha256Hex(canonicalJson(envelope)) : interaction.fingerprint;
   return { request: normalizedReq, envelope, fingerprint };
 }
 
-function collectLeafFields(
-  value: unknown,
-  prefix: string,
-  out: Map<string, string>,
-  ancestors = new WeakSet<object>(),
-  depth = 0
-): void {
-  if (depth > 32) {
-    if (prefix) out.set(prefix, '"[MAX_DEPTH]"');
-    return;
-  }
-  if (typeof value !== "object" || value === null) {
-    if (prefix) out.set(prefix, canonicalJson(value));
-    return;
-  }
-  if (ancestors.has(value)) {
-    if (prefix) out.set(prefix, '"[CIRCULAR]"');
-    return;
-  }
-  ancestors.add(value);
-  try {
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i += 1) {
-        collectLeafFields(value[i], `${prefix}[${i}]`, out, ancestors, depth + 1);
-      }
-      return;
+function flattenLeafValues(root: unknown): Map<string, string> {
+  const leaves = new Map<string, string>();
+  const active = new WeakSet<object>();
+  type Frame = { node: unknown; path: string; depth: number; leaving?: boolean };
+  const stack: Frame[] = [{ node: root, path: "", depth: 0 }];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    const { node, path, depth, leaving } = frame;
+    if (leaving) {
+      if (typeof node === "object" && node !== null) active.delete(node);
+      continue;
     }
-    if (isPlainObject(value)) {
-      for (const key of Object.keys(value)) {
-        const nextPath = prefix ? `${prefix}.${key}` : key;
-        collectLeafFields(value[key], nextPath, out, ancestors, depth + 1);
-      }
-      return;
+    if (depth > 32) {
+      if (path) leaves.set(path, '"[MAX_DEPTH]"');
+      continue;
     }
-    if (prefix) out.set(prefix, canonicalJson(value));
-  } finally {
-    ancestors.delete(value);
+    if (typeof node !== "object" || node === null) {
+      if (path) leaves.set(path, canonicalJson(node));
+      continue;
+    }
+    if (active.has(node)) {
+      if (path) leaves.set(path, '"[CIRCULAR]"');
+      continue;
+    }
+    if (Array.isArray(node)) {
+      active.add(node);
+      stack.push({ node, path, depth, leaving: true });
+      for (let i = node.length - 1; i >= 0; i -= 1) {
+        stack.push({ node: node[i], path: `${path}[${i}]`, depth: depth + 1 });
+      }
+      continue;
+    }
+    if (isPlainRecord(node)) {
+      active.add(node);
+      stack.push({ node, path, depth, leaving: true });
+      const entries = Object.entries(node);
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const [k, v] = entries[i]!;
+        stack.push({ node: v, path: path ? `${path}.${k}` : k, depth: depth + 1 });
+      }
+      continue;
+    }
+    if (path) leaves.set(path, canonicalJson(node));
   }
+  return leaves;
 }
 
 export function fieldOverlapScore(
   expectedEnv: unknown,
   actualEnv: unknown
 ): { exactMatches: number; keyMatches: number } {
-  const expLeaves = new Map<string, string>();
-  const actLeaves = new Map<string, string>();
-  collectLeafFields(expectedEnv, "", expLeaves);
-  collectLeafFields(actualEnv, "", actLeaves);
+  const baselineLeaves = flattenLeafValues(expectedEnv);
+  const candidateLeaves = flattenLeafValues(actualEnv);
   let exactMatches = 0;
   let keyMatches = 0;
-  for (const [path, actVal] of actLeaves) {
-    const expVal = expLeaves.get(path);
-    if (expVal !== undefined) {
-      keyMatches += 1;
-      if (expVal === actVal) {
-        exactMatches += 1;
-      }
+  candidateLeaves.forEach((actualSerialized, leafPath) => {
+    if (!baselineLeaves.has(leafPath)) return;
+    keyMatches += 1;
+    if (baselineLeaves.get(leafPath) === actualSerialized) {
+      exactMatches += 1;
     }
-  }
+  });
   return { exactMatches, keyMatches };
 }
 
 function readValueAtPath(root: unknown, path: string): unknown {
-  const tokens = tokenizePath(path);
-  let current: unknown = root;
-  for (const token of tokens) {
-    if (current === null || current === undefined || typeof current !== "object") {
+  let cursor: unknown = root;
+  for (const segment of splitPathSegments(path)) {
+    if (cursor === null || cursor === undefined || typeof cursor !== "object") {
       return undefined;
     }
-    if (Array.isArray(current)) {
-      const idx = Number(token);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= current.length) {
-        return undefined;
-      }
-      current = current[idx];
+    if (Array.isArray(cursor)) {
+      const idx = Number(segment);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cursor.length) return undefined;
+      cursor = cursor[idx];
     } else {
-      current = (current as Record<string, unknown>)[token];
+      cursor = (cursor as Record<string, unknown>)[segment];
     }
   }
-  return current;
+  return cursor;
 }
 
 export interface ResolvedVolatileDiff {
@@ -728,10 +565,6 @@ function scrubDiffItem(item: DriftDiffItem): DriftDiffItem {
   };
 }
 
-/**
- * Mirrors VCREngine replay-miss closest-candidate selection from packages/core/src/cassette.ts (#162),
- * paired with live before/after normalization impact from packages/core/src/normalizers.ts (#161).
- */
 export function findClosestCandidate(
   recorded: readonly CassetteInteractionV1[],
   actual: CassetteInteractionV1,
@@ -743,57 +576,41 @@ export function findClosestCandidate(
   const actualRaw = computeNormalizedInteractionEnvelope(actual, []);
   const actualNorm = computeNormalizedInteractionEnvelope(actual, normalizers);
 
-  const hasSameKind = recorded.some((item) => item.kind === actual.kind);
-  const candidateIndices: number[] = [];
-  for (let i = 0; i < recorded.length; i += 1) {
-    if (!hasSameKind || recorded[i]!.kind === actual.kind) {
-      candidateIndices.push(i);
+  const sameKindExists = recorded.some((item) => item.kind === actual.kind);
+  const ranked = recorded
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => !sameKindExists || item.kind === actual.kind)
+    .map(({ item, idx }) => {
+      const norm = computeNormalizedInteractionEnvelope(item, normalizers);
+      const overlap = fieldOverlapScore(norm.envelope, actualNorm.envelope);
+      return {
+        idx,
+        item,
+        norm,
+        provScore: item.provider === actual.provider ? 1 : 0,
+        targetScore: norm.request.target === actualNorm.request.target ? 1 : 0,
+        exactMatches: overlap.exactMatches,
+        keyMatches: overlap.keyMatches,
+      };
+    });
+
+  const best = ranked.reduce((winner, current) => {
+    const scoreTuple = (x: typeof current) => [
+      x.provScore,
+      x.targetScore,
+      x.exactMatches,
+      x.keyMatches,
+    ];
+    const w = scoreTuple(winner);
+    const c = scoreTuple(current);
+    for (let i = 0; i < w.length; i += 1) {
+      if (c[i]! !== w[i]!) return c[i]! > w[i]! ? current : winner;
     }
-  }
+    return winner;
+  });
 
-  let bestIndex = -1;
-  let bestProv = -1;
-  let bestTarget = -1;
-  let bestExact = -1;
-  let bestKey = -1;
-  let bestNormComp: ReturnType<typeof computeNormalizedInteractionEnvelope> | null =
-    null;
-
-  for (const idx of candidateIndices) {
-    const item = recorded[idx]!;
-    const itemNorm = computeNormalizedInteractionEnvelope(item, normalizers);
-    const { exactMatches, keyMatches } = fieldOverlapScore(
-      itemNorm.envelope,
-      actualNorm.envelope
-    );
-    const provScore = item.provider === actual.provider ? 1 : 0;
-    const targetScore = itemNorm.request.target === actualNorm.request.target ? 1 : 0;
-    const isBetter =
-      bestIndex === -1 ||
-      provScore > bestProv ||
-      (provScore === bestProv &&
-        (targetScore > bestTarget ||
-          (targetScore === bestTarget &&
-            (exactMatches > bestExact ||
-              (exactMatches === bestExact && keyMatches > bestKey)))));
-    if (isBetter) {
-      bestIndex = idx;
-      bestProv = provScore;
-      bestTarget = targetScore;
-      bestExact = exactMatches;
-      bestKey = keyMatches;
-      bestNormComp = itemNorm;
-    }
-  }
-
-  if (bestIndex === -1 || !bestNormComp) return null;
-
-  const candidate = recorded[bestIndex]!;
-  const candidateRaw = computeNormalizedInteractionEnvelope(candidate, []);
-
-  const rawDiffs = diffValues(candidateRaw.envelope, actualRaw.envelope).map(
-    scrubDiffItem
-  );
+  const candidateRaw = computeNormalizedInteractionEnvelope(best.item, []);
+  const rawDiffs = diffValues(candidateRaw.envelope, actualRaw.envelope).map(scrubDiffItem);
   if (rawDiffs.length === 0 && candidateRaw.fingerprint !== actualRaw.fingerprint) {
     rawDiffs.push({
       path: "fingerprint",
@@ -802,55 +619,45 @@ export function findClosestCandidate(
     });
   }
 
-  const normalizedDiffs = diffValues(
-    bestNormComp.envelope,
-    actualNorm.envelope
-  ).map(scrubDiffItem);
-  if (
-    normalizedDiffs.length === 0 &&
-    bestNormComp.fingerprint !== actualNorm.fingerprint
-  ) {
+  const normalizedDiffs = diffValues(best.norm.envelope, actualNorm.envelope).map(scrubDiffItem);
+  if (normalizedDiffs.length === 0 && best.norm.fingerprint !== actualNorm.fingerprint) {
     normalizedDiffs.push({
       path: "fingerprint",
-      expected: bestNormComp.fingerprint,
+      expected: best.norm.fingerprint,
       actual: actualNorm.fingerprint,
     });
   }
 
-  const remainingPaths = new Set(normalizedDiffs.map((d) => d.path));
-  const resolvedPaths: ResolvedVolatileDiff[] = [];
-  if (normalizers.length > 0) {
-    for (const diff of rawDiffs) {
-      if (diff.path !== "fingerprint" && !remainingPaths.has(diff.path)) {
-        resolvedPaths.push({
-          path: diff.path,
-          rawExpected: diff.expected,
-          rawActual: diff.actual,
-          normalizedValue: readValueAtPath(actualNorm.envelope, diff.path),
-        });
-      }
-    }
-  }
+  const remainingSet = new Set(normalizedDiffs.map((d) => d.path));
+  const resolvedPaths: ResolvedVolatileDiff[] =
+    normalizers.length > 0
+      ? rawDiffs
+          .filter((d) => d.path !== "fingerprint" && !remainingSet.has(d.path))
+          .map((d) => ({
+            path: d.path,
+            rawExpected: d.expected,
+            rawActual: d.actual,
+            normalizedValue: readValueAtPath(actualNorm.envelope, d.path),
+          }))
+      : [];
 
   return {
-    candidateIndex: bestIndex,
-    candidateSeq: candidate.seq,
-    candidateProvider: candidate.provider,
-    candidateKind: candidate.kind,
-    candidateTarget: scrubText(bestNormComp.request.target),
-    providerMatch: bestProv === 1,
-    targetMatch: bestTarget === 1,
-    exactMatches: bestExact,
-    keyMatches: bestKey,
+    candidateIndex: best.idx,
+    candidateSeq: best.item.seq,
+    candidateProvider: best.item.provider,
+    candidateKind: best.item.kind,
+    candidateTarget: scrubText(best.norm.request.target),
+    providerMatch: best.provScore === 1,
+    targetMatch: best.targetScore === 1,
+    exactMatches: best.exactMatches,
+    keyMatches: best.keyMatches,
     expectedFingerprint: candidateRaw.fingerprint,
     actualFingerprint: actualRaw.fingerprint,
-    normalizedExpectedFingerprint: bestNormComp.fingerprint,
+    normalizedExpectedFingerprint: best.norm.fingerprint,
     normalizedActualFingerprint: actualNorm.fingerprint,
-    exactRawMatch:
-      rawDiffs.length === 0 && candidateRaw.fingerprint === actualRaw.fingerprint,
+    exactRawMatch: rawDiffs.length === 0 && candidateRaw.fingerprint === actualRaw.fingerprint,
     normalizedMatch:
-      normalizedDiffs.length === 0 &&
-      bestNormComp.fingerprint === actualNorm.fingerprint,
+      normalizedDiffs.length === 0 && best.norm.fingerprint === actualNorm.fingerprint,
     rawDiffs,
     normalizedDiffs,
     resolvedPaths,
@@ -915,11 +722,6 @@ export function computeNormalizedCassetteDrift(
     if (exp && !act) {
       missingCount += 1;
       const expComp = computeNormalizedInteractionEnvelope(exp, activeNormalizers);
-      const diffItem: DriftDiffItem = {
-        path: `interactions[${i}]`,
-        expected: expComp.envelope,
-        actual: undefined,
-      };
       rawTotalDiffs += 1;
       normalizedTotalDiffs += 1;
       entries.push({
@@ -933,7 +735,7 @@ export function computeNormalizedCassetteDrift(
         expectedTarget: scrubText(expComp.request.target),
         rawDiffCount: 1,
         resolvedDiffs: [],
-        diffs: [diffItem],
+        diffs: [{ path: `interactions[${i}]`, expected: expComp.envelope, actual: undefined }],
         closestCandidate: null,
       });
       continue;
@@ -942,12 +744,6 @@ export function computeNormalizedCassetteDrift(
     if (!exp && act) {
       extraCount += 1;
       const actComp = computeNormalizedInteractionEnvelope(act, activeNormalizers);
-      const closest = findClosestCandidate(expected.interactions, act, config);
-      const diffItem: DriftDiffItem = {
-        path: `interactions[${i}]`,
-        expected: undefined,
-        actual: actComp.envelope,
-      };
       rawTotalDiffs += 1;
       normalizedTotalDiffs += 1;
       entries.push({
@@ -961,8 +757,8 @@ export function computeNormalizedCassetteDrift(
         actualTarget: scrubText(actComp.request.target),
         rawDiffCount: 1,
         resolvedDiffs: [],
-        diffs: [diffItem],
-        closestCandidate: closest,
+        diffs: [{ path: `interactions[${i}]`, expected: undefined, actual: actComp.envelope }],
+        closestCandidate: findClosestCandidate(expected.interactions, act, config),
       });
       continue;
     }
@@ -973,12 +769,8 @@ export function computeNormalizedCassetteDrift(
       const expNorm = computeNormalizedInteractionEnvelope(exp, activeNormalizers);
       const actNorm = computeNormalizedInteractionEnvelope(act, activeNormalizers);
 
-      const rawEnvDiffs = diffValues(expRaw.envelope, actRaw.envelope).map(
-        scrubDiffItem
-      );
-      const normEnvDiffs = diffValues(expNorm.envelope, actNorm.envelope).map(
-        scrubDiffItem
-      );
+      const rawEnvDiffs = diffValues(expRaw.envelope, actRaw.envelope).map(scrubDiffItem);
+      const normEnvDiffs = diffValues(expNorm.envelope, actNorm.envelope).map(scrubDiffItem);
       const responseDiffs = ignoreResponse
         ? []
         : diffValues(
@@ -1011,19 +803,17 @@ export function computeNormalizedCassetteDrift(
       const normDrifted = normFpMismatch || normCombined.length > 0;
 
       const remainingPaths = new Set(normEnvDiffs.map((d) => d.path));
-      const resolvedDiffs: ResolvedVolatileDiff[] = [];
-      if (activeNormalizers.length > 0) {
-        for (const diff of rawEnvDiffs) {
-          if (!remainingPaths.has(diff.path)) {
-            resolvedDiffs.push({
-              path: diff.path,
-              rawExpected: diff.expected,
-              rawActual: diff.actual,
-              normalizedValue: readValueAtPath(actNorm.envelope, diff.path),
-            });
-          }
-        }
-      }
+      const resolvedDiffs: ResolvedVolatileDiff[] =
+        activeNormalizers.length > 0
+          ? rawEnvDiffs
+              .filter((d) => !remainingPaths.has(d.path))
+              .map((d) => ({
+                path: d.path,
+                rawExpected: d.expected,
+                rawActual: d.actual,
+                normalizedValue: readValueAtPath(actNorm.envelope, d.path),
+              }))
+          : [];
 
       rawTotalDiffs += rawCombined.length;
       normalizedTotalDiffs += normCombined.length;
@@ -1034,14 +824,8 @@ export function computeNormalizedCassetteDrift(
         driftedCount += 1;
       } else {
         matchedCount += 1;
-        if (resolvedByNormalizer) {
-          normalizedMatchedCount += 1;
-        }
+        if (resolvedByNormalizer) normalizedMatchedCount += 1;
       }
-
-      const closestCandidate = rawDrifted
-        ? findClosestCandidate(expected.interactions, act, config)
-        : null;
 
       entries.push({
         seq: i,
@@ -1059,7 +843,9 @@ export function computeNormalizedCassetteDrift(
         rawDiffCount: rawCombined.length,
         resolvedDiffs,
         diffs: normCombined,
-        closestCandidate,
+        closestCandidate: rawDrifted
+          ? findClosestCandidate(expected.interactions, act, config)
+          : null,
       });
     }
   }
@@ -1081,17 +867,18 @@ export function computeNormalizedCassetteDrift(
   };
 }
 
-function mutateVolatileValue(value: unknown, propertyKey?: string): { value: unknown; mutated: boolean } {
+function mutateVolatileValue(
+  value: unknown,
+  propertyKey?: string
+): { value: unknown; mutated: boolean } {
   if (typeof value === "string") {
-    if (UUID_EXACT_RE.test(value)) {
-      return {
-        value: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-        mutated: value.toLowerCase() !== "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-      };
+    if (PATTERNS.uuidExact.test(value)) {
+      const nextUuid = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+      return { value: nextUuid, mutated: value.toLowerCase() !== nextUuid };
     }
-    const iso = ISO8601_EXACT_RE.exec(value);
-    if (iso && isValidIsoParts(iso)) {
-      return { value: "2026-12-19T18:30:45.000Z", mutated: value !== "2026-12-19T18:30:45.000Z" };
+    if (isCalendarIsoTimestamp(value)) {
+      const nextIso = "2026-12-19T18:30:45.000Z";
+      return { value: nextIso, mutated: value !== nextIso };
     }
     if (propertyKey && DEFAULT_VOLATILE_KEYS.includes(propertyKey)) {
       return { value: `${value}-replay-2`, mutated: true };
@@ -1099,12 +886,10 @@ function mutateVolatileValue(value: unknown, propertyKey?: string): { value: unk
     return { value, mutated: false };
   }
   if (typeof value === "number" && Number.isSafeInteger(value)) {
-    if (value >= UNIX_SECONDS_MIN && value <= UNIX_SECONDS_MAX) {
-      return { value: value + 3600, mutated: true };
-    }
-    if (value >= UNIX_MILLIS_MIN && value <= UNIX_MILLIS_MAX) {
-      return { value: value + 60_000, mutated: true };
-    }
+    const [secMin, secMax] = EPOCH_BOUNDS.seconds;
+    if (value >= secMin && value <= secMax) return { value: value + 3600, mutated: true };
+    const [msMin, msMax] = EPOCH_BOUNDS.milliseconds;
+    if (value >= msMin && value <= msMax) return { value: value + 60_000, mutated: true };
     if (propertyKey && DEFAULT_VOLATILE_KEYS.includes(propertyKey)) {
       return { value: value + 1, mutated: true };
     }
@@ -1112,11 +897,6 @@ function mutateVolatileValue(value: unknown, propertyKey?: string): { value: unk
   return { value, mutated: false };
 }
 
-/**
- * Generates a realistic volatile-drifted probe copy of a cassette interaction
- * so users can exercise live volatile-field normalization (#161) and
- * closest-candidate miss diffing (#162) on any single loaded cassette.
- */
 export function createVolatileProbeCassette(cassette: CassetteV1): CassetteV1 {
   const probe: CassetteV1 = structuredClone(cassette);
   probe.name = `${cassette.name}-replay-probe`;
@@ -1146,7 +926,7 @@ export function createVolatileProbeCassette(cassette: CassetteV1): CassetteV1 {
     const targetIx =
       probe.interactions.find((item) => item.kind === "llm.chat" || item.kind === "agent.turn") ??
       probe.interactions[0]!;
-    const baseBody: Record<string, unknown> = isPlainObject(targetIx.request.body)
+    const baseBody: Record<string, unknown> = isPlainRecord(targetIx.request.body)
       ? { ...targetIx.request.body }
       : { payload: targetIx.request.body ?? null };
     baseBody.request_id = "f47ac10b-58cc-4372-a567-0e02b2c3d479";

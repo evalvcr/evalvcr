@@ -6,65 +6,14 @@
 export const REDACTED_SECRET = "[REDACTED:SECRET]";
 export const REDACTED_PII = "[REDACTED:PII]";
 
-export const SENSITIVE_HEADER_NAMES: ReadonlySet<string> = new Set([
-  "authorization",
-  "proxy-authorization",
-  "x-api-key",
-  "api-key",
-  "apikey",
-  "anthropic-api-key",
-  "x-anthropic-api-key",
-  "openai-api-key",
-  "x-openai-api-key",
-  "x-goog-api-key",
-  "x-gemini-api-key",
-  "google-api-key",
-  "gemini-api-key",
-  "cookie",
-  "set-cookie",
-  "x-auth-token",
-  "x-access-token",
-  "x-secret-key",
-  "x-api-secret",
-  "x-session-token",
-  "x-csrf-token",
-  "x-xsrf-token",
-  "x-amz-security-token",
-  "ocp-apim-subscription-key",
-  "private-token",
-  "x-gitlab-token",
-  "x-github-token",
-]);
+const HEADER_LIST =
+  "authorization proxy-authorization x-api-key api-key apikey anthropic-api-key x-anthropic-api-key openai-api-key x-openai-api-key x-goog-api-key x-gemini-api-key google-api-key gemini-api-key cookie set-cookie x-auth-token x-access-token x-secret-key x-api-secret x-session-token x-csrf-token x-xsrf-token x-amz-security-token ocp-apim-subscription-key private-token x-gitlab-token x-github-token";
 
-const SENSITIVE_KEY_NAMES: ReadonlySet<string> = new Set([
-  "apikey",
-  "password",
-  "passwd",
-  "passphrase",
-  "secret",
-  "clientsecret",
-  "appsecret",
-  "webhooksecret",
-  "signingsecret",
-  "jwtsecret",
-  "secretkey",
-  "secretaccesskey",
-  "awssecretaccesskey",
-  "privatekey",
-  "accesstoken",
-  "refreshtoken",
-  "idtoken",
-  "authtoken",
-  "sessiontoken",
-  "awssessiontoken",
-  "bearertoken",
-  "apitoken",
-  "csrftoken",
-  "oauthtoken",
-  "connectionstring",
-  "databaseurl",
-  "dburl",
-]);
+const FIELD_KEY_LIST =
+  "apikey password passwd passphrase secret clientsecret appsecret webhooksecret signingsecret jwtsecret secretkey secretaccesskey awssecretaccesskey privatekey accesstoken refreshtoken idtoken authtoken sessiontoken awssessiontoken bearertoken apitoken csrftoken oauthtoken connectionstring databaseurl dburl";
+
+export const SENSITIVE_HEADER_NAMES: ReadonlySet<string> = new Set(HEADER_LIST.split(" "));
+const SENSITIVE_KEY_NAMES: ReadonlySet<string> = new Set(FIELD_KEY_LIST.split(" "));
 
 const URL_CRED_RE =
   /\b([a-z][a-z0-9+.-]{1,15}:\/\/[^:@\s/"'<>]+:)([^@\s/"'<>]+)(@)/gi;
@@ -98,128 +47,97 @@ const EMAIL_RE =
 
 const MAX_WALK_DEPTH = 64;
 
-function normalizeSensitiveKey(key: string): string {
-  return key.toLowerCase().replace(/[_-]/g, "");
-}
-
 export function isSensitiveFieldKey(key: string): boolean {
+  const lower = key.toLowerCase();
   return (
-    SENSITIVE_HEADER_NAMES.has(key.toLowerCase()) ||
-    SENSITIVE_KEY_NAMES.has(normalizeSensitiveKey(key))
+    SENSITIVE_HEADER_NAMES.has(lower) ||
+    SENSITIVE_KEY_NAMES.has(lower.replace(/[_-]/g, ""))
   );
 }
 
 export function scrubText(input: string): string {
-  let current = input;
-  current = current.replace(PEM_BLOCK_RE, REDACTED_SECRET);
-  current = current.replace(URL_CRED_RE, (full, prefix: string, pass: string, at: string) =>
-    pass === REDACTED_SECRET || pass === REDACTED_PII
-      ? full
-      : `${prefix}${REDACTED_SECRET}${at}`
-  );
-  if (current.includes("=") || current.toLowerCase().includes("%3d")) {
-    current = current.replace(URL_QUERY_SECRET_RE, (full, prefix: string, val: string) =>
+  let out = input
+    .replace(PEM_BLOCK_RE, REDACTED_SECRET)
+    .replace(URL_CRED_RE, (full, prefix: string, pass: string, at: string) =>
+      pass === REDACTED_SECRET || pass === REDACTED_PII
+        ? full
+        : `${prefix}${REDACTED_SECRET}${at}`
+    );
+
+  if (out.includes("=") || out.toLowerCase().includes("%3d")) {
+    out = out.replace(URL_QUERY_SECRET_RE, (full, prefix: string, val: string) =>
       val === REDACTED_SECRET || val === REDACTED_PII
         ? full
         : `${prefix}${REDACTED_SECRET}`
     );
   }
-  for (const pattern of TOKEN_PATTERNS) {
-    current = current.replace(pattern, REDACTED_SECRET);
+  for (const rx of TOKEN_PATTERNS) {
+    out = out.replace(rx, REDACTED_SECRET);
   }
-  current = current.replace(US_SSN_RE, (match) => {
+  out = out.replace(US_SSN_RE, (match) => {
     const [area, group, serial] = match.split("-");
     const areaNum = Number.parseInt(area ?? "", 10);
-    if (
-      area === "000" ||
-      area === "666" ||
-      areaNum >= 900 ||
-      group === "00" ||
-      serial === "0000"
-    ) {
-      return match;
-    }
-    return REDACTED_PII;
+    return area === "000" || area === "666" || areaNum >= 900 || group === "00" || serial === "0000"
+      ? match
+      : REDACTED_PII;
   });
-  current = current.replace(EMAIL_RE, REDACTED_PII);
-  return current;
+  return out.replace(EMAIL_RE, REDACTED_PII);
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
 
-function redactSensitiveValue(value: unknown): unknown {
-  if (typeof value === "string") {
-    return value.length === 0 ? value : REDACTED_SECRET;
-  }
-  if (typeof value === "number" || typeof value === "bigint") {
-    return REDACTED_SECRET;
-  }
-  if (Array.isArray(value)) {
-    return value.map(() => REDACTED_SECRET);
-  }
-  if (isPlainObject(value)) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value)) {
-      Object.defineProperty(out, key, {
-        value: redactSensitiveValue(value[key]),
+function redactFieldValue(value: unknown): unknown {
+  if (typeof value === "string") return value.length === 0 ? value : REDACTED_SECRET;
+  if (typeof value === "number" || typeof value === "bigint") return REDACTED_SECRET;
+  if (Array.isArray(value)) return value.map(() => REDACTED_SECRET);
+  if (isPlainRecord(value)) {
+    const redacted: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      Object.defineProperty(redacted, k, {
+        value: redactFieldValue(v),
         enumerable: true,
         writable: true,
         configurable: true,
       });
     }
-    return out;
+    return redacted;
   }
   return value;
 }
 
-function walkScrub(
-  node: unknown,
-  ancestors: WeakSet<object>,
-  depth: number
-): unknown {
+function scrubNode(node: unknown, seen: WeakSet<object>, depth: number): unknown {
   if (depth >= MAX_WALK_DEPTH) return node;
-  if (typeof node === "string") {
-    return scrubText(node);
-  }
-  if (typeof node !== "object" || node === null) {
-    return node;
-  }
-  if (ancestors.has(node)) {
-    return "[CIRCULAR]";
-  }
-  ancestors.add(node);
+  if (typeof node === "string") return scrubText(node);
+  if (typeof node !== "object" || node === null) return node;
+  if (seen.has(node)) return "[CIRCULAR]";
+
+  seen.add(node);
   try {
     if (Array.isArray(node)) {
-      return node.map((item) => walkScrub(item, ancestors, depth + 1));
+      return node.map((item) => scrubNode(item, seen, depth + 1));
     }
-    if (isPlainObject(node)) {
-      const out: Record<string, unknown> = {};
-      for (const key of Object.keys(node)) {
-        const val = node[key];
-        const nextVal = isSensitiveFieldKey(key)
-          ? redactSensitiveValue(val)
-          : walkScrub(val, ancestors, depth + 1);
-        Object.defineProperty(out, key, {
-          value: nextVal,
+    if (isPlainRecord(node)) {
+      const cloned: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(node)) {
+        Object.defineProperty(cloned, k, {
+          value: isSensitiveFieldKey(k) ? redactFieldValue(v) : scrubNode(v, seen, depth + 1),
           enumerable: true,
           writable: true,
           configurable: true,
         });
       }
-      return out;
+      return cloned;
     }
     return node;
   } finally {
-    ancestors.delete(node);
+    seen.delete(node);
   }
 }
 
 export function scrubValue<T>(value: T): T {
-  return walkScrub(value, new WeakSet<object>(), 0) as T;
+  return scrubNode(value, new WeakSet<object>(), 0) as T;
 }

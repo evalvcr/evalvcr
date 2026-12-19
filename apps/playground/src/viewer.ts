@@ -22,6 +22,7 @@ import {
   serializeTimelineMarkdown,
 } from "./markdown";
 import {
+  buildComparableEnvelopeFromRequest,
   computeNormalizedCassetteDrift,
   createVolatileProbeCassette,
   DEFAULT_NORMALIZER_SANDBOX_CONFIG,
@@ -211,29 +212,13 @@ export async function sha256Hex(text: string): Promise<string | null> {
 }
 
 export function fingerprintEnvelope(interaction: CassetteInteractionV1): string {
-  const req = interaction.request;
-  return canonicalJson({
-    kind: interaction.kind,
-    provider: interaction.provider,
-    method: req.method ?? "",
-    target: req.target,
-    body: req.body ?? null,
-    mcp: req.mcp
-      ? {
-          jsonrpc: "2.0",
-          method: req.mcp.method,
-          params: req.mcp.params ?? null,
-          transport: req.mcp.transport,
-        }
-      : null,
-    sdk: req.sdk
-      ? {
-          adapter: req.sdk.adapter,
-          model: req.sdk.model ?? null,
-          operation: req.sdk.operation ?? null,
-        }
-      : null,
-  });
+  return canonicalJson(
+    buildComparableEnvelopeFromRequest(
+      interaction.kind,
+      interaction.provider,
+      interaction.request
+    )
+  );
 }
 
 type ActiveTab = PlaygroundTab;
