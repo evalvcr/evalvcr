@@ -96,6 +96,40 @@ jobs:
             exit 1
           fi
 
+      - name: Build single-arch MCP image for smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.mcp
+          platforms: linux/amd64
+          load: true
+          tags: evalvcr-mcp-smoke:test
+          cache-from: type=gha
+
+      - name: Smoke-test MCP container stdio handshake and tool call
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p 'require("./package.json").version')"
+          test "$(docker run --rm --entrypoint id evalvcr-mcp-smoke:test -u)" != "0"
+          docker run --rm evalvcr-mcp-smoke:test --version | grep -E "^evalvcr ${VERSION}$"
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"docker-smoke","version":"1.0.0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"evalvcr_verify_cassette","arguments":{"path":"support-agent-mcp--refund-lookup-and-reply.evalvcr.json"}}}' \
+          | docker run --rm -i -v "$PWD/examples/ts-agent-eval/cassettes:/workspace:ro" evalvcr-mcp-smoke:test \
+          | node -e '
+            const fs = require("node:fs");
+            const lines = fs.readFileSync(0, "utf8").trim().split(/\r?\n/).filter(Boolean);
+            if (lines.length !== 3) { console.error("Expected 3 JSON-RPC responses, got", lines.length); process.exit(1); }
+            const [init, list, verify] = lines.map((l) => JSON.parse(l));
+            if (init.result?.serverInfo?.name !== "evalvcr") process.exit(1);
+            if (!Array.isArray(list.result?.tools) || list.result.tools.length !== 4) process.exit(1);
+            if (verify.result?.isError !== false || verify.result?.structuredContent?.valid !== true) process.exit(1);
+            console.log("MCP Docker smoke OK:", list.result.tools.map((t) => t.name).join(", "));
+          '
+
       - name: Log in to GitHub Container Registry
         if: steps.mode.outputs.should_push == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

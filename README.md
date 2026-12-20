@@ -13,6 +13,7 @@ Record LLM, Claude Agent SDK, OpenAI, Vercel AI SDK, and MCP (`stdio` + Streamab
 [![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-v0.6.0-2ea44f?logo=github)](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17957/badge)](https://www.bestpractices.dev/projects/17957)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/evalvcr/evalvcr/badge)](https://securityscorecards.dev/viewer/?uri=github.com/evalvcr/evalvcr)
+[![M8ven Verified](https://m8ven.ai/badge/mcp/evalvcr-evalvcr-2a9w6j?v=de8d15cbf537463a3e2723b5f6ee75c1&variant=verified)](https://m8ven.ai/mcp/evalvcr-evalvcr-2a9w6j?s=readme)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
 **[Documentation](https://evalvcr.mintlify.site)** · **[Interactive Playground](https://evalvcr.vercel.app)** · **[GitHub Marketplace](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval)** · **[npm](https://www.npmjs.com/package/evalvcr)** · **[PyPI](https://pypi.org/project/evalvcr/)** · **[Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr)** · **[Good First Issues](https://github.com/evalvcr/evalvcr/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**
@@ -231,6 +232,10 @@ Run via the official multi-arch (`linux/amd64`, `linux/arm64`) non-root containe
 docker run --rm -v "$(pwd):/workspace" evalvcr/evalvcr:latest run ./evals --mode strict
 # Or from GitHub Container Registry:
 docker run --rm -v "$(pwd):/workspace" ghcr.io/evalvcr/evalvcr:latest run ./evals --mode strict
+
+# Build and run the dedicated read-only MCP stdio container image:
+docker build -f Dockerfile.mcp -t evalvcr-mcp .
+docker run -i --rm -v "$(pwd):/workspace:ro" evalvcr-mcp
 ```
 
 Exit codes: `0` = passed, `1` = evaluation threshold / drift / `--fail-on` failure, `2` = invalid CLI usage, missing file, or malformed schema (concise error on `stderr`, no stack trace).
@@ -248,6 +253,7 @@ Exit codes: `0` = passed, `1` = evaluation threshold / drift / `--fail-on` failu
 | Playground | `@evalvcr/playground` (`apps/playground`) | [Live App](https://evalvcr.vercel.app) | Browser-isolated (`connect-src 'none'`) trace waterfall, drift diff, security findings, CSV/Markdown/SVG studio |
 | GitHub Action | `action.yml` (`action/`) | [Source](action.yml) | Composite action writing Step Summary, SARIF 2.1.0, outputs, and opt-in sticky PR comments |
 | Container | `Dockerfile` | [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr) | Multi-arch `node:22-alpine` non-root CLI image |
+| MCP Container | `Dockerfile.mcp` | [Source](Dockerfile.mcp) | Non-root `node:22-alpine` read-only MCP `stdio` server image (`mcp --root /workspace`) |
 
 ---
 

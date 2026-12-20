@@ -90,6 +90,13 @@ docker run --rm -v "$(pwd):/workspace" ghcr.io/evalvcr/evalvcr:latest \
   run ./evals --mode strict --format pretty
 ```
 
+To build a dedicated non-root container that defaults to the read-only MCP `stdio` server (`evalvcr mcp --root /workspace`):
+
+```bash
+docker build -f Dockerfile.mcp -t evalvcr-mcp .
+docker run -i --rm -v "$(pwd):/workspace:ro" evalvcr-mcp
+```
+
 ## Optional Neon PR-Branch Storage
 
 Local `evalvcr` runs require no database server (they default to `node:sqlite` on Node `22.5+` with automatic JSON fallback on Node 20, alongside Git-committed `.evalvcr.json` cassettes). For teams self-hosting evaluation run history and score regression tracking across pull requests, [`@evalvcr/storage-neon`](https://www.npmjs.com/package/@evalvcr/storage-neon) connects directly to [Neon](https://neon.com) Serverless Postgres over HTTPS with zero extra Postgres driver dependencies.

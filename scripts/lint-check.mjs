@@ -53,6 +53,7 @@ const NO_CONSOLE_LOG_ALLOWLIST = new Set([
 const JSON_FILES = [
   "package.json",
   "server.json",
+  "glama.json",
   "tsconfig.base.json",
   "packages/core/package.json",
   "packages/core/tsconfig.json",

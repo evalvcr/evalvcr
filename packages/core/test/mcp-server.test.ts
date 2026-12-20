@@ -1093,3 +1093,121 @@ describe("Official MCP Registry server.json manifest", () => {
     });
   });
 });
+
+describe("Glama MCP directory manifest and Dockerfile.mcp contract", () => {
+  it("keeps root glama.json compliant with https://glama.ai/mcp/schemas/server.json", () => {
+    const raw = JSON.parse(
+      readFileSync(join(repoRoot, "glama.json"), "utf8")
+    ) as Record<string, unknown>;
+
+    expect(Object.keys(raw).sort()).toEqual(["$schema", "maintainers"]);
+    expect(raw.$schema).toBe("https://glama.ai/mcp/schemas/server.json");
+    expect(Array.isArray(raw.maintainers)).toBe(true);
+
+    const maintainers = raw.maintainers as unknown[];
+    expect(maintainers.length).toBeGreaterThanOrEqual(1);
+    const seen = new Set<string>();
+    for (const handle of maintainers) {
+      expect(typeof handle).toBe("string");
+      expect(handle).toMatch(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/);
+      expect(seen.has(handle as string)).toBe(false);
+      seen.add(handle as string);
+    }
+    expect(seen.has("northgardtracker")).toBe(true);
+  });
+
+  it("ships a hardened non-root SHA-pinned Dockerfile.mcp defaulting to mcp --root /workspace", () => {
+    const cliDockerfile = readFileSync(join(repoRoot, "Dockerfile"), "utf8");
+    const mcpDockerfile = readFileSync(join(repoRoot, "Dockerfile.mcp"), "utf8");
+
+    const cliDigest = cliDockerfile.match(/node:22-alpine@(sha256:[a-f0-9]{64})/)?.[1];
+    expect(cliDigest).toBeDefined();
+
+    const fromLines = mcpDockerfile
+      .split(/\r?\n/)
+      .filter((line) => /^\s*FROM\s+/i.test(line));
+    expect(fromLines).toHaveLength(2);
+    for (const line of fromLines) {
+      expect(line).toContain(`node:22-alpine@${cliDigest}`);
+    }
+
+    expect(mcpDockerfile).toContain("RUN pnpm install --frozen-lockfile --ignore-scripts");
+    expect(mcpDockerfile).toContain("COPY packages/core/src packages/core/src/");
+    expect(mcpDockerfile).toContain("COPY packages/core/schemas packages/core/schemas/");
+    expect(mcpDockerfile).toContain("RUN pnpm --filter evalvcr build");
+    expect(mcpDockerfile).toContain(
+      "COPY --from=builder /build/packages/core/package.json ./packages/core/package.json"
+    );
+    expect(mcpDockerfile).toContain(
+      "COPY --from=builder /build/packages/core/dist ./packages/core/dist"
+    );
+    expect(mcpDockerfile).toContain(
+      "COPY --from=builder /build/packages/core/schemas ./packages/core/schemas"
+    );
+    expect(mcpDockerfile).toContain("USER evalvcr");
+    expect(mcpDockerfile).toContain("WORKDIR /workspace");
+    expect(mcpDockerfile).toContain('ENTRYPOINT ["node", "/app/packages/core/dist/cli.js"]');
+    expect(mcpDockerfile).toContain('CMD ["mcp", "--root", "/workspace"]');
+
+    // Root CLI Dockerfile must keep its default CLI help behavior intact.
+    expect(cliDockerfile).toContain('CMD ["--help"]');
+  });
+
+  it("answers initialize, ping, and tools/list cleanly on an empty workspace root over stdio", async () => {
+    const emptyWorkspace = makeTempDir();
+    const res = await runMcpChildProcess(
+      [
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: MCP_PROTOCOL_VERSION,
+            capabilities: {},
+            clientInfo: { name: "glama-inspector-sim", version: "1.0.0" },
+          },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "ping",
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/list",
+        }),
+      ],
+      { cwd: emptyWorkspace, args: ["--root", emptyWorkspace] }
+    );
+
+    expect(res.code).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdoutLines).toHaveLength(3);
+
+    const [initResp, pingResp, listResp] = res.stdoutLines.map(
+      (line) => JSON.parse(line) as McpJsonRpcResponse
+    );
+    expect(initResp.id).toBe(1);
+    expect(initResp.result).toMatchObject({
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: "evalvcr", version: EVALVCR_VERSION },
+    });
+    expect(pingResp).toEqual({ jsonrpc: "2.0", id: 2, result: {} });
+    const tools = (listResp.result as { tools: typeof EVALVCR_MCP_TOOLS }).tools;
+    expect(tools).toHaveLength(4);
+    for (const tool of tools) {
+      expect(tool.annotations).toEqual({
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+    }
+  });
+});

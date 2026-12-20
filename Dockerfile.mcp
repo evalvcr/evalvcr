@@ -1,0 +1,52 @@
+# Dockerfile.mcp
+# Multi-stage non-root container image for the read-only evalvcr MCP stdio server (node:22-alpine)
+
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS builder
+
+WORKDIR /build
+
+RUN corepack enable
+
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages/core/package.json packages/core/tsconfig.json packages/core/
+COPY packages/scorers/package.json packages/scorers/
+COPY packages/storage-neon/package.json packages/storage-neon/
+COPY apps/playground/package.json apps/playground/
+
+RUN pnpm install --frozen-lockfile --ignore-scripts
+
+COPY packages/core/src packages/core/src/
+COPY packages/core/schemas packages/core/schemas/
+
+RUN pnpm --filter evalvcr build
+
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS runtime
+
+LABEL org.opencontainers.image.title="evalvcr-mcp"
+LABEL org.opencontainers.image.description="Read-only local MCP stdio server for evalvcr VCR cassettes and evaluation reports"
+LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.source="https://github.com/evalvcr/evalvcr"
+LABEL org.opencontainers.image.documentation="https://evalvcr.mintlify.site/cli#evalvcr-mcp"
+LABEL org.opencontainers.image.url="https://evalvcr.vercel.app"
+
+RUN addgroup -S evalvcr && adduser -S -G evalvcr evalvcr
+
+WORKDIR /app
+
+COPY --from=builder /build/packages/core/package.json ./packages/core/package.json
+COPY --from=builder /build/packages/core/dist ./packages/core/dist
+COPY --from=builder /build/packages/core/schemas ./packages/core/schemas
+
+RUN ln -s /app/packages/core/dist/cli.js /usr/local/bin/evalvcr && \
+    chmod +x /app/packages/core/dist/cli.js && \
+    mkdir -p /workspace && \
+    find /app/packages/core/dist -type f \( -name "*.map" -o -name "*.d.ts" \) -delete && \
+    chown evalvcr:evalvcr /workspace
+
+USER evalvcr
+WORKDIR /workspace
+
+ENV NODE_ENV=production
+
+ENTRYPOINT ["node", "/app/packages/core/dist/cli.js"]
+CMD ["mcp", "--root", "/workspace"]

@@ -67,6 +67,13 @@ evalvcr mcp [--root <dir>]
 
 Exposes four read-only tools: `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports`.
 
+To run the MCP `stdio` server inside a dedicated non-root container mounted read-only over a workspace, build from `Dockerfile.mcp`:
+
+```bash
+docker build -f Dockerfile.mcp -t evalvcr-mcp .
+docker run -i --rm -v "$(pwd):/workspace:ro" evalvcr-mcp
+```
+
 ## `evalvcr migrate-evalite`
 
 Scan and migrate `evalite` suites to `evalvcr/evalite-compat` (or native `evalvcr` imports with `--native`).
