@@ -14,9 +14,8 @@ Record LLM, Claude Agent SDK, OpenAI, Vercel AI SDK, and MCP (`stdio` + Streamab
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17957/badge)](https://www.bestpractices.dev/projects/17957)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/evalvcr/evalvcr/badge)](https://securityscorecards.dev/viewer/?uri=github.com/evalvcr/evalvcr)
 [![M8ven Verified](https://m8ven.ai/badge/mcp/evalvcr-evalvcr-2a9w6j?v=de8d15cbf537463a3e2723b5f6ee75c1&variant=verified)](https://m8ven.ai/mcp/evalvcr-evalvcr-2a9w6j?s=readme)
-[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
-
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-evalvcr-evalvcr-3ee3d0f5/badge.svg)](https://www.tensorblock.co/mcp/servers/github-evalvcr-evalvcr-3ee3d0f5)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 
 **[Documentation](https://evalvcr.mintlify.site)** · **[Interactive Playground](https://evalvcr.vercel.app)** · **[GitHub Marketplace](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval)** · **[npm](https://www.npmjs.com/package/evalvcr)** · **[PyPI](https://pypi.org/project/evalvcr/)** · **[Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr)** · **[Good First Issues](https://github.com/evalvcr/evalvcr/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**
 
