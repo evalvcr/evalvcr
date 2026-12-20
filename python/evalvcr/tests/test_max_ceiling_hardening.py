@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 from typing import Any
 
@@ -318,10 +319,23 @@ class TestVerifyAndIntegrityHardening(unittest.TestCase):
             self.assertTrue(any("Invalid JSON" in i for i in nan_res["issues"]))
 
             deep_file = tmp_path / "deep.evalvcr.json"
-            deep_file.write_text("[" * 4000 + "]" * 4000, encoding="utf-8")
+            deep_file.write_text("[" * 25000 + "]" * 25000, encoding="utf-8")
             deep_res = verify_artifact_file(deep_file, tmp_path)
             self.assertFalse(deep_res["ok"])
-            self.assertTrue(any("Invalid JSON" in i for i in deep_res["issues"]))
+            self.assertTrue(
+                any(
+                    "Invalid JSON" in i or "Root JSON value must be an object" in i
+                    for i in deep_res["issues"]
+                ),
+                msg=deep_res["issues"],
+            )
+            with unittest.mock.patch(
+                "evalvcr.verify.json.loads",
+                side_effect=RecursionError("maximum recursion depth exceeded"),
+            ):
+                rec_res = verify_artifact_file(deep_file, tmp_path)
+                self.assertFalse(rec_res["ok"])
+                self.assertTrue(any("Invalid JSON" in i for i in rec_res["issues"]))
 
             # 6) Report findings: [null] returns clean issue without AttributeError,
             #    and scans all finding fields + suite case/trial fields
@@ -864,7 +878,7 @@ class TestReportDiffAndBudgetGatesCLI(unittest.TestCase):
             curr_file.write_text(json.dumps(small_drop_rep), encoding="utf-8")
             cas_file.write_text(json.dumps(_make_cassette()), encoding="utf-8")
             bad_utf8.write_bytes(b"\xff\xfe\xfd")
-            deep_json.write_text("[" * 4000 + "]" * 4000, encoding="utf-8")
+            deep_json.write_text("[" * 25000 + "]" * 25000, encoding="utf-8")
 
             # CLI Report v1 diff default -> exit 1 (regression)
             default_proc = _run_cli("diff", str(base_file), str(curr_file), "--json")

@@ -160,13 +160,13 @@ def _display_verify_path(file_path: Path, cwd: Path) -> str:
         return scrub_text(str(file_path).replace("\\", "/"))
 
 
-_MAX_REPORT_SECRET_ISSUES: int = 50
+_MAX_REPORT_REDACTION_ISSUES: int = 50
 
 
 def _collect_unscrubbed_paths(
     original: Any,
     scrubbed: Any,
-    max_issues: int = _MAX_REPORT_SECRET_ISSUES,
+    max_issues: int = _MAX_REPORT_REDACTION_ISSUES,
 ) -> tuple[list[str], bool]:
     paths: list[str] = []
     truncated = False
@@ -357,7 +357,7 @@ def verify_artifact_file(
                     )
                 if truncated:
                     issues.append(
-                        f"Additional unscrubbed secret or PII occurrences omitted (showing first {_MAX_REPORT_SECRET_ISSUES})"
+                        f"Additional unscrubbed secret or PII occurrences omitted (showing first {_MAX_REPORT_REDACTION_ISSUES})"
                     )
             elif scrub_res.redacted_count > 0:
                 issues.append(

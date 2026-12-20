@@ -248,7 +248,7 @@ def _ordinal_key(value: str) -> bytes:
 
 def _round_delta(value: float) -> int | float:
     rounded = math.floor(value * 1_000_000 + 0.5) / 1_000_000
-    if rounded == 0:
+    if not rounded:
         return 0
     if rounded.is_integer():
         return int(rounded)
@@ -259,10 +259,9 @@ def _format_fixed(value: int | float, digits: int = 4) -> str:
     num = float(value)
     if not math.isfinite(num):
         return str(num)
-    if num == 0.0:
-        num = 0.0
     quant = Decimal(10) ** -digits
-    return str(Decimal.from_float(num).quantize(quant, rounding=ROUND_HALF_UP))
+    dec = Decimal(0) if not num else Decimal.from_float(num)
+    return str(dec.quantize(quant, rounding=ROUND_HALF_UP))
 
 
 def _is_valid_rpc_id(value: Any) -> bool:

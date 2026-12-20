@@ -422,10 +422,9 @@ def _format_fixed(value: int | float, digits: int = 4) -> str:
     num = float(value)
     if not math.isfinite(num):
         return str(num)
-    if num == 0.0:
-        num = 0.0
     quant = Decimal(10) ** -digits
-    return str(Decimal.from_float(num).quantize(quant, rounding=ROUND_HALF_UP))
+    dec = Decimal(0) if not num else Decimal.from_float(num)
+    return str(dec.quantize(quant, rounding=ROUND_HALF_UP))
 
 
 def _format_signed_delta(value: int | float, digits: int = 4) -> str:

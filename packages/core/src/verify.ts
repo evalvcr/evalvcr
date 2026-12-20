@@ -157,7 +157,7 @@ function displayVerifyPath(filePath: string, cwd: string): string {
   return scrubText(filePath.replace(/\\/g, "/"));
 }
 
-const MAX_REPORT_SECRET_ISSUES = 50;
+const MAX_REPORT_REDACTION_ISSUES = 50;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -166,7 +166,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function collectUnscrubbedPaths(
   original: unknown,
   scrubbed: unknown,
-  maxIssues = MAX_REPORT_SECRET_ISSUES
+  maxIssues = MAX_REPORT_REDACTION_ISSUES
 ): { paths: string[]; truncated: boolean } {
   const paths: string[] = [];
   let truncated = false;
@@ -408,7 +408,7 @@ export function verifyArtifactFile(
         }
         if (truncated) {
           issues.push(
-            `Additional unscrubbed secret or PII occurrences omitted (showing first ${MAX_REPORT_SECRET_ISSUES})`
+            `Additional unscrubbed secret or PII occurrences omitted (showing first ${MAX_REPORT_REDACTION_ISSUES})`
           );
         }
       } else if (redactedCount > 0) {
