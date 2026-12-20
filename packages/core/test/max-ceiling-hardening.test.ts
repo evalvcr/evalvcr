@@ -422,4 +422,166 @@ describe("max-ceiling security, parity, chaos, and M8ven hardening", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("scans entire ReportV1 tree for secrets (runId, suite/case names, trial score reasons, keys) and flags null entries cleanly", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalvcr-r2-report-"));
+    try {
+      const tok = ["sk", "-ant-api03-", "1234567890abcdef1234567890"].join("");
+      const report = makeReport({
+        runId: `run-${tok}`,
+        suites: [
+          null as unknown as ReportV1["suites"][number],
+          {
+            name: `suite-${tok}`,
+            passed: false,
+            averageScore: 0,
+            durationMs: 1,
+            cases: [
+              null as unknown as ReportV1["suites"][number]["cases"][number],
+              {
+                name: `case-${tok}`,
+                passed: false,
+                averageScore: 0,
+                passRate: 0,
+                trials: [
+                  null as unknown as ReportV1["suites"][number]["cases"][number]["trials"][number],
+                  {
+                    trial: 1,
+                    passed: false,
+                    score: 0,
+                    durationMs: 1,
+                    scores: [
+                      {
+                        scorer: "regex",
+                        score: 0,
+                        passed: false,
+                        reason: `reason-${tok}`,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+      const filePath = join(dir, "leaky-nested-report.json");
+      writeFileSync(filePath, JSON.stringify(report), "utf8");
+      const verified = verifyArtifactFile(filePath, dir);
+      expect(verified.ok).toBe(false);
+      expect(JSON.stringify(verified)).not.toContain(tok);
+      for (const expected of [
+        "suites[0] must be an object",
+        "suites[1].cases[0] must be an object",
+        "suites[1].cases[1].trials[0] must be an object",
+        "runId contains unscrubbed secret or PII",
+        "suites[1].name contains unscrubbed secret or PII",
+        "suites[1].cases[1].name contains unscrubbed secret or PII",
+        "suites[1].cases[1].trials[1].scores[0].reason contains unscrubbed secret or PII",
+      ]) {
+        expect(verified.issues, `Missing issue: ${expected}`).toContain(expected);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects raw invalid UTF-8 bytes inside cassette JSON in verifyArtifactFile", () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalvcr-r2-utf8-"));
+    try {
+      const cleanJson = JSON.stringify(makeCleanCassette());
+      const marker = '"name":"clean-cassette"';
+      const idx = cleanJson.indexOf(marker);
+      expect(idx).toBeGreaterThan(-1);
+      const before = Buffer.from(cleanJson.slice(0, idx) + '"name":"a', "utf8");
+      const after = Buffer.from('b"' + cleanJson.slice(idx + marker.length), "utf8");
+      const rawBuf = Buffer.concat([before, Buffer.from([0xff]), after]);
+      const p = join(dir, "embedded-bad-utf8.evalvcr.json");
+      writeFileSync(p, rawBuf);
+      const res = verifyArtifactFile(p, dir);
+      expect(res.ok).toBe(false);
+      expect(res.issues.some((i) => i.includes("Failed to read file"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates diffReports programmatic budgets and matches ROUND_HALF_UP breach rounding", () => {
+    const base = makeReport({
+      summary: { ...makeReport().summary, passRate: 0.5025, totalCostUsd: 0.1 },
+    });
+    const curr = makeReport({
+      runId: "run-half-up",
+      summary: { ...makeReport().summary, passRate: 0.5, totalCostUsd: 0.20025 },
+    });
+
+    const diff = diffReports(base, curr, { maxCostIncreaseUsd: 0.0001 });
+    expect(diff.hasRegression).toBe(true);
+    expect(diff.budget?.breaches).toContain("Pass rate regressed by 0.3%");
+    expect(
+      diff.budget?.breaches.some((b) => b.includes("Total cost increased by $0.1003"))
+    ).toBe(true);
+
+    expect(() => diffReports(base, curr, { maxScoreDrop: -1 })).toThrow(RangeError);
+    expect(() => diffReports(base, curr, { maxScoreDrop: 1.5 })).toThrow(RangeError);
+    expect(() => diffReports(base, curr, { maxScoreDrop: Number.NaN })).toThrow(RangeError);
+    expect(() => diffReports(base, curr, { maxCostIncreaseUsd: -5 })).toThrow(RangeError);
+    expect(() =>
+      diffReports(base, curr, { failOnNewFinding: "critical" as unknown as "error" })
+    ).toThrow(RangeError);
+  });
+
+  it("bounds enqueueOversizedError under flood and rejects trailing-space final path segments on Windows", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalvcr-r2-mcp-"));
+    try {
+      writeFileSync(join(dir, "a.evalvcr.json"), JSON.stringify(makeCleanCassette()), "utf8");
+      const srv = createMcpServer({ rootDir: dir });
+
+      if (process.platform === "win32") {
+        for (const badPath of ["a.evalvcr.json ", "sub /a.evalvcr.json", "a.evalvcr.json."]) {
+          const resp = await srv.handleMessage({
+            jsonrpc: "2.0",
+            id: badPath,
+            method: "tools/call",
+            params: { name: "evalvcr_inspect_cassette", arguments: { path: badPath } },
+          });
+          expect(resp?.error?.code, `Expected -32602 for ${JSON.stringify(badPath)}`).toBe(-32602);
+        }
+        const travResp = await srv.handleMessage({
+          jsonrpc: "2.0",
+          id: "trav",
+          method: "tools/call",
+          params: { name: "evalvcr_inspect_cassette", arguments: { path: "../outside.evalvcr.json" } },
+        });
+        expect(travResp?.error?.code).toBe(-32602);
+        expect(travResp?.error?.message).toContain("path traversal");
+      }
+
+      // Flood >300 oversized lines in a single chunk and verify bounded queue rejection (-32603)
+      const inp = new PassThrough();
+      const out = new PassThrough();
+      const chunks: string[] = [];
+      out.on("data", (c) => chunks.push(c.toString("utf8")));
+      const handle = startMcpStdioServer({
+        rootDir: dir,
+        input: inp,
+        output: out,
+        maxMessageBytes: 64,
+      });
+      const bigLine = "x".repeat(128) + "\n";
+      inp.write(bigLine.repeat(300));
+      inp.end();
+      await handle.done;
+      const responses = chunks
+        .join("")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { error?: { code: number; message: string } });
+      expect(responses).toHaveLength(300);
+      expect(responses.some((r) => r.error?.code === -32603)).toBe(true);
+      expect(responses.some((r) => r.error?.code === -32600)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

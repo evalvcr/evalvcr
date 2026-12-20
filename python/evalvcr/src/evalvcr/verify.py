@@ -160,6 +160,57 @@ def _display_verify_path(file_path: Path, cwd: Path) -> str:
         return scrub_text(str(file_path).replace("\\", "/"))
 
 
+_MAX_REPORT_SECRET_ISSUES: int = 50
+
+
+def _collect_unscrubbed_paths(
+    original: Any,
+    scrubbed: Any,
+    max_issues: int = _MAX_REPORT_SECRET_ISSUES,
+) -> tuple[list[str], bool]:
+    paths: list[str] = []
+    truncated = False
+    stack: list[tuple[Any, Any, str]] = [(original, scrubbed, "")]
+
+    while stack:
+        orig, clean, path = stack.pop()
+        if type(orig) is type(clean) and orig == clean:
+            continue
+
+        if isinstance(orig, list) and isinstance(clean, list):
+            if len(orig) != len(clean):
+                if len(paths) >= max_issues:
+                    truncated = True
+                    break
+                paths.append(scrub_text(path or "report"))
+                continue
+            for idx in range(len(orig) - 1, -1, -1):
+                child_path = f"{path}[{idx}]" if path else f"[{idx}]"
+                stack.append((orig[idx], clean[idx], child_path))
+            continue
+
+        if isinstance(orig, dict) and isinstance(clean, dict):
+            keys = list(orig.keys())
+            for idx in range(len(keys) - 1, -1, -1):
+                key = keys[idx]
+                key_str = str(key)
+                child_path = f"{path}.{key_str}" if path else key_str
+                if scrub_text(key_str) != key_str:
+                    if len(paths) >= max_issues:
+                        truncated = True
+                        break
+                    paths.append(scrub_text(child_path))
+                stack.append((orig[key], clean.get(key), child_path))
+            continue
+
+        if len(paths) >= max_issues:
+            truncated = True
+            break
+        paths.append(scrub_text(path or "report"))
+
+    return paths, truncated
+
+
 def verify_artifact_file(
     file_path: str | Path,
     cwd: str | Path | None = None,
@@ -266,40 +317,52 @@ def verify_artifact_file(
             for idx, finding in enumerate(validated.data.get("findings", [])):
                 if not isinstance(finding, dict):
                     issues.append(f"findings[{idx}] must be an object")
-                    continue
-                for field in ("evidence", "message", "remediation", "file", "suite", "caseName"):
-                    val = finding.get(field)
-                    if isinstance(val, str) and scrub_text(val) != val:
-                        issues.append(
-                            f"findings[{idx}].{field} contains unscrubbed secret or PII"
-                        )
             for s_idx, suite in enumerate(validated.data.get("suites", [])):
                 if not isinstance(suite, dict):
+                    issues.append(f"suites[{s_idx}] must be an object")
                     continue
                 cases = suite.get("cases")
                 if not isinstance(cases, list):
                     continue
                 for c_idx, tc in enumerate(cases):
                     if not isinstance(tc, dict):
+                        issues.append(f"suites[{s_idx}].cases[{c_idx}] must be an object")
                         continue
-                    for field in ("output", "input", "expected"):
-                        if field in tc and tc[field] is not None:
-                            if scrub_value_detailed(tc[field]).redacted_count > 0:
-                                issues.append(
-                                    f"suites[{s_idx}].cases[{c_idx}].{field} contains unscrubbed secret or PII"
-                                )
                     trials = tc.get("trials")
                     if not isinstance(trials, list):
                         continue
                     for t_idx, tr in enumerate(trials):
                         if not isinstance(tr, dict):
+                            issues.append(
+                                f"suites[{s_idx}].cases[{c_idx}].trials[{t_idx}] must be an object"
+                            )
                             continue
-                        for field in ("output", "error"):
-                            if field in tr and tr[field] is not None:
-                                if scrub_value_detailed(tr[field]).redacted_count > 0:
-                                    issues.append(
-                                        f"suites[{s_idx}].cases[{c_idx}].trials[{t_idx}].{field} contains unscrubbed secret or PII"
-                                    )
+                        scores = tr.get("scores")
+                        if not isinstance(scores, list):
+                            continue
+                        for sc_idx, sc in enumerate(scores):
+                            if not isinstance(sc, dict):
+                                issues.append(
+                                    f"suites[{s_idx}].cases[{c_idx}].trials[{t_idx}].scores[{sc_idx}] must be an object"
+                                )
+
+            scrub_res = scrub_value_detailed(validated.data)
+            unscrubbed_paths, truncated = _collect_unscrubbed_paths(
+                validated.data, scrub_res.value
+            )
+            if unscrubbed_paths:
+                for path_str in unscrubbed_paths:
+                    issues.append(
+                        f"{path_str} contains unscrubbed secret or PII"
+                    )
+                if truncated:
+                    issues.append(
+                        f"Additional unscrubbed secret or PII occurrences omitted (showing first {_MAX_REPORT_SECRET_ISSUES})"
+                    )
+            elif scrub_res.redacted_count > 0:
+                issues.append(
+                    f"Report contains unscrubbed secret or PII ({scrub_res.redacted_count} redaction(s))"
+                )
 
         return {
             "file": display,

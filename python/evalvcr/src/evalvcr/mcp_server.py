@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import codecs
 import copy
+from decimal import Decimal, ROUND_HALF_UP
 import io
 import json
 import math
@@ -254,6 +255,16 @@ def _round_delta(value: float) -> int | float:
     return rounded
 
 
+def _format_fixed(value: int | float, digits: int = 4) -> str:
+    num = float(value)
+    if not math.isfinite(num):
+        return str(num)
+    if num == 0.0:
+        num = 0.0
+    quant = Decimal(10) ** -digits
+    return str(Decimal.from_float(num).quantize(quant, rounding=ROUND_HALF_UP))
+
+
 def _is_valid_rpc_id(value: Any) -> bool:
     if value is None or isinstance(value, str):
         return True
@@ -398,16 +409,22 @@ def _validate_and_resolve_path(
             f'Invalid parameter "{field_name}": path traversal ("..") is not allowed.',
         )
     if sys.platform == "win32":
-        for idx, seg in enumerate(segments):
+        raw_segments = _PATH_SEP_SPLIT_RE.split(raw_value)
+        for idx, seg in enumerate(raw_segments):
             if idx == 0 and has_windows_drive:
                 continue
-            if seg in ("", "."):
+            if seg in ("", ".", ".."):
                 continue
             if seg.endswith(".") or seg.endswith(" "):
                 raise McpRpcError(
                     JSONRPC_INVALID_PARAMS,
                     f'Invalid parameter "{field_name}": trailing dots or spaces in path segments are not allowed on Windows.',
                 )
+        for idx, seg in enumerate(segments):
+            if idx == 0 and has_windows_drive:
+                continue
+            if seg in ("", "."):
+                continue
             if _WINDOWS_DEVICE_RE.match(seg):
                 raise McpRpcError(
                     JSONRPC_INVALID_PARAMS,
@@ -1197,7 +1214,7 @@ def diff_reports(
             )
             if score_drop > max_score_drop:
                 breaches.append(
-                    f"Average score dropped by {float(score_drop):.4f} (max allowed: {max_score_drop:.4f})"
+                    f"Average score dropped by {_format_fixed(score_drop, 4)} (max allowed: {_format_fixed(max_score_drop, 4)})"
                 )
             if current["status"] == "error" and baseline["status"] != "error":
                 breaches.append(
@@ -1210,11 +1227,11 @@ def diff_reports(
                 )
             if average_score_delta < 0:
                 breaches.append(
-                    f"Average score regressed by {abs(float(average_score_delta)):.4f}"
+                    f"Average score regressed by {_format_fixed(abs(float(average_score_delta)), 4)}"
                 )
             if pass_rate_delta < 0:
                 breaches.append(
-                    f"Pass rate regressed by {abs(float(pass_rate_delta)) * 100:.1f}%"
+                    f"Pass rate regressed by {_format_fixed(abs(float(pass_rate_delta)) * 100, 1)}%"
                 )
             if len(regressions) > 0:
                 breaches.append(f"{len(regressions)} regressed case(s) detected")
@@ -1222,7 +1239,7 @@ def diff_reports(
         if max_cost_increase_usd is not None:
             if total_cost_usd_delta > max_cost_increase_usd:
                 breaches.append(
-                    f"Total cost increased by ${float(total_cost_usd_delta):.4f} (max allowed: ${max_cost_increase_usd:.4f})"
+                    f"Total cost increased by ${_format_fixed(total_cost_usd_delta, 4)} (max allowed: ${_format_fixed(max_cost_increase_usd, 4)})"
                 )
 
         finding_gate = (

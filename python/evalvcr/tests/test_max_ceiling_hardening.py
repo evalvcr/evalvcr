@@ -936,6 +936,115 @@ class TestReportDiffAndBudgetGatesCLI(unittest.TestCase):
             self.assertEqual(uni_proc.returncode, 0, msg=uni_proc.stderr.decode("utf-8", errors="replace"))
             self.assertIn("run-tieng-viet-", uni_proc.stdout.decode("utf-8", errors="replace"))
 
+    def test_r2_audit_regression_locks(self) -> None:
+        # 1) Full ReportV1 secret scan (runId, suites[].name, cases[].name, trials[].scores[].reason)
+        #    plus null structural entries in suites/cases/trials
+        tok = "sk" + "-ant-api03-" + "1234567890abcdef1234567890"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            nested_report = _make_report(run_id=f"run-{tok}")
+            nested_report["suites"] = [
+                None,
+                {
+                    "name": f"suite-{tok}",
+                    "passed": False,
+                    "averageScore": 0,
+                    "durationMs": 1,
+                    "cases": [
+                        None,
+                        {
+                            "name": f"case-{tok}",
+                            "passed": False,
+                            "averageScore": 0,
+                            "passRate": 0,
+                            "trials": [
+                                None,
+                                {
+                                    "trial": 1,
+                                    "passed": False,
+                                    "score": 0,
+                                    "durationMs": 1,
+                                    "scores": [
+                                        {
+                                            "scorer": "regex",
+                                            "score": 0,
+                                            "passed": False,
+                                            "reason": f"reason-{tok}",
+                                        }
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ]
+            rep_file = tmp_path / "nested-leaky-report.json"
+            rep_file.write_text(json.dumps(nested_report), encoding="utf-8")
+            ver = verify_artifact_file(rep_file, tmp_path)
+            self.assertFalse(ver["ok"])
+            self.assertNotIn(tok, json.dumps(ver))
+            for expected in (
+                "suites[0] must be an object",
+                "suites[1].cases[0] must be an object",
+                "suites[1].cases[1].trials[0] must be an object",
+                "runId contains unscrubbed secret or PII",
+                "suites[1].name contains unscrubbed secret or PII",
+                "suites[1].cases[1].name contains unscrubbed secret or PII",
+                "suites[1].cases[1].trials[1].scores[0].reason contains unscrubbed secret or PII",
+            ):
+                self.assertIn(expected, ver["issues"])
+
+            # 2) Embedded raw 0xff byte inside cassette JSON rejected cleanly
+            clean_json = json.dumps(_make_cassette())
+            marker = '"name": "hardening-test"'
+            idx = clean_json.index(marker)
+            bad_bytes = (
+                clean_json[:idx].encode("utf-8")
+                + b'"name": "a\xffb"'
+                + clean_json[idx + len(marker) :].encode("utf-8")
+            )
+            bad_utf8_cas = tmp_path / "embedded-utf8.evalvcr.json"
+            bad_utf8_cas.write_bytes(bad_bytes)
+            utf8_ver = verify_artifact_file(bad_utf8_cas, tmp_path)
+            self.assertFalse(utf8_ver["ok"])
+            self.assertTrue(any("Failed to read file" in i for i in utf8_ver["issues"]))
+
+            # 3) Windows raw trailing-space on final segment returns -32602
+            if sys.platform == "win32":
+                (tmp_path / "a.evalvcr.json").write_text(
+                    json.dumps(_make_cassette()), encoding="utf-8"
+                )
+                srv = create_mcp_server(root_dir=tmp_path)
+                for bad_path in ("a.evalvcr.json ", "sub /a.evalvcr.json", "a.evalvcr.json."):
+                    resp = srv.handle_message(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": bad_path,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "evalvcr_inspect_cassette",
+                                "arguments": {"path": bad_path},
+                            },
+                        }
+                    )
+                    self.assertIsNotNone(resp)
+                    self.assertEqual(resp["error"]["code"], -32602, msg=f"path={bad_path!r} resp={resp}")
+
+        # 4) ROUND_HALF_UP breach rounding parity with JS .toFixed()
+        base_half = _make_report(run_id="base-half")
+        base_half["summary"]["passRate"] = 0.5025
+        base_half["summary"]["totalCostUsd"] = 0.1
+        curr_half = _make_report(run_id="curr-half")
+        curr_half["summary"]["passRate"] = 0.5
+        curr_half["summary"]["totalCostUsd"] = 0.20025
+        half_diff = diff_reports(base_half, curr_half, max_cost_increase_usd=0.0001)
+        self.assertTrue(half_diff["hasRegression"])
+        self.assertIn("Pass rate regressed by 0.3%", half_diff["budget"]["breaches"])
+        self.assertTrue(
+            any("Total cost increased by $0.1003" in b for b in half_diff["budget"]["breaches"]),
+            msg=half_diff["budget"]["breaches"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

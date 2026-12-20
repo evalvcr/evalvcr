@@ -340,6 +340,18 @@ function writeOutput(
   process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
 }
 
+function readUtf8Strict(absPath: string, rawPath: string): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true })
+      .decode(readFileSync(absPath))
+      .replace(/^\uFEFF/, "");
+  } catch (err) {
+    throw new EvalVCRInputError(
+      `Failed to read UTF-8 file "${rawPath}": ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
 function readJsonFileStrict(rawPath: string): unknown {
   const abs = resolve(rawPath);
   if (!existsSync(abs)) {
@@ -348,7 +360,7 @@ function readJsonFileStrict(rawPath: string): unknown {
   if (statSync(abs).isDirectory()) {
     throw new EvalVCRInputError(`Expected a file but got directory: ${rawPath}`);
   }
-  const content = readFileSync(abs, "utf8").replace(/^\uFEFF/, "");
+  const content = readUtf8Strict(abs, rawPath);
   try {
     return JSON.parse(content) as unknown;
   } catch (err) {
@@ -920,8 +932,11 @@ function handleScrub(
   for (const file of files) {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as unknown;
+      parsed = JSON.parse(readUtf8Strict(file, file)) as unknown;
     } catch (err) {
+      if (err instanceof EvalVCRInputError) {
+        throw err;
+      }
       throw new EvalVCRInputError(
         `Malformed JSON in "${file}": ${err instanceof Error ? err.message : String(err)}`
       );

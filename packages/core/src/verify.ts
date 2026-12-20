@@ -157,6 +157,75 @@ function displayVerifyPath(filePath: string, cwd: string): string {
   return scrubText(filePath.replace(/\\/g, "/"));
 }
 
+const MAX_REPORT_SECRET_ISSUES = 50;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function collectUnscrubbedPaths(
+  original: unknown,
+  scrubbed: unknown,
+  maxIssues = MAX_REPORT_SECRET_ISSUES
+): { paths: string[]; truncated: boolean } {
+  const paths: string[] = [];
+  let truncated = false;
+  const stack: Array<[unknown, unknown, string]> = [[original, scrubbed, ""]];
+
+  while (stack.length > 0) {
+    const [orig, clean, path] = stack.pop()!;
+    if (Object.is(orig, clean)) {
+      continue;
+    }
+
+    const origIsArr = Array.isArray(orig);
+    const cleanIsArr = Array.isArray(clean);
+    const origIsObj = isPlainObject(orig);
+    const cleanIsObj = isPlainObject(clean);
+
+    if (origIsArr && cleanIsArr) {
+      if (orig.length !== clean.length) {
+        if (paths.length >= maxIssues) {
+          truncated = true;
+          break;
+        }
+        paths.push(scrubText(path || "report"));
+        continue;
+      }
+      for (let i = orig.length - 1; i >= 0; i -= 1) {
+        const childPath = path ? `${path}[${i}]` : `[${i}]`;
+        stack.push([orig[i], clean[i], childPath]);
+      }
+      continue;
+    }
+
+    if (origIsObj && cleanIsObj) {
+      const keys = Object.keys(orig);
+      for (let i = keys.length - 1; i >= 0; i -= 1) {
+        const key = keys[i]!;
+        const childPath = path ? `${path}.${key}` : key;
+        if (scrubText(key) !== key) {
+          if (paths.length >= maxIssues) {
+            truncated = true;
+            break;
+          }
+          paths.push(scrubText(childPath));
+        }
+        stack.push([orig[key], clean[key], childPath]);
+      }
+      continue;
+    }
+
+    if (paths.length >= maxIssues) {
+      truncated = true;
+      break;
+    }
+    paths.push(scrubText(path || "report"));
+  }
+
+  return { paths, truncated };
+}
+
 export function verifyArtifactFile(
   filePath: string,
   cwd = process.cwd()
@@ -164,7 +233,10 @@ export function verifyArtifactFile(
   const display = displayVerifyPath(filePath, cwd);
   let rawText: string;
   try {
-    rawText = readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
+    const rawBytes = readFileSync(filePath);
+    rawText = new TextDecoder("utf-8", { fatal: true })
+      .decode(rawBytes)
+      .replace(/^\uFEFF/, "");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return {
@@ -287,46 +359,63 @@ export function verifyArtifactFile(
 
     if (validated.valid) {
       validated.data.findings.forEach((finding, idx) => {
-        if (!finding || typeof finding !== "object" || Array.isArray(finding)) {
+        if (!isPlainObject(finding)) {
           issues.push(`findings[${idx}] must be an object`);
-          return;
-        }
-        for (const field of ["evidence", "message", "remediation", "file", "suite", "caseName"] as const) {
-          const val = finding[field];
-          if (typeof val === "string" && scrubText(val) !== val) {
-            issues.push(
-              `findings[${idx}].${field} contains unscrubbed secret or PII`
-            );
-          }
         }
       });
       validated.data.suites.forEach((suite, sIdx) => {
-        if (!suite || typeof suite !== "object") return;
+        if (!isPlainObject(suite)) {
+          issues.push(`suites[${sIdx}] must be an object`);
+          return;
+        }
         const cases = Array.isArray(suite.cases) ? suite.cases : [];
         cases.forEach((tc, cIdx) => {
-          if (!tc || typeof tc !== "object") return;
-          const tcRec = tc as unknown as Record<string, unknown>;
-          for (const field of ["output", "input", "expected"] as const) {
-            if (tcRec[field] !== undefined && scrubValueDetailed(tcRec[field]).redactedCount > 0) {
-              issues.push(
-                `suites[${sIdx}].cases[${cIdx}].${field} contains unscrubbed secret or PII`
-              );
-            }
+          if (!isPlainObject(tc)) {
+            issues.push(`suites[${sIdx}].cases[${cIdx}] must be an object`);
+            return;
           }
+          const tcRec = tc as Record<string, unknown>;
           const trials = Array.isArray(tcRec.trials) ? tcRec.trials : [];
           trials.forEach((tr, tIdx) => {
-            if (!tr || typeof tr !== "object") return;
-            const trRec = tr as Record<string, unknown>;
-            for (const field of ["output", "error"] as const) {
-              if (trRec[field] !== undefined && scrubValueDetailed(trRec[field]).redactedCount > 0) {
+            if (!isPlainObject(tr)) {
+              issues.push(
+                `suites[${sIdx}].cases[${cIdx}].trials[${tIdx}] must be an object`
+              );
+              return;
+            }
+            const scores = Array.isArray(tr.scores) ? tr.scores : [];
+            scores.forEach((sc, scIdx) => {
+              if (!isPlainObject(sc)) {
                 issues.push(
-                  `suites[${sIdx}].cases[${cIdx}].trials[${tIdx}].${field} contains unscrubbed secret or PII`
+                  `suites[${sIdx}].cases[${cIdx}].trials[${tIdx}].scores[${scIdx}] must be an object`
                 );
               }
-            }
+            });
           });
         });
       });
+
+      const { value: scrubbedReport, redactedCount } = scrubValueDetailed(
+        validated.data
+      );
+      const { paths, truncated } = collectUnscrubbedPaths(
+        validated.data,
+        scrubbedReport
+      );
+      if (paths.length > 0) {
+        for (const p of paths) {
+          issues.push(`${p} contains unscrubbed secret or PII`);
+        }
+        if (truncated) {
+          issues.push(
+            `Additional unscrubbed secret or PII occurrences omitted (showing first ${MAX_REPORT_SECRET_ISSUES})`
+          );
+        }
+      } else if (redactedCount > 0) {
+        issues.push(
+          `Report contains unscrubbed secret or PII (${redactedCount} redaction(s))`
+        );
+      }
     }
 
     return {

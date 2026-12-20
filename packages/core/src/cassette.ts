@@ -492,7 +492,9 @@ export class VCREngine implements VCRController {
       return;
     }
 
-    const rawText = readFileSync(this.cassettePath, "utf8").replace(/^\uFEFF/, "");
+    const rawText = new TextDecoder("utf-8", { fatal: true })
+      .decode(readFileSync(this.cassettePath))
+      .replace(/^\uFEFF/, "");
     const parsed: unknown = JSON.parse(rawText);
     const validated = validateCassetteV1(parsed);
     if (!validated.valid) {

@@ -411,7 +411,8 @@ function compareOrdinal(a: string, b: string): number {
 }
 
 function roundDelta(value: number): number {
-  return Math.round(value * 1_000_000) / 1_000_000;
+  const rounded = Math.round(value * 1_000_000) / 1_000_000;
+  return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 function isValidRpcId(value: unknown): value is McpJsonRpcId {
@@ -577,17 +578,23 @@ function validateAndResolvePath(
     );
   }
   if (process.platform === "win32") {
-    const winDeviceRe = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
-    for (let idx = 0; idx < segments.length; idx += 1) {
-      const seg = segments[idx] ?? "";
+    const rawSegments = rawValue.split(/[\\/]/);
+    for (let idx = 0; idx < rawSegments.length; idx += 1) {
+      const seg = rawSegments[idx] ?? "";
       if (idx === 0 && hasWindowsDrive) continue;
-      if (seg === "" || seg === ".") continue;
+      if (seg === "" || seg === "." || seg === "..") continue;
       if (seg.endsWith(".") || seg.endsWith(" ")) {
         throw new McpRpcError(
           JSONRPC_INVALID_PARAMS,
           `Invalid parameter "${fieldName}": trailing dots or spaces in path segments are not allowed on Windows.`
         );
       }
+    }
+    const winDeviceRe = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+    for (let idx = 0; idx < segments.length; idx += 1) {
+      const seg = segments[idx] ?? "";
+      if (idx === 0 && hasWindowsDrive) continue;
+      if (seg === "" || seg === ".") continue;
       if (winDeviceRe.test(seg)) {
         throw new McpRpcError(
           JSONRPC_INVALID_PARAMS,
@@ -1224,6 +1231,50 @@ export function diffReports(
   current: ReportV1,
   budgetOptions?: ReportDiffBudgetOptions
 ): ReportDiffV1 {
+  let normalizedFindingGate: ReportDiffFindingGate | undefined;
+  if (budgetOptions !== undefined) {
+    if (budgetOptions.maxScoreDrop !== undefined) {
+      if (
+        typeof budgetOptions.maxScoreDrop !== "number" ||
+        !Number.isFinite(budgetOptions.maxScoreDrop) ||
+        budgetOptions.maxScoreDrop < 0 ||
+        budgetOptions.maxScoreDrop > 1
+      ) {
+        throw new RangeError(
+          `Invalid maxScoreDrop: expected finite number in 0..1, got ${String(budgetOptions.maxScoreDrop)}`
+        );
+      }
+    }
+    if (budgetOptions.maxCostIncreaseUsd !== undefined) {
+      if (
+        typeof budgetOptions.maxCostIncreaseUsd !== "number" ||
+        !Number.isFinite(budgetOptions.maxCostIncreaseUsd) ||
+        budgetOptions.maxCostIncreaseUsd < 0
+      ) {
+        throw new RangeError(
+          `Invalid maxCostIncreaseUsd: expected finite number >= 0, got ${String(budgetOptions.maxCostIncreaseUsd)}`
+        );
+      }
+    }
+    if (budgetOptions.failOnNewFinding !== undefined) {
+      const rawGate =
+        typeof budgetOptions.failOnNewFinding === "string"
+          ? budgetOptions.failOnNewFinding.toLowerCase()
+          : "";
+      if (
+        rawGate !== "error" &&
+        rawGate !== "warning" &&
+        rawGate !== "info" &&
+        rawGate !== "off"
+      ) {
+        throw new RangeError(
+          `Invalid failOnNewFinding: expected error|warning|info|off, got ${String(budgetOptions.failOnNewFinding)}`
+        );
+      }
+      normalizedFindingGate = rawGate;
+    }
+  }
+
   const baseCases = indexReportCases(baseline);
   const currCases = indexReportCases(current);
 
@@ -1416,7 +1467,7 @@ export function diffReports(
     }
 
     const findingGate: ReportDiffFindingGate =
-      budgetOptions.failOnNewFinding ?? "warning";
+      normalizedFindingGate ?? "warning";
     if (findingGate !== "off") {
       const matchingNew = newFindings.filter((f) => {
         if (findingGate === "error") return f.severity === "error";
@@ -1445,8 +1496,8 @@ export function diffReports(
       ...(budgetOptions.maxCostIncreaseUsd !== undefined
         ? { maxCostIncreaseUsd: budgetOptions.maxCostIncreaseUsd }
         : {}),
-      ...(budgetOptions.failOnNewFinding !== undefined
-        ? { failOnNewFinding: budgetOptions.failOnNewFinding }
+      ...(normalizedFindingGate !== undefined
+        ? { failOnNewFinding: normalizedFindingGate }
         : {}),
     };
     hasRegression = !budget.passed;
@@ -1885,7 +1936,8 @@ export function startMcpStdioServer(
   let queuedCount = 0;
   let pausedForBackpressure = false;
 
-  const enqueueLine = (line: string): void => {
+  const enqueueTask = (task: () => Promise<void> | void): void => {
+    if (closed) return;
     if (queuedCount >= MAX_QUEUED_MESSAGES) {
       writeLine(
         JSON.stringify(
@@ -1910,10 +1962,7 @@ export function startMcpStdioServer(
     queue = queue.then(async () => {
       try {
         if (closed) return;
-        const serialized = await server.handleLine(line);
-        if (serialized !== null) {
-          writeLine(serialized);
-        }
+        await task();
       } finally {
         queuedCount = Math.max(0, queuedCount - 1);
         if (
@@ -1930,9 +1979,17 @@ export function startMcpStdioServer(
     });
   };
 
+  const enqueueLine = (line: string): void => {
+    enqueueTask(async () => {
+      const serialized = await server.handleLine(line);
+      if (serialized !== null) {
+        writeLine(serialized);
+      }
+    });
+  };
+
   const enqueueOversizedError = (): void => {
-    queue = queue.then(() => {
-      if (closed) return;
+    enqueueTask(() => {
       const errResp = makeRpcError(
         null,
         JSONRPC_INVALID_REQUEST,
