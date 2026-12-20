@@ -291,24 +291,29 @@ const READ_ONLY_ANNOTATIONS: McpToolAnnotations = {
   openWorldHint: false,
 };
 
+function singlePathInputSchema(pathDescription: string): McpToolDefinition["inputSchema"] {
+  return {
+    type: "object",
+    properties: {
+      path: {
+        type: "string",
+        description: pathDescription,
+      },
+    },
+    required: ["path"],
+    additionalProperties: false,
+  };
+}
+
 export const EVALVCR_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "evalvcr_inspect_cassette",
     title: "Inspect Cassette",
     description:
       "Read a single local evalvcr Cassette v1 (.evalvcr.json) file and return its schema metadata, runtime info, interaction summaries, SHA-256 fingerprints, and scrubbing status. Use this to explore what interactions a cassette contains; use evalvcr_verify_cassette to validate integrity/schema compliance or evalvcr_scrub_check to scan directories for leaks. Read-only, makes no network calls, and only reads files inside the configured workspace root.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: {
-          type: "string",
-          description:
-            "Relative or workspace-contained path to a single local Cassette v1 (.evalvcr.json) file.",
-        },
-      },
-      required: ["path"],
-      additionalProperties: false,
-    },
+    inputSchema: singlePathInputSchema(
+      "Relative or workspace-contained path to a single local Cassette v1 (.evalvcr.json) file."
+    ),
     annotations: READ_ONLY_ANNOTATIONS,
   },
   {
@@ -316,18 +321,9 @@ export const EVALVCR_MCP_TOOLS: readonly McpToolDefinition[] = [
     title: "Verify Cassette",
     description:
       "Verify a single local evalvcr Cassette v1 (.evalvcr.json) file against Cassette v1 schema rules, RFC 8785 canonical SHA-256 fingerprint integrity, and secret/PII scrubbing status, returning structured pass/fail diagnostics. Use this before trusting or replaying a cassette in CI; use evalvcr_inspect_cassette for metadata summaries or evalvcr_scrub_check to audit an entire directory. Read-only, makes no network calls, and rejects paths outside the configured workspace root.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: {
-          type: "string",
-          description:
-            "Relative or workspace-contained path to a single local Cassette v1 (.evalvcr.json) file to validate.",
-        },
-      },
-      required: ["path"],
-      additionalProperties: false,
-    },
+    inputSchema: singlePathInputSchema(
+      "Relative or workspace-contained path to a single local Cassette v1 (.evalvcr.json) file to validate."
+    ),
     annotations: READ_ONLY_ANNOTATIONS,
   },
   {
@@ -335,18 +331,9 @@ export const EVALVCR_MCP_TOOLS: readonly McpToolDefinition[] = [
     title: "Scrub Check",
     description:
       "Audit a local Cassette v1 file or recursively scan a directory of .evalvcr.json cassettes for unscrubbed secrets, PII, or unnormalized redactions without modifying any file on disk. Use this for pre-commit or PR secret-hygiene audits across cassette folders; use evalvcr_verify_cassette to check schema and SHA-256 fingerprint integrity on a single file. Read-only, makes no network calls, and skips symlinks or paths outside the configured workspace root.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: {
-          type: "string",
-          description:
-            "Relative or workspace-contained path to a local Cassette v1 file or directory containing .evalvcr.json cassettes.",
-        },
-      },
-      required: ["path"],
-      additionalProperties: false,
-    },
+    inputSchema: singlePathInputSchema(
+      "Relative or workspace-contained path to a local Cassette v1 file or directory containing .evalvcr.json cassettes."
+    ),
     annotations: READ_ONLY_ANNOTATIONS,
   },
   {
