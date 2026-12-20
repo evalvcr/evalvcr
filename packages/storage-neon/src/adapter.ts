@@ -97,6 +97,7 @@ export function createHttpSqlExecutor(options: NeonHttpExecutorOptions): SqlExec
       try {
         response = await fetchFn(endpoint, {
           method: "POST",
+          redirect: "error",
           headers: {
             "Content-Type": "application/json",
             "Neon-Connection-String": options.connectionString,
@@ -116,7 +117,13 @@ export function createHttpSqlExecutor(options: NeonHttpExecutorOptions): SqlExec
           `Neon HTTP SQL error (${response.status}): ${scrubText(text || response.statusText)}`
         );
       }
-      const payload = await response.json();
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Neon HTTP SQL error: invalid JSON response (${scrubText(msg)})`);
+      }
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
         throw new Error("Neon HTTP SQL error: malformed JSON response envelope");
       }

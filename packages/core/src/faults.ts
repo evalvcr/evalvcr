@@ -13,6 +13,7 @@ import type {
 
 export const DEFAULT_FAULT_SEED = 0x6d2b79f5;
 export const MAX_FAULT_DELAY_MS = 60_000;
+export const DEFAULT_MAX_TOTAL_DELAY_MS = 120_000;
 
 const VALID_INTERACTION_KINDS: ReadonlySet<string> = new Set<InteractionKind>([
   "llm.chat",
@@ -882,34 +883,6 @@ function passesDynamicGates(
   return true;
 }
 
-function matchCompiledRule(
-  rule: CompiledFaultRule,
-  slotIndex: number,
-  kind: InteractionKind,
-  provider: string,
-  request: CassetteInteractionRequestV1,
-  scrubbedTarget: string,
-  fallbackRng: () => number
-): boolean {
-  if (
-    !matchesStaticPredicates(
-      rule.match,
-      slotIndex,
-      kind,
-      provider,
-      request,
-      scrubbedTarget
-    )
-  ) {
-    return false;
-  }
-  if (!matchesMcpPredicates(rule.match, request)) {
-    return false;
-  }
-  rule.matchCount += 1;
-  return passesDynamicGates(rule, fallbackRng);
-}
-
 function buildHttpStatusResponse(
   action: HttpStatusFaultAction
 ): CassetteInteractionResponseV1 {
@@ -938,7 +911,10 @@ function buildMcpErrorResponse(
   const rawId =
     typeof mcpReq === "object" && mcpReq !== null ? ownProp(mcpReq, "id") : undefined;
   const reqId: string | number | null =
-    typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
+    typeof rawId === "string" ||
+    (typeof rawId === "number" && Number.isSafeInteger(rawId))
+      ? rawId
+      : null;
   return {
     mcp: {
       jsonrpc: "2.0",
@@ -950,6 +926,35 @@ function buildMcpErrorResponse(
       },
     },
   };
+}
+
+function splitSseEventFrames(raw: string): string[] | null {
+  const frames: string[] = [];
+  let cursor = 0;
+  const sepRe = /\r?\n\r?\n/g;
+  let match: RegExpExecArray | null;
+  while ((match = sepRe.exec(raw)) !== null) {
+    const end = match.index + match[0].length;
+    frames.push(raw.slice(cursor, end));
+    cursor = end;
+  }
+  if (cursor < raw.length) {
+    frames.push(raw.slice(cursor));
+  }
+  return frames.length > 1 ? frames : null;
+}
+
+function hasEventStreamHeader(headers: Record<string, string> | undefined): boolean {
+  if (!headers) return false;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === "content-type") {
+      const val = headers[key];
+      if (typeof val === "string" && val.toLowerCase().includes("text/event-stream")) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function buildTruncatedStreamResponse(
@@ -977,6 +982,23 @@ function buildTruncatedStreamResponse(
     }
     nextResp.sdk = { chunks: sliced };
     return nextResp;
+  }
+
+  if (typeof recResp.body === "string") {
+    const isSse =
+      hasEventStreamHeader(recResp.headers) || recResp.body.includes("data:");
+    const sseFrames = isSse ? splitSseEventFrames(recResp.body) : null;
+    if (sseFrames !== null) {
+      const sliced = sseFrames.slice(0, action.keepChunks);
+      nextResp.body = sliced.join("");
+      nextResp.sdk = { chunks: sliced };
+      return nextResp;
+    }
+    if (action.keepChunks === 0) {
+      nextResp.body = "";
+      nextResp.sdk = { chunks: [] };
+      return nextResp;
+    }
   }
 
   if (recResp.body !== undefined) {
@@ -1030,24 +1052,47 @@ export interface FaultMatchOutcome {
 export class FaultEngine {
   private readonly rules: CompiledFaultRule[];
   private readonly rng: () => number;
+  private readonly maxTotalDelayMs: number;
+  private totalDelayMs = 0;
   private readonly history: FaultEvent[] = [];
   private attemptCounter = 0;
 
   constructor(
     rules: readonly FaultRule[] = [],
-    seed: number = DEFAULT_FAULT_SEED
+    seed: number = DEFAULT_FAULT_SEED,
+    maxTotalDelayMs: number = DEFAULT_MAX_TOTAL_DELAY_MS
   ) {
     if (!Array.isArray(rules)) {
       throw new Error(
         "Invalid faults configuration: expected an array of FaultRule objects"
       );
     }
+    if (
+      typeof maxTotalDelayMs !== "number" ||
+      !Number.isFinite(maxTotalDelayMs) ||
+      maxTotalDelayMs < 0
+    ) {
+      throw new Error(
+        `Invalid maxTotalDelayMs: expected a finite number >= 0, got ${String(maxTotalDelayMs)}`
+      );
+    }
     this.rng = createSeededRng(seed);
+    this.maxTotalDelayMs = maxTotalDelayMs;
     this.rules = rules.map((rule, idx) => compileRule(rule, idx));
   }
 
   get hasRules(): boolean {
     return this.rules.length > 0;
+  }
+
+  consumeDelayBudget(requestedDelayMs: number): number {
+    if (!Number.isFinite(requestedDelayMs) || requestedDelayMs <= 0) {
+      return 0;
+    }
+    const remaining = Math.max(0, this.maxTotalDelayMs - this.totalDelayMs);
+    const granted = Math.min(requestedDelayMs, remaining);
+    this.totalDelayMs += granted;
+    return granted;
   }
 
   evaluate(params: {
@@ -1071,45 +1116,52 @@ export class FaultEngine {
 
     for (const rule of this.rules) {
       if (
-        matchCompiledRule(
-          rule,
+        !matchesStaticPredicates(
+          rule.match,
           params.slotIndex,
           params.kind,
           params.provider,
           params.request,
-          scrubbedTarget,
-          this.rng
+          scrubbedTarget
         )
       ) {
-        const event: FaultEvent = {
-          attempt,
-          ruleId: rule.id,
-          faultType: rule.action.type,
-          kind: params.kind,
-          provider: scrubbedProvider,
-          target: scrubbedTarget,
-          consumedInteraction: rule.consumeInteraction,
-        };
-        this.history.push(event);
-        if (rule.action.type === "timeout") {
-          return {
-            event,
-            action: rule.action,
-            consumeInteraction: rule.consumeInteraction,
-          };
-        }
+        continue;
+      }
+      if (!matchesMcpPredicates(rule.match, params.request)) {
+        continue;
+      }
+      rule.matchCount += 1;
+      if (!passesDynamicGates(rule, this.rng)) {
+        continue;
+      }
+      const event: FaultEvent = {
+        attempt,
+        ruleId: rule.id,
+        faultType: rule.action.type,
+        kind: params.kind,
+        provider: scrubbedProvider,
+        target: scrubbedTarget,
+        consumedInteraction: rule.consumeInteraction,
+      };
+      this.history.push(event);
+      if (rule.action.type === "timeout") {
         return {
           event,
           action: rule.action,
           consumeInteraction: rule.consumeInteraction,
-          syntheticInteraction: buildSyntheticInteraction(
-            params.recorded,
-            params.request,
-            event,
-            rule.action
-          ),
         };
       }
+      return {
+        event,
+        action: rule.action,
+        consumeInteraction: rule.consumeInteraction,
+        syntheticInteraction: buildSyntheticInteraction(
+          params.recorded,
+          params.request,
+          event,
+          rule.action
+        ),
+      };
     }
     return null;
   }

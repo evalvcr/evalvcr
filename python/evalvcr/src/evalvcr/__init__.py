@@ -13,6 +13,7 @@ from evalvcr.cassette import (
     VCREngine,
     build_fingerprint_envelope,
     canonical_json,
+    compute_cassette_integrity_digest,
     compute_fingerprint,
     fingerprint_from_scrubbed,
     diff_values,
@@ -51,6 +52,7 @@ from evalvcr.runner import (
 )
 from evalvcr.scorers import (
     Scorer,
+    allowed_tools_only,
     clamp_score,
     contains,
     create_scorer,
@@ -95,6 +97,7 @@ from evalvcr.scrub import (
 from evalvcr._version import __version__
 from evalvcr.faults import (
     DEFAULT_FAULT_SEED,
+    DEFAULT_MAX_TOTAL_DELAY_MS,
     MAX_FAULT_DELAY_MS,
     AppliedFaultMeta,
     EvalVCRFaultError,
@@ -125,6 +128,9 @@ from evalvcr.diff import (
     format_cassette_diff,
     format_cassette_diff_markdown,
     format_cassette_diff_pretty,
+    format_report_diff,
+    format_report_diff_markdown,
+    format_report_diff_pretty,
 )
 from evalvcr.init_project import init_project
 from evalvcr.mcp_server import (
@@ -165,6 +171,9 @@ __all__ = [
     "format_cassette_diff",
     "format_cassette_diff_pretty",
     "format_cassette_diff_markdown",
+    "format_report_diff",
+    "format_report_diff_pretty",
+    "format_report_diff_markdown",
     "REDACTED_PII",
     "REDACTED_SECRET",
     "SENSITIVE_HEADER_NAMES",
@@ -184,6 +193,7 @@ __all__ = [
     "uuid_normalizer",
     "volatile_fields_preset",
     "canonical_json",
+    "compute_cassette_integrity_digest",
     "build_fingerprint_envelope",
     "compute_fingerprint",
     "fingerprint_from_scrubbed",
@@ -195,6 +205,7 @@ __all__ = [
     "CassetteDriftError",
     "InvalidCassetteError",
     "DEFAULT_FAULT_SEED",
+    "DEFAULT_MAX_TOTAL_DELAY_MS",
     "MAX_FAULT_DELAY_MS",
     "AppliedFaultMeta",
     "EvalVCRFaultError",
@@ -237,6 +248,7 @@ __all__ = [
     "tool_call_order",
     "no_duplicate_tool_calls",
     "tool_call_count_budget",
+    "allowed_tools_only",
     "forbidden_tools",
     "latency_budget",
     "token_cost_budget",

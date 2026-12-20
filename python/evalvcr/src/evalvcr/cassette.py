@@ -25,6 +25,7 @@ from typing import Any, Callable, Sequence
 from evalvcr._version import __version__
 from evalvcr.faults import (
     DEFAULT_FAULT_SEED,
+    DEFAULT_MAX_TOTAL_DELAY_MS,
     AppliedFaultMeta,
     FaultEngine,
     FaultMatchOutcome,
@@ -48,10 +49,10 @@ VALID_MODES: frozenset[str] = frozenset({"record", "replay", "auto", "strict"})
 
 VALID_REPORT_STATUSES: frozenset[str] = frozenset({"passed", "failed", "error"})
 
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
+_HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z", re.ASCII)
 _SANITIZE_RE = re.compile(r"[^a-z0-9._-]+", re.ASCII)
 _WINDOWS_RESERVED_RE = re.compile(
-    r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)",
+    r"\A(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|\Z)",
     re.ASCII,
 )
 _CASSETTE_NAME_MAX_LEN = 100
@@ -396,6 +397,25 @@ def canonical_json(value: Any) -> str:
     return _encode_canonical(value)
 
 
+def compute_cassette_integrity_digest(cassette: dict[str, Any]) -> str:
+    """Compute a deterministic SHA-256 integrity digest over schemaVersion and interactions."""
+    payload = {
+        "schemaVersion": cassette["schemaVersion"],
+        "interactions": [
+            {
+                "seq": ix["seq"],
+                "kind": ix["kind"],
+                "provider": ix["provider"],
+                "fingerprint": ix["fingerprint"],
+                "request": ix["request"],
+                "response": ix["response"],
+            }
+            for ix in cassette["interactions"]
+        ],
+    }
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
 def _envelope_from_scrubbed(
     kind: str,
     provider: str,
@@ -687,7 +707,7 @@ def validate_cassette_v1(data: Any) -> ValidationResult:
             if not isinstance(provider, str) or not provider:
                 errors.append(f"{prefix}.provider must be a non-empty string")
             fp = item.get("fingerprint")
-            if not isinstance(fp, str) or not _HEX64_RE.match(fp):
+            if not isinstance(fp, str) or not _HEX64_RE.fullmatch(fp):
                 errors.append(f"{prefix}.fingerprint must be a 64-char lowercase hex SHA-256")
             if not isinstance(item.get("timestamp"), str):
                 errors.append(f"{prefix}.timestamp must be a string")
@@ -796,6 +816,7 @@ class CassetteVCR:
         request_normalizers: Sequence[RequestNormalizer] | None = None,
         faults: Sequence[dict[str, Any]] | None = None,
         fault_seed: int = DEFAULT_FAULT_SEED,
+        max_total_delay_ms: float = DEFAULT_MAX_TOTAL_DELAY_MS,
         sdk_version: str = __version__,
         metadata: dict[str, Any] | None = None,
     ) -> None:
@@ -809,7 +830,11 @@ class CassetteVCR:
         self._request_normalizers: tuple[RequestNormalizer, ...] = tuple(
             request_normalizers or ()
         )
-        self._fault_engine = FaultEngine(faults, seed=fault_seed)
+        self._fault_engine = FaultEngine(
+            faults,
+            seed=fault_seed,
+            max_total_delay_ms=max_total_delay_ms,
+        )
         self.sdk_version = sdk_version
         self.metadata = metadata
 
@@ -1376,7 +1401,8 @@ class CassetteVCR:
             kind, provider, request, scrubbed_req, fingerprint
         )
         if timeout_outcome is not None:
-            delay_ms = float(timeout_outcome.action.get("delayMs", 0.0))
+            requested_delay_ms = float(timeout_outcome.action.get("delayMs", 0.0))
+            delay_ms = self._fault_engine.consume_delay_budget(requested_delay_ms)
             if delay_ms > 0.0:
                 time.sleep(delay_ms / 1000.0)
             self._raise_timeout_fault(timeout_outcome)
@@ -1487,7 +1513,8 @@ class CassetteVCR:
             kind, provider, request, scrubbed_req, fingerprint
         )
         if timeout_outcome is not None:
-            delay_ms = float(timeout_outcome.action.get("delayMs", 0.0))
+            requested_delay_ms = float(timeout_outcome.action.get("delayMs", 0.0))
+            delay_ms = self._fault_engine.consume_delay_budget(requested_delay_ms)
             if delay_ms > 0.0:
                 await asyncio.sleep(delay_ms / 1000.0)
             self._raise_timeout_fault(timeout_outcome)

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_HALF_UP
 import json
 import math
 from typing import Any
@@ -415,3 +416,274 @@ def format_cassette_diff(
     if fmt == "markdown":
         return format_cassette_diff_markdown(report, compact=compact)
     return format_cassette_diff_pretty(report, compact=compact)
+
+
+def _format_fixed(value: int | float, digits: int = 4) -> str:
+    num = float(value)
+    if not math.isfinite(num):
+        return str(num)
+    if num == 0.0:
+        num = 0.0
+    quant = Decimal(10) ** -digits
+    return str(Decimal.from_float(num).quantize(quant, rounding=ROUND_HALF_UP))
+
+
+def _format_signed_delta(value: int | float, digits: int = 4) -> str:
+    num = float(value)
+    if num.is_integer():
+        fixed = str(int(num))
+    else:
+        fixed = _format_fixed(num, digits)
+    return f"+{fixed}" if num > 0 else fixed
+
+
+def format_report_diff_pretty(
+    report: dict[str, Any], *, compact: bool = False
+) -> str:
+    verdict = "REGRESSION DETECTED" if report["hasRegression"] else "CLEAN"
+    baseline = report["baseline"]
+    current = report["current"]
+    deltas = report["deltas"]
+    counts = report["counts"]
+    lines = [
+        f"evalvcr diff: {verdict}",
+        (
+            f"Baseline: {scrub_text(str(baseline['runId']))} ({baseline['status']}, "
+            f"{baseline['casesPassed']}/{baseline['casesTotal']} passed, "
+            f"avgScore={_format_fixed(baseline['averageScore'], 4)}, "
+            f"passRate={_format_fixed(float(baseline['passRate']) * 100, 1)}%, "
+            f"findings={baseline['findingsCount']})"
+        ),
+        (
+            f"Current:  {scrub_text(str(current['runId']))} ({current['status']}, "
+            f"{current['casesPassed']}/{current['casesTotal']} passed, "
+            f"avgScore={_format_fixed(current['averageScore'], 4)} [{_format_signed_delta(deltas['averageScore'])}], "
+            f"passRate={_format_fixed(float(current['passRate']) * 100, 1)}% [{_format_signed_delta(float(deltas['passRate']) * 100, 1)}%], "
+            f"findings={current['findingsCount']})"
+        ),
+        (
+            f"Summary:  regressed={counts['regressedCases']} | improved={counts['improvedCases']} | "
+            f"unchanged={counts['unchangedCases']} | added={counts['addedCases']} | "
+            f"removed={counts['removedCases']} | newFindings={counts['newFindings']} | "
+            f"resolvedFindings={counts['resolvedFindings']}"
+        ),
+    ]
+
+    budget = report.get("budget")
+    if isinstance(budget, dict) and budget.get("breaches"):
+        lines.append("Budget Breaches:")
+        for breach in budget["breaches"]:
+            lines.append(f"  [BUDGET] {scrub_text(str(breach))}")
+
+    newly_failing_added = [c for c in report["addedCases"] if not c["passed"]]
+
+    if compact:
+        if (
+            not report["regressions"]
+            and not newly_failing_added
+            and not report["newFindings"]
+        ):
+            lines.append("  No regressions or newly failing cases.")
+            return "\n".join(lines) + "\n"
+        for item in report["regressions"]:
+            status_note = (
+                f" ({'PASS' if item['baselinePassed'] else 'FAIL'} -> "
+                f"{'PASS' if item['currentPassed'] else 'FAIL'})"
+                if item["statusChanged"]
+                else ""
+            )
+            lines.append(
+                f"  [REGRESSED] {scrub_text(str(item['suite']))} / {scrub_text(str(item['caseName']))}: "
+                f"{_format_fixed(item['baselineScore'], 4)} -> {_format_fixed(item['currentScore'], 4)} "
+                f"({_format_signed_delta(item['scoreDelta'])}){status_note}"
+            )
+        for item in newly_failing_added:
+            lines.append(
+                f"  [NEW FAIL]  {scrub_text(str(item['suite']))} / {scrub_text(str(item['caseName']))}: "
+                f"score={_format_fixed(item['score'], 4)}"
+            )
+        for finding in report["newFindings"]:
+            lines.append(
+                f"  [FINDING]   [{str(finding['severity']).upper()}] "
+                f"{scrub_text(str(finding['ruleId']))}: {scrub_text(str(finding['message']))}"
+            )
+        return "\n".join(lines) + "\n"
+
+    for item in report["regressions"]:
+        lines.append(
+            f"  [REGRESSED] {scrub_text(str(item['suite']))} / {scrub_text(str(item['caseName']))}: "
+            f"{_format_fixed(item['baselineScore'], 4)} -> {_format_fixed(item['currentScore'], 4)} "
+            f"({_format_signed_delta(item['scoreDelta'])}) "
+            f"[{'PASS' if item['baselinePassed'] else 'FAIL'} -> {'PASS' if item['currentPassed'] else 'FAIL'}]"
+        )
+    for item in report["improvements"]:
+        lines.append(
+            f"  [IMPROVED]  {scrub_text(str(item['suite']))} / {scrub_text(str(item['caseName']))}: "
+            f"{_format_fixed(item['baselineScore'], 4)} -> {_format_fixed(item['currentScore'], 4)} "
+            f"({_format_signed_delta(item['scoreDelta'])}) "
+            f"[{'PASS' if item['baselinePassed'] else 'FAIL'} -> {'PASS' if item['currentPassed'] else 'FAIL'}]"
+        )
+    for item in report["addedCases"]:
+        lines.append(
+            f"  [ADDED]     {scrub_text(str(item['suite']))} / {scrub_text(str(item['caseName']))}: "
+            f"score={_format_fixed(item['score'], 4)} [{'PASS' if item['passed'] else 'FAIL'}]"
+        )
+    for item in report["removedCases"]:
+        lines.append(
+            f"  [REMOVED]   {scrub_text(str(item['suite']))} / {scrub_text(str(item['caseName']))}: "
+            f"score={_format_fixed(item['score'], 4)} [{'PASS' if item['passed'] else 'FAIL'}]"
+        )
+    for finding in report["newFindings"]:
+        lines.append(
+            f"  [NEW FINDING] [{str(finding['severity']).upper()}] "
+            f"{scrub_text(str(finding['ruleId']))}: {scrub_text(str(finding['message']))}"
+        )
+    for finding in report["resolvedFindings"]:
+        lines.append(
+            f"  [RESOLVED]  [{str(finding['severity']).upper()}] "
+            f"{scrub_text(str(finding['ruleId']))}: {scrub_text(str(finding['message']))}"
+        )
+    if (
+        not report["regressions"]
+        and not report["improvements"]
+        and not report["addedCases"]
+        and not report["removedCases"]
+        and not report["newFindings"]
+        and not report["resolvedFindings"]
+    ):
+        lines.append("  All cases and findings match with zero changes.")
+
+    return "\n".join(lines) + "\n"
+
+
+def format_report_diff_markdown(
+    report: dict[str, Any], *, compact: bool = False
+) -> str:
+    badge = "REGRESSION DETECTED" if report["hasRegression"] else "CLEAN"
+    baseline = report["baseline"]
+    current = report["current"]
+    counts = report["counts"]
+    lines = [
+        f"## evalvcr Report Diff: {badge}",
+        "",
+        (
+            f"- **Baseline:** `{scrub_text(str(baseline['runId']))}` "
+            f"({baseline['casesPassed']}/{baseline['casesTotal']} passed, "
+            f"avgScore={_format_fixed(baseline['averageScore'], 4)})"
+        ),
+        (
+            f"- **Current:** `{scrub_text(str(current['runId']))}` "
+            f"({current['casesPassed']}/{current['casesTotal']} passed, "
+            f"avgScore={_format_fixed(current['averageScore'], 4)})"
+        ),
+        (
+            f"- **Summary:** {counts['regressedCases']} regressed · {counts['improvedCases']} improved · "
+            f"{counts['unchangedCases']} unchanged · {counts['addedCases']} added · "
+            f"{counts['removedCases']} removed · {counts['newFindings']} new finding(s)"
+        ),
+    ]
+
+    budget = report.get("budget")
+    if isinstance(budget, dict) and budget.get("breaches"):
+        lines.extend(["", "### Budget Breaches", ""])
+        for breach in budget["breaches"]:
+            lines.append(f"- {scrub_text(str(breach))}")
+
+    newly_failing_added = [c for c in report["addedCases"] if not c["passed"]]
+    rows: list[str] = []
+
+    for item in report["regressions"]:
+        rows.append(
+            f"| REGRESSED | {_escape_markdown_cell(scrub_text(str(item['suite'])))} | "
+            f"{_escape_markdown_cell(scrub_text(str(item['caseName'])))} | "
+            f"{_format_fixed(item['baselineScore'], 4)} -> {_format_fixed(item['currentScore'], 4)} "
+            f"({_format_signed_delta(item['scoreDelta'])}) |"
+        )
+    if compact:
+        for item in newly_failing_added:
+            rows.append(
+                f"| NEW FAIL | {_escape_markdown_cell(scrub_text(str(item['suite'])))} | "
+                f"{_escape_markdown_cell(scrub_text(str(item['caseName'])))} | "
+                f"{_format_fixed(item['score'], 4)} |"
+            )
+    else:
+        for item in report["improvements"]:
+            rows.append(
+                f"| IMPROVED | {_escape_markdown_cell(scrub_text(str(item['suite'])))} | "
+                f"{_escape_markdown_cell(scrub_text(str(item['caseName'])))} | "
+                f"{_format_fixed(item['baselineScore'], 4)} -> {_format_fixed(item['currentScore'], 4)} "
+                f"({_format_signed_delta(item['scoreDelta'])}) |"
+            )
+        for item in report["addedCases"]:
+            rows.append(
+                f"| ADDED | {_escape_markdown_cell(scrub_text(str(item['suite'])))} | "
+                f"{_escape_markdown_cell(scrub_text(str(item['caseName'])))} | "
+                f"{_format_fixed(item['score'], 4)} ({'PASS' if item['passed'] else 'FAIL'}) |"
+            )
+        for item in report["removedCases"]:
+            rows.append(
+                f"| REMOVED | {_escape_markdown_cell(scrub_text(str(item['suite'])))} | "
+                f"{_escape_markdown_cell(scrub_text(str(item['caseName'])))} | "
+                f"{_format_fixed(item['score'], 4)} ({'PASS' if item['passed'] else 'FAIL'}) |"
+            )
+
+    if not rows and not report["newFindings"]:
+        lines.extend(
+            [
+                "",
+                "No regressions or newly failing cases."
+                if compact
+                else "All cases and findings match with zero changes.",
+            ]
+        )
+        return "\n".join(lines) + "\n"
+
+    if rows:
+        lines.extend(
+            [
+                "",
+                "| Status | Suite | Case | Score |",
+                "| :--- | :--- | :--- | :--- |",
+                *rows,
+            ]
+        )
+    if report["newFindings"]:
+        lines.extend(["", "### New Findings", ""])
+        for finding in report["newFindings"]:
+            lines.append(
+                f"- **[{str(finding['severity']).upper()}]** "
+                f"`{scrub_text(str(finding['ruleId']))}`: {scrub_text(str(finding['message']))}"
+            )
+
+    return "\n".join(lines) + "\n"
+
+
+def format_report_diff(
+    report: dict[str, Any], fmt: str = "pretty", *, compact: bool = False
+) -> str:
+    if fmt == "json":
+        if compact:
+            payload: dict[str, Any] = {
+                "schemaVersion": report["schemaVersion"],
+                "hasRegression": report["hasRegression"],
+            }
+            if report.get("budget") is not None:
+                payload["budget"] = report["budget"]
+            payload.update(
+                {
+                    "baseline": report["baseline"],
+                    "current": report["current"],
+                    "deltas": report["deltas"],
+                    "counts": report["counts"],
+                    "regressions": report["regressions"],
+                    "newlyFailingCases": [
+                        c for c in report.get("addedCases", []) if not c.get("passed")
+                    ],
+                    "newFindings": report["newFindings"],
+                }
+            )
+            return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        return json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    if fmt == "markdown":
+        return format_report_diff_markdown(report, compact=compact)
+    return format_report_diff_pretty(report, compact=compact)

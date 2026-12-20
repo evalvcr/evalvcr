@@ -100,12 +100,14 @@ python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --write
 python -m evalvcr export report.json --format sarif --output evalvcr.sarif
 python -m evalvcr init ./my-eval --ci
 python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty --compact
+python -m evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-cost-increase-usd 0.05 --fail-on-new-finding warning
 python -m evalvcr mcp --root .
 ```
 
+- `python -m evalvcr diff` compares both `evalvcr.cassette.v1` files (`evalvcr.diff.v1`) and `evalvcr.report.v1` files (`evalvcr.report-diff.v1`) with regression budget gates (`--max-score-drop <0..1>`, `--max-cost-increase-usd <num>`, `--fail-on-new-finding <error|warning|info|off>`), matching TypeScript 1:1.
 - `python -m evalvcr verify [paths...] [--format pretty|json] [--json]` performs read-only validation of `evalvcr.cassette.v1` and `evalvcr.report.v1` artifacts (schema validity, scrubbing state, canonical SHA-256 fingerprints, and finding evidence), exiting `1` on any failure without modifying disk.
-- `python -m evalvcr mcp [--root <dir>]` starts the zero-dependency read-only MCP stdio server exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports` confined to `--root` (defaults to the current working directory).
-- `diff_cassettes` is the same comparison as `evalvcr diff` and returns an `evalvcr.diff.v1` report. The Python package also exports 23 scorers (13 quality/tool/budget scorers including `forbidden_tools`, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`) in snake_case. `python -m evalvcr scrub <path> --check` exits `1` when secrets or stale fingerprints remain.
+- `python -m evalvcr mcp [--root <dir>]` starts the zero-dependency read-only MCP stdio server exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports` confined to `--root` (defaults to the current working directory; see the [Privacy Policy](/privacy)).
+- `diff_cassettes` is the same cassette comparison as `evalvcr diff` and returns an `evalvcr.diff.v1` report. The Python package exports all 24/24 scorers (14 quality/tool/budget scorers including `allowed_tools_only` and `forbidden_tools`, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`) in snake_case. `python -m evalvcr scrub <path> --check` exits `1` when secrets or stale fingerprints remain.
 
 ## Cross-Language Interoperability
 
@@ -142,8 +144,10 @@ Pass `faults` (and optional `fault_seed`) to `CassetteVCR(...)`, `define_eval(..
 ```python
 from evalvcr import (
     CassetteVCR,
+    malformed_json_fault,
     mcp_tool_error_fault,
     rate_limit_fault,
+    timeout_fault,
     truncated_stream_fault,
 )
 
@@ -151,14 +155,17 @@ with CassetteVCR(
     "retry-resilience",
     mode="strict",
     fault_seed=42,
+    max_total_delay_ms=5000,
     faults=[
         rate_limit_fault({"seq": 0, "provider": "openai"}, rule_id="rl-once"),
         truncated_stream_fault({"provider": "anthropic"}, 2),
         mcp_tool_error_fault({"mcpMethod": "tools/call", "mcpToolName": "search"}, "Tool offline"),
+        timeout_fault({"kind": "http.fetch", "httpMethod": "POST"}, delay_ms=0),
+        malformed_json_fault({"targetIncludes": "/v1/orders"}),
     ],
 ) as vcr:
     ...
     history = vcr.get_fault_history()
 ```
 
-Fault rules never run in `record` mode, never mutate cassette files on disk, scrub all injected payloads and messages, and share the exact Mulberry32 PRNG sequence and `get_fault_history()` shape with TypeScript.
+Fault rules never run in `record` mode, never mutate cassette files on disk, truncate both SDK chunk arrays and SSE event-frame strings, clamp cumulative timeout sleeps with `max_total_delay_ms`, scrub all injected payloads and messages, and share the exact Mulberry32 PRNG sequence and `get_fault_history()` shape with TypeScript.

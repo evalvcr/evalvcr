@@ -59,11 +59,11 @@ Header and text scans are linear in input length. Applied identically in TypeScr
 
 1. **Sensitive Headers** -> `[REDACTED:SECRET]`, including `authorization`, `proxy-authorization`, `x-api-key`, `api-key`, `anthropic-api-key`, `openai-api-key`, `x-goog-api-key`, `x-gemini-api-key`, `cookie`, `set-cookie`, and `x-auth-token`.
 2. **PEM Private Keys** -> `[REDACTED:SECRET]`, including ED25519, PGP, and unclosed PEM blocks.
-3. **Database Connection Strings and URL userinfo** -> scheme and user are kept; the password becomes `[REDACTED:SECRET]`. Redis URLs are included.
-4. **Bearer, JWT, and provider tokens** (`Bearer`, `sk-ant-`, `sk-`, `ghp_`, `github_pat_`, `AKIA`, AWS STS, `AIza`, Stripe, Slack, GitHub, Google OAuth) -> `[REDACTED:SECRET]`. URL query and fragment secrets such as `?key=` and `?access_token=` are redacted in the same pass.
+3. **Database Connection Strings and URL userinfo** -> scheme and user are kept; the password (including passwords containing `@` or `:`) becomes `[REDACTED:SECRET]`. Redis URLs are included.
+4. **Bearer, JWT, and provider tokens** (`Bearer`, `Basic`, `sk-ant-`, `sk-`, `ghp_`, `github_pat_`, `glpat-`, `lin_api_`, `sbp_`, `npg_`, SendGrid `SG.`, `AKIA`/`ASIA`, AWS STS, `AIza`, `ya29.`, Stripe, Slack, `hf_`/`gsk_`/`npm_`, `pplx-`/`xai-`/`pypi-`, plus `\u00xx` unicode-escaped tokens and secrets embedded in object keys) -> `[REDACTED:SECRET]`. URL query and fragment secrets such as `?key=` and `?access_token=` are redacted in the same pass.
 5. **US SSNs** -> `[REDACTED:PII]`.
-6. **Payment cards** -> `[REDACTED:PII]` when the candidate has a known IIN and passes Luhn, including 13–19 digit cards.
-7. **Email Addresses** -> `[REDACTED:PII]`.
+6. **Payment cards** -> `[REDACTED:PII]` when the candidate has a known IIN and passes Luhn, including 13-19 digit cards.
+7. **Email Addresses** -> `[REDACTED:PII]` (linear scan preserving `git@github.com:` SSH remotes and `@2x`/`@3x` asset filenames).
 
 ## Upgrading Older Cassettes
 
@@ -115,6 +115,7 @@ Inject repeatable failures in replay mode (`replay`, `strict`, or `auto` when th
 ```ts
 import {
   VCREngine,
+  malformedJsonFault,
   mcpToolErrorFault,
   rateLimitFault,
   serviceUnavailableFault,
@@ -126,17 +127,20 @@ const vcr = new VCREngine({
   name: "retry-resilience",
   mode: "strict",
   faultSeed: 42,
+  maxTotalDelayMs: 5000,
   faults: [
     rateLimitFault({ seq: 0, provider: "openai" }, { id: "rl-once" }),
     serviceUnavailableFault({ targetIncludes: "/v1/orders", occurrence: [1, 2] }),
     timeoutFault({ kind: "http.fetch", httpMethod: "POST" }, { delayMs: 0 }),
     truncatedStreamFault({ provider: "anthropic" }, 2),
     mcpToolErrorFault({ mcpMethod: "tools/call", mcpToolName: "search" }, "Tool offline"),
+    malformedJsonFault({ targetIncludes: "/v1/orders" }),
   ],
 });
 ```
 
-- Built-in rule factories: `rateLimitFault`, `serviceUnavailableFault`, `timeoutFault`, `truncatedStreamFault`, `mcpToolErrorFault`, and `malformedJsonFault`.
+- Built-in rule factories: `rateLimitFault`, `serviceUnavailableFault`, `timeoutFault`, `truncatedStreamFault` (splits both SDK chunk arrays and SSE event-frame strings), `mcpToolErrorFault`, and `malformedJsonFault`.
+- Pass `maxTotalDelayMs` (default `120000`) to cap cumulative timeout sleep across a single replay run while still raising `TimeoutError` deterministically.
 - By default `consumeInteraction` is `false`, so a transient fault fails attempt 1 without advancing `cursor` and the agent retry satisfies `verifyComplete()` cleanly.
 - Call `vcr.getFaultHistory()` for the scrubbed audit array (`attempt`, `ruleId`, `faultType`, `kind`, `provider`, `target`, `consumedInteraction`). Under `defineEval(...)`, emitted trace spans include `evalvcr.fault.injected`, `evalvcr.fault.type`, and `evalvcr.fault.id`.
 - You can import fault helpers from either `evalvcr` or `evalvcr/faults`.

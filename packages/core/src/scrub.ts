@@ -67,6 +67,17 @@ const SENSITIVE_KEY_NAMES: ReadonlySet<string> = new Set([
   "connectionstring",
   "databaseurl",
   "dburl",
+  "openaiapikey",
+  "anthropicapikey",
+  "googleapikey",
+  "geminiapikey",
+  "dbpassword",
+  "databasepassword",
+  "userpassword",
+  "stripesecret",
+  "stripesecretkey",
+  "githubtoken",
+  "gitlabtoken",
 ]);
 
 const DB_SCHEMES: ReadonlySet<string> = new Set([
@@ -160,7 +171,18 @@ type SensitiveNormalizedKey =
   | "oauthtoken"
   | "connectionstring"
   | "databaseurl"
-  | "dburl";
+  | "dburl"
+  | "openaiapikey"
+  | "anthropicapikey"
+  | "googleapikey"
+  | "geminiapikey"
+  | "dbpassword"
+  | "databasepassword"
+  | "userpassword"
+  | "stripesecret"
+  | "stripesecretkey"
+  | "githubtoken"
+  | "gitlabtoken";
 
 export type RedactedSensitiveValue<T> =
   0 extends 1 & T
@@ -1439,7 +1461,13 @@ export function scrubValueDetailed<T>(
           (path === "chunks" ||
             path.endsWith(".chunks") ||
             path === "body" ||
-            path.endsWith(".body"))
+            path.endsWith(".body") ||
+            path === "content" ||
+            path.endsWith(".content") ||
+            path === "parts" ||
+            path.endsWith(".parts") ||
+            path === "messages" ||
+            path.endsWith(".messages"))
         ) {
           scrubCrossChunkArray(mapped, path);
         }

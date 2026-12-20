@@ -63,6 +63,24 @@ The scorer reads calls from an output array, `toolCalls`, `tool_calls` or
 spans. MCP spans with an explicit method other than `tools/call`, such as
 `tools/list` and `initialize`, are ignored.
 
+### Enforce a tool allowlist
+
+Use `allowedToolsOnly` (or `allowed_tools_only` in Python) when an agent must stay within an explicit approved tool set. It passes with score `1` when every invoked tool is in the allowlist (pass `requireAtLeastOne: true` / `require_at_least_one=True` to fail if zero tools are called, and `caseInsensitive: true` / `case_insensitive=True` for case-insensitive matching).
+
+```ts
+import { allowedToolsOnly } from "@evalvcr/scorers";
+
+const scorer = allowedToolsOnly(["lookup_order", "get_policy"], {
+  requireAtLeastOne: true,
+});
+```
+
+```python
+from evalvcr import allowed_tools_only
+
+scorer = allowed_tools_only(["lookup_order", "get_policy"], require_at_least_one=True)
+```
+
 ## Deterministic Security & Integrity Guards
 
 All 9 security/integrity guards emit `SecurityFindingV1` objects with scrubbed `evidence`, actionable `remediation`, and support optional `{ severity?: "error" | "warning" | "info" }` overrides:
@@ -79,7 +97,7 @@ All 9 security/integrity guards emit `SecurityFindingV1` objects with scrubbed `
 | `ssrfUrlGuard` | `evalvcr/ssrf-url` | `error` | Loopback, link-local, and private-network URL targets |
 | `testIntegrityGuard` | `evalvcr/test-integrity` | `error` | Disabled/skipped assertions or tampered test signals |
 
-Python ships 23 scorers under snake_case names (`regex_match`, `shell_injection_guard`, `path_traversal_guard`, `mcp_tool_poisoning_guard`, `ssrf_url_guard`, and the rest) and emits the same `SecurityFindingV1` schema.
+Python ships all 24/24 scorers under snake_case names (14 quality/tool/budget scorers including `allowed_tools_only` and `forbidden_tools`, 9 security/integrity guards including `shell_injection_guard`, `path_traversal_guard`, `mcp_tool_poisoning_guard`, and `ssrf_url_guard`, plus cached `llm_judge`) and emits the exact same `SecurityFindingV1` schema.
 
 ## Custom Scorers
 

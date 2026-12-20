@@ -79,6 +79,17 @@ _SENSITIVE_KEY_NAMES: frozenset[str] = frozenset(
         "connectionstring",
         "databaseurl",
         "dburl",
+        "openaiapikey",
+        "anthropicapikey",
+        "googleapikey",
+        "geminiapikey",
+        "dbpassword",
+        "databasepassword",
+        "userpassword",
+        "stripesecret",
+        "stripesecretkey",
+        "githubtoken",
+        "gitlabtoken",
     }
 )
 
@@ -109,9 +120,9 @@ _PEM_SUFFIXES_LOWER = ("private key block-----", "private key-----")
 _MAX_PEM_LABEL_LENGTH = 48
 _MAX_WALK_DEPTH = 64
 
-_PEM_HEADER_LINE_RE = re.compile(r"^(?:Proc-Type|DEK-Info|Version|Comment):", re.I | re.ASCII)
-_PEM_B64_LINE_RE = re.compile(r"^[A-Za-z0-9+/=]{16,}$", re.ASCII)
-_TLD_RE = re.compile(r"^[A-Za-z]+$", re.ASCII)
+_PEM_HEADER_LINE_RE = re.compile(r"\A(?:Proc-Type|DEK-Info|Version|Comment):", re.I | re.ASCII)
+_PEM_B64_LINE_RE = re.compile(r"\A[A-Za-z0-9+/=]{16,}\Z", re.ASCII)
+_TLD_RE = re.compile(r"\A[A-Za-z]+\Z", re.ASCII)
 
 
 def _is_pem_label_segment(segment: str) -> bool:
@@ -150,7 +161,7 @@ def _is_pem_body_line(line: str) -> bool:
     trimmed = line.strip()
     if not trimmed:
         return False
-    return bool(_PEM_HEADER_LINE_RE.match(trimmed) or _PEM_B64_LINE_RE.match(trimmed))
+    return bool(_PEM_HEADER_LINE_RE.match(trimmed) or _PEM_B64_LINE_RE.fullmatch(trimmed))
 
 
 def _find_unclosed_pem_end(text: str, after_begin: int, limit: int | None = None) -> int:
@@ -475,7 +486,7 @@ def _is_valid_email_domain(domain: str) -> bool:
     if len(labels) < 2:
         return False
     tld = labels[-1]
-    if not (2 <= len(tld) <= 24) or not _TLD_RE.match(tld):
+    if not (2 <= len(tld) <= 24) or not _TLD_RE.fullmatch(tld):
         return False
     for label in labels:
         if not (1 <= len(label) <= 63) or label.startswith("-") or label.endswith("-"):
@@ -1144,6 +1155,12 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                     or path.endswith(".chunks")
                     or path == "body"
                     or path.endswith(".body")
+                    or path == "content"
+                    or path.endswith(".content")
+                    or path == "parts"
+                    or path.endswith(".parts")
+                    or path == "messages"
+                    or path.endswith(".messages")
                 ):
                     _scrub_cross_chunk_list(mapped, path)
                 return mapped

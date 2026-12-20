@@ -47,15 +47,29 @@ evalvcr init [dir] [--ci] [--force] [--format pretty|json] [--json]
 
 ## `evalvcr diff`
 
-Compare two `evalvcr.cassette.v1` files (TypeScript and Python) or two `evalvcr.report.v1` files (TypeScript). Cassette diffs emit `evalvcr.diff.v1` and exit `1` when `hasDrift` is true. Report diffs emit `evalvcr.report-diff.v1` (tracking score, pass-rate, case, and finding deltas) and exit `1` when `hasRegression` is true. Both exit `0` when clean and `2` on invalid usage or malformed input.
+Compare two `evalvcr.cassette.v1` files or two `evalvcr.report.v1` files in both TypeScript and Python. Cassette diffs emit `evalvcr.diff.v1` and exit `1` when `hasDrift` is true. Report diffs emit `evalvcr.report-diff.v1` (tracking score, pass-rate, cost, case, and finding deltas) and exit `1` when `hasRegression` is true. Both exit `0` when clean and `2` on invalid usage or malformed input.
 
 ```bash
-evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--output <file>]
+evalvcr diff <baseline.json> <actual.json> \
+  [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] \
+  [--max-score-drop <0..1>] [--max-cost-increase-usd <num>] \
+  [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
 ```
 
-`--compact` keeps the totals and shows only drifted, missing, or extra interactions (for cassette diffs) or regressed, newly failing, and changed entries (for TypeScript report diffs). In `pretty` and `markdown` it summarizes the changed fields. In `json` it preserves every field diff for those entries.
+| Option | Applies To | Description |
+| :--- | :--- | :--- |
+| `--format <pretty\|json\|markdown>` | Cassettes & Reports | Output format (default: `pretty`) |
+| `--json` | Cassettes & Reports | Alias for `--format json` |
+| `--compact` | Cassettes & Reports | Keep totals and show only drifted, missing, extra, regressed, newly failing, or changed entries |
+| `--ignore-response` | Cassettes only | Compare request envelopes and fingerprints only (exits `2` on report diffs) |
+| `--max-score-drop <0..1>` | Reports only | Maximum allowed `averageScore` drop before failing (exits `2` on cassette diffs) |
+| `--max-cost-increase-usd <num>` | Reports only | Maximum allowed `totalCostUsd` increase (`>= 0`) before failing (exits `2` on cassette diffs) |
+| `--fail-on-new-finding <error\|warning\|info\|off>` | Reports only | Fail when new security/integrity findings meet or exceed the given severity (exits `2` on cassette diffs) |
+| `--output <file>` | Cassettes & Reports | Write formatted diff output to a file |
 
-`--ignore-response` compares requests only for cassette diffs. This is an offline file diff. Strict replay drift during `evalvcr run` is a separate `CassetteDriftError` and also exits `1`.
+When no budget gate flag is supplied, report diffs use default regression detection. When any budget flag (`--max-score-drop`, `--max-cost-increase-usd`, or `--fail-on-new-finding`) is passed, the diff evaluates each configured gate, attaches a `budget` summary (`passed`, `breaches`, and configured thresholds), and exits `1` when `breaches` is non-empty.
+
+`--compact` summarizes changed fields in `pretty` and `markdown` while preserving full field diffs in `json`. `evalvcr diff` is an offline file diff; strict replay drift during `evalvcr run` raises `CassetteDriftError` and also exits `1`.
 
 ## `evalvcr mcp`
 
@@ -65,7 +79,7 @@ Start the zero-dependency read-only local MCP `stdio` server (available in both 
 evalvcr mcp [--root <dir>]
 ```
 
-Exposes four read-only tools: `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports`.
+Exposes four read-only tools: `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports`. See the [Privacy Policy](/privacy) for workspace confinement, zero-telemetry, and pre-output scrubbing guarantees.
 
 To run the MCP `stdio` server inside a dedicated non-root container mounted read-only over a workspace, build from `Dockerfile.mcp`:
 
@@ -158,5 +172,5 @@ evalvcr --help      # Print command reference (-h)
 | Code | Meaning |
 | :--- | :--- |
 | `0` | All suites passed threshold and `--fail-on` policy |
-| `1` | Threshold missed, strict drift/cassette miss, `evalvcr diff` drift or regression, `evalvcr verify` artifact failure, `evalvcr scrub --check` remaining redactions or stale fingerprints, unhandled trial exception, or `--fail-on` breached |
+| `1` | Threshold missed, strict drift/cassette miss, `evalvcr diff` drift, regression, or budget gate breach, `evalvcr verify` artifact failure, `evalvcr scrub --check` remaining redactions or stale fingerprints, unhandled trial exception, or `--fail-on` breached |
 | `2` | Invalid CLI usage, missing file/path, or malformed JSON/schema (concise `stderr`, no stack trace) |

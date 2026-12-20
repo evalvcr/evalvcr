@@ -34,34 +34,110 @@ const VALID_REPORT_STATUSES: ReadonlySet<string> = new Set([
   "error",
 ]);
 
-function serializeCanonical(value: unknown, ancestors: WeakSet<object>): string {
-  if (value === null || value === undefined || typeof value === "function" || typeof value === "symbol") return "null";
-  if (typeof value === "bigint") return JSON.stringify(value.toString());
-  if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : "null";
-  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
-  if (value instanceof Date) return Number.isFinite(value.getTime()) ? JSON.stringify(value.toISOString()) : "null";
-  if (typeof value !== "object") return "null";
-  if (ancestors.has(value)) return JSON.stringify("[CIRCULAR]");
-  ancestors.add(value);
-  try {
+function serializeCanonical(root: unknown): string {
+  const out: string[] = [];
+  const ancestors = new Set<object>();
+  // Stack items: tag 0 = value, tag 1 = literal token, tag 2 = pop object ancestor
+  const stack: Array<[0, unknown] | [1, string] | [2, object]> = [[0, root]];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame[0] === 1) {
+      out.push(frame[1]);
+      continue;
+    }
+    if (frame[0] === 2) {
+      ancestors.delete(frame[1]);
+      continue;
+    }
+    const value = frame[1];
+    if (
+      value === null ||
+      value === undefined ||
+      typeof value === "function" ||
+      typeof value === "symbol"
+    ) {
+      out.push("null");
+      continue;
+    }
+    if (typeof value === "bigint") {
+      out.push(JSON.stringify(value.toString()));
+      continue;
+    }
+    if (typeof value === "number") {
+      out.push(Number.isFinite(value) ? JSON.stringify(value) : "null");
+      continue;
+    }
+    if (typeof value === "string" || typeof value === "boolean") {
+      out.push(JSON.stringify(value));
+      continue;
+    }
+    if (value instanceof Date) {
+      out.push(Number.isFinite(value.getTime()) ? JSON.stringify(value.toISOString()) : "null");
+      continue;
+    }
+    if (typeof value !== "object") {
+      out.push("null");
+      continue;
+    }
+    if (ancestors.has(value)) {
+      out.push(JSON.stringify("[CIRCULAR]"));
+      continue;
+    }
+    ancestors.add(value);
     if (Array.isArray(value)) {
-      return `[${Array.from({ length: value.length }, (_, i) => serializeCanonical(value[i], ancestors)).join(",")}]`;
+      out.push("[");
+      stack.push([2, value]);
+      stack.push([1, "]"]);
+      for (let i = value.length - 1; i >= 0; i -= 1) {
+        stack.push([0, value[i]]);
+        if (i > 0) {
+          stack.push([1, ","]);
+        }
+      }
+      continue;
     }
     const obj = value as Record<string, unknown>;
-    const fields: string[] = [];
-    for (const key of Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
-      const prop = obj[key];
-      if (prop === undefined || typeof prop === "function" || typeof prop === "symbol") continue;
-      fields.push(`${JSON.stringify(key)}:${serializeCanonical(prop, ancestors)}`);
+    const sortedKeys = Object.keys(obj)
+      .filter((key) => {
+        const prop = obj[key];
+        return prop !== undefined && typeof prop !== "function" && typeof prop !== "symbol";
+      })
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    out.push("{");
+    stack.push([2, value]);
+    stack.push([1, "}"]);
+    for (let i = sortedKeys.length - 1; i >= 0; i -= 1) {
+      const key = sortedKeys[i]!;
+      stack.push([0, obj[key]]);
+      stack.push([1, `${JSON.stringify(key)}:`]);
+      if (i > 0) {
+        stack.push([1, ","]);
+      }
     }
-    return `{${fields.join(",")}}`;
-  } finally {
-    ancestors.delete(value);
   }
+
+  return out.join("");
 }
 
 export function canonicalJson(value: unknown): string {
-  return serializeCanonical(value, new WeakSet<object>());
+  return serializeCanonical(value);
+}
+
+/** Compute a deterministic SHA-256 integrity digest over a cassette's schemaVersion and interactions. */
+export function computeCassetteIntegrityDigest(cassette: CassetteV1): string {
+  const payload = {
+    schemaVersion: cassette.schemaVersion,
+    interactions: cassette.interactions.map((ix) => ({
+      seq: ix.seq,
+      kind: ix.kind,
+      provider: ix.provider,
+      fingerprint: ix.fingerprint,
+      request: ix.request,
+      response: ix.response,
+    })),
+  };
+  return createHash("sha256").update(canonicalJson(payload), "utf8").digest("hex");
 }
 
 function collectNonFinite(root: unknown, errors: string[]): void {

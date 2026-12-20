@@ -33,7 +33,8 @@
             "pages": [
               "python",
               "ci-and-action",
-              "migration-evalite"
+              "migration-evalite",
+              "privacy"
             ]
           }
         ]

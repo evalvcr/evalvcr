@@ -12,8 +12,12 @@ import {
 } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { EvalVCRInputError } from "./runner.js";
-import { validateCassetteV1, validateReportV1 } from "./schemas.js";
-import { scrubCassetteDetailed, scrubText } from "./scrub.js";
+import {
+  computeCassetteIntegrityDigest,
+  validateCassetteV1,
+  validateReportV1,
+} from "./schemas.js";
+import { scrubCassetteDetailed, scrubText, scrubValueDetailed } from "./scrub.js";
 
 export interface VerifyFileResult {
   file: string;
@@ -88,7 +92,9 @@ function collectCassettesRecursive(
   }
 
   for (const entry of entries) {
-    if (PRUNE_DIRS.has(entry.name)) continue;
+    const pruneName =
+      process.platform === "win32" ? entry.name.toLowerCase() : entry.name;
+    if (PRUNE_DIRS.has(pruneName)) continue;
     if (entry.isSymbolicLink()) continue;
     const full = join(dirPath, entry.name);
     if (entry.isDirectory()) {
@@ -204,6 +210,11 @@ export function verifyArtifactFile(
       : 0;
 
     if (validated.valid) {
+      if (!validated.data.scrubbing.enabled) {
+        issues.push(
+          "Cassette scrubbing is disabled (scrubbing.enabled is false); run 'evalvcr scrub <path> --write'"
+        );
+      }
       const { cassette: scrubbed, deltaRedacted } = scrubCassetteDetailed(
         validated.data
       );
@@ -212,13 +223,49 @@ export function verifyArtifactFile(
           `Unscrubbed secret or PII detected (${deltaRedacted} new redaction(s)); run 'evalvcr scrub <path> --write'`
         );
       }
+      let prevSeq = -1;
       for (let i = 0; i < validated.data.interactions.length; i += 1) {
         const expectedFp = scrubbed.interactions[i]?.fingerprint;
-        const actualFp = validated.data.interactions[i]?.fingerprint;
+        const actualIx = validated.data.interactions[i];
+        const actualFp = actualIx?.fingerprint;
+        if (actualIx && actualIx.seq <= prevSeq) {
+          issues.push(
+            `interactions[${i}].seq (${actualIx.seq}) must be strictly monotonic (previous seq=${prevSeq})`
+          );
+        }
+        if (actualIx) {
+          prevSeq = actualIx.seq;
+        }
         if (expectedFp !== actualFp) {
           issues.push(
             `interactions[${i}].fingerprint does not match canonical request envelope; run 'evalvcr scrub <path> --write'`
           );
+        }
+      }
+      const rawIntegrity = (obj as { integrity?: unknown }).integrity;
+      if (rawIntegrity !== undefined) {
+        const intObj =
+          typeof rawIntegrity === "object" && rawIntegrity !== null && !Array.isArray(rawIntegrity)
+            ? (rawIntegrity as Record<string, unknown>)
+            : null;
+        const alg = intObj?.algorithm;
+        const digest = intObj?.digest;
+        if (
+          !intObj ||
+          alg !== "sha256" ||
+          typeof digest !== "string" ||
+          !/^[0-9a-f]{64}$/.test(digest)
+        ) {
+          issues.push(
+            'integrity must be an object with algorithm "sha256" and 64-char hex digest'
+          );
+        } else {
+          const expectedDigest = computeCassetteIntegrityDigest(validated.data);
+          if (digest !== expectedDigest) {
+            issues.push(
+              "Cassette integrity digest mismatch (cassette content may have been tampered)"
+            );
+          }
         }
       }
     }
@@ -240,14 +287,45 @@ export function verifyArtifactFile(
 
     if (validated.valid) {
       validated.data.findings.forEach((finding, idx) => {
-        if (
-          typeof finding.evidence === "string" &&
-          scrubText(finding.evidence) !== finding.evidence
-        ) {
-          issues.push(
-            `findings[${idx}].evidence contains unscrubbed secret or PII`
-          );
+        if (!finding || typeof finding !== "object" || Array.isArray(finding)) {
+          issues.push(`findings[${idx}] must be an object`);
+          return;
         }
+        for (const field of ["evidence", "message", "remediation", "file", "suite", "caseName"] as const) {
+          const val = finding[field];
+          if (typeof val === "string" && scrubText(val) !== val) {
+            issues.push(
+              `findings[${idx}].${field} contains unscrubbed secret or PII`
+            );
+          }
+        }
+      });
+      validated.data.suites.forEach((suite, sIdx) => {
+        if (!suite || typeof suite !== "object") return;
+        const cases = Array.isArray(suite.cases) ? suite.cases : [];
+        cases.forEach((tc, cIdx) => {
+          if (!tc || typeof tc !== "object") return;
+          const tcRec = tc as unknown as Record<string, unknown>;
+          for (const field of ["output", "input", "expected"] as const) {
+            if (tcRec[field] !== undefined && scrubValueDetailed(tcRec[field]).redactedCount > 0) {
+              issues.push(
+                `suites[${sIdx}].cases[${cIdx}].${field} contains unscrubbed secret or PII`
+              );
+            }
+          }
+          const trials = Array.isArray(tcRec.trials) ? tcRec.trials : [];
+          trials.forEach((tr, tIdx) => {
+            if (!tr || typeof tr !== "object") return;
+            const trRec = tr as Record<string, unknown>;
+            for (const field of ["output", "error"] as const) {
+              if (trRec[field] !== undefined && scrubValueDetailed(trRec[field]).redactedCount > 0) {
+                issues.push(
+                  `suites[${sIdx}].cases[${cIdx}].trials[${tIdx}].${field} contains unscrubbed secret or PII`
+                );
+              }
+            }
+          });
+        });
       });
     }
 

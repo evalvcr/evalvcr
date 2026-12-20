@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any, NoReturn, Sequence
 
 from evalvcr._version import __version__
-from evalvcr.diff import diff_cassettes, format_cassette_diff
+from evalvcr.diff import diff_cassettes, format_cassette_diff, format_report_diff
 from evalvcr.init_project import init_project
-from evalvcr.mcp_server import run_mcp_stdio_server
+from evalvcr.mcp_server import diff_reports, run_mcp_stdio_server
 from evalvcr.cassette import (
     VALID_MODES,
     validate_cassette_v1,
@@ -96,11 +96,11 @@ def _read_json_file(path_str: str) -> tuple[Path, dict[str, Any]]:
         raise EvalVCRCLIError(f"Expected a file but got directory: {path_str}")
     try:
         raw = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise EvalVCRCLIError(f"Unable to read file {path_str}: {exc}") from exc
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise EvalVCRCLIError(f"Invalid JSON in {path_str}: {exc}") from exc
     if not isinstance(parsed, dict):
         raise EvalVCRCLIError(f"Expected JSON object in {path_str}")
@@ -238,34 +238,121 @@ def _handle_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_budget_float(
+    raw: str | None,
+    *,
+    flag: str,
+    min_value: float,
+    max_value: float | None = None,
+) -> float | None:
+    if raw is None:
+        return None
+    if not raw.strip():
+        bound = f"{min_value:g}..{max_value:g}" if max_value is not None else f">= {min_value:g}"
+        raise EvalVCRCLIError(f'Invalid {flag} "{raw}". Expected finite number {bound}.')
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        bound = f"{min_value:g}..{max_value:g}" if max_value is not None else f">= {min_value:g}"
+        raise EvalVCRCLIError(f'Invalid {flag} "{raw}". Expected finite number {bound}.') from exc
+    if not math.isfinite(val) or val < min_value or (max_value is not None and val > max_value):
+        bound = f"{min_value:g}..{max_value:g}" if max_value is not None else f">= {min_value:g}"
+        raise EvalVCRCLIError(f'Invalid {flag} "{raw}". Expected finite number {bound}.')
+    return val
+
+
 def _handle_diff(args: argparse.Namespace) -> int:
     fmt = "json" if args.json else args.format
-    _, baseline_data = _read_json_file(args.baseline)
-    base_res = validate_cassette_v1(baseline_data)
-    if not base_res.valid:
-        raise EvalVCRCLIError(
-            f"Invalid baseline Cassette v1 {args.baseline}: {'; '.join(base_res.errors)}"
-        )
-
-    _, actual_data = _read_json_file(args.actual)
-    act_res = validate_cassette_v1(actual_data)
-    if not act_res.valid:
-        raise EvalVCRCLIError(
-            f"Invalid actual Cassette v1 {args.actual}: {'; '.join(act_res.errors)}"
-        )
-
-    report = diff_cassettes(
-        baseline_data,
-        actual_data,
-        ignore_response=bool(args.ignore_response),
+    max_score_drop = _parse_budget_float(
+        args.max_score_drop,
+        flag="--max-score-drop",
+        min_value=0.0,
+        max_value=1.0,
     )
-    rendered = format_cassette_diff(report, fmt, compact=bool(args.compact))
-    _write_or_print(
-        rendered,
-        args.output,
-        forbid_paths=(_resolve_cli_path(args.baseline), _resolve_cli_path(args.actual)),
+    max_cost_increase_usd = _parse_budget_float(
+        args.max_cost_increase_usd,
+        flag="--max-cost-increase-usd",
+        min_value=0.0,
     )
-    return 1 if report["hasDrift"] else 0
+    fail_on_new_finding: str | None = None
+    if args.fail_on_new_finding is not None:
+        lvl = args.fail_on_new_finding.lower()
+        if lvl not in ("error", "warning", "info", "off"):
+            raise EvalVCRCLIError(
+                f'Invalid --fail-on-new-finding "{args.fail_on_new_finding}". Expected error|warning|info|off.'
+            )
+        fail_on_new_finding = lvl
+
+    has_budget_flags = (
+        max_score_drop is not None
+        or max_cost_increase_usd is not None
+        or fail_on_new_finding is not None
+    )
+
+    baseline_path, baseline_data = _read_json_file(args.baseline)
+    actual_path, actual_data = _read_json_file(args.actual)
+
+    base_cas = validate_cassette_v1(baseline_data)
+    act_cas = validate_cassette_v1(actual_data)
+    if base_cas.valid and act_cas.valid:
+        if has_budget_flags:
+            raise EvalVCRCLIError(
+                "Regression budget flags (--max-score-drop, --max-cost-increase-usd, --fail-on-new-finding) apply only to Report v1 diffs."
+            )
+        report = diff_cassettes(
+            baseline_data,
+            actual_data,
+            ignore_response=bool(args.ignore_response),
+        )
+        rendered = format_cassette_diff(report, fmt, compact=bool(args.compact))
+        _write_or_print(
+            rendered,
+            args.output,
+            forbid_paths=(baseline_path, actual_path),
+        )
+        return 1 if report["hasDrift"] else 0
+
+    base_rep = validate_report_v1(baseline_data)
+    act_rep = validate_report_v1(actual_data)
+    if base_rep.valid and act_rep.valid:
+        if bool(args.ignore_response):
+            raise EvalVCRCLIError(
+                "Option --ignore-response applies only to Cassette v1 diffs."
+            )
+        report_diff = diff_reports(
+            baseline_data,
+            actual_data,
+            max_score_drop=max_score_drop,
+            max_cost_increase_usd=max_cost_increase_usd,
+            fail_on_new_finding=fail_on_new_finding,
+        )
+        rendered = format_report_diff(report_diff, fmt, compact=bool(args.compact))
+        _write_or_print(
+            rendered,
+            args.output,
+            forbid_paths=(baseline_path, actual_path),
+        )
+        return 1 if report_diff["hasRegression"] else 0
+
+    if not base_cas.valid and act_cas.valid:
+        raise EvalVCRCLIError(
+            f"Invalid baseline Cassette v1 {args.baseline}: {'; '.join(base_cas.errors)}"
+        )
+    if base_cas.valid and not act_cas.valid:
+        raise EvalVCRCLIError(
+            f"Invalid actual Cassette v1 {args.actual}: {'; '.join(act_cas.errors)}"
+        )
+    if not base_rep.valid and act_rep.valid:
+        raise EvalVCRCLIError(
+            f"Invalid baseline Report v1 {args.baseline}: {'; '.join(base_rep.errors)}"
+        )
+    if base_rep.valid and not act_rep.valid:
+        raise EvalVCRCLIError(
+            f"Invalid actual Report v1 {args.actual}: {'; '.join(act_rep.errors)}"
+        )
+    raise EvalVCRCLIError(
+        f"Invalid baseline Cassette v1 or Report v1 {args.baseline}: {'; '.join(base_cas.errors)}"
+    )
 
 
 def _cassette_has_redactions(data: dict[str, Any]) -> bool:
@@ -348,7 +435,7 @@ def _handle_scrub(args: argparse.Namespace) -> int:
                 seen_inputs.add(resolved_path)
                 try:
                     parsed = json.loads(path.read_text(encoding="utf-8-sig"))
-                except (OSError, json.JSONDecodeError) as exc:
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
                     raise EvalVCRCLIError(f"Invalid JSON in {path}: {exc}") from exc
                 if not isinstance(parsed, dict):
                     raise EvalVCRCLIError(f"Expected JSON object in {path}")
@@ -398,7 +485,7 @@ def _handle_scrub(args: argparse.Namespace) -> int:
         if single_root.is_file():
             try:
                 parsed = json.loads(single_root.read_text(encoding="utf-8-sig"))
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
                 raise EvalVCRCLIError(f"Invalid JSON in {single_root}: {exc}") from exc
             if not isinstance(parsed, dict):
                 raise EvalVCRCLIError(f"Expected JSON object in {single_root}")
@@ -426,7 +513,7 @@ def _handle_scrub(args: argparse.Namespace) -> int:
             seen_inputs.add(resolved_path)
             try:
                 parsed = json.loads(path.read_text(encoding="utf-8-sig"))
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError) as exc:
                 raise EvalVCRCLIError(f"Invalid JSON in {path}: {exc}") from exc
             if not isinstance(parsed, dict):
                 raise EvalVCRCLIError(f"Expected JSON object in {path}")
@@ -588,9 +675,9 @@ def build_parser() -> _StrictArgumentParser:
     inspect_p.add_argument("--json", action="store_true", help="Alias for --format json")
     inspect_p.add_argument("--output", default=None, help="Write formatted output to file")
 
-    diff_p = sub.add_parser("diff", help="Diff two Cassette v1 JSON files and report field-level drift")
-    diff_p.add_argument("baseline", help="Path to baseline Cassette v1 JSON file")
-    diff_p.add_argument("actual", help="Path to actual Cassette v1 JSON file")
+    diff_p = sub.add_parser("diff", help="Diff two Cassette v1 or Report v1 JSON files")
+    diff_p.add_argument("baseline", help="Path to baseline Cassette v1 or Report v1 JSON file")
+    diff_p.add_argument("actual", help="Path to actual Cassette v1 or Report v1 JSON file")
     diff_p.add_argument(
         "--format",
         choices=("pretty", "json", "markdown"),
@@ -600,12 +687,27 @@ def build_parser() -> _StrictArgumentParser:
     diff_p.add_argument(
         "--compact",
         action="store_true",
-        help="Show totals and only drifted, missing, or extra interactions",
+        help="Show totals and only drifted, missing, or extra interactions (or regressions on reports)",
     )
     diff_p.add_argument(
         "--ignore-response",
         action="store_true",
-        help="Compare request envelopes and fingerprints only",
+        help="Compare request envelopes and fingerprints only (Cassette v1 diffs)",
+    )
+    diff_p.add_argument(
+        "--max-score-drop",
+        default=None,
+        help="Report diff budget: maximum allowed average score drop (0..1)",
+    )
+    diff_p.add_argument(
+        "--max-cost-increase-usd",
+        default=None,
+        help="Report diff budget: maximum allowed total USD cost increase (>= 0)",
+    )
+    diff_p.add_argument(
+        "--fail-on-new-finding",
+        default=None,
+        help="Report diff budget: minimum severity of new findings that fails (error|warning|info|off)",
     )
     diff_p.add_argument("--output", default=None, help="Write formatted diff to file")
 

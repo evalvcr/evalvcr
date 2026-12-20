@@ -512,6 +512,13 @@ export function formatReportDiffPretty(
     `Summary:  regressed=${counts.regressedCases} | improved=${counts.improvedCases} | unchanged=${counts.unchangedCases} | added=${counts.addedCases} | removed=${counts.removedCases} | newFindings=${counts.newFindings} | resolvedFindings=${counts.resolvedFindings}`,
   ];
 
+  if (report.budget && report.budget.breaches.length > 0) {
+    lines.push("Budget Breaches:");
+    for (const breach of report.budget.breaches) {
+      lines.push(`  [BUDGET] ${scrubText(breach)}`);
+    }
+  }
+
   const newlyFailingAdded = report.addedCases.filter((c) => !c.passed);
 
   if (compact) {
@@ -603,6 +610,13 @@ export function formatReportDiffMarkdown(
     `- **Summary:** ${counts.regressedCases} regressed · ${counts.improvedCases} improved · ${counts.unchangedCases} unchanged · ${counts.addedCases} added · ${counts.removedCases} removed · ${counts.newFindings} new finding(s)`,
   ];
 
+  if (report.budget && report.budget.breaches.length > 0) {
+    lines.push("", "### Budget Breaches", "");
+    for (const breach of report.budget.breaches) {
+      lines.push(`- ${scrubText(breach)}`);
+    }
+  }
+
   const newlyFailingAdded = report.addedCases.filter((c) => !c.passed);
   const rows: string[] = [];
 
@@ -676,6 +690,7 @@ export function formatReportDiff(
         ? {
             schemaVersion: report.schemaVersion,
             hasRegression: report.hasRegression,
+            ...(report.budget !== undefined ? { budget: report.budget } : {}),
             baseline: report.baseline,
             current: report.current,
             deltas: report.deltas,

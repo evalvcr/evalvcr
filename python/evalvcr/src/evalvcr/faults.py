@@ -16,6 +16,7 @@ from evalvcr.scrub import scrub_headers, scrub_text, scrub_value
 
 DEFAULT_FAULT_SEED: int = 0x6D2B79F5
 MAX_FAULT_DELAY_MS: int = 60_000
+DEFAULT_MAX_TOTAL_DELAY_MS: float = 120_000.0
 
 _VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
     {
@@ -64,7 +65,8 @@ _DANGEROUS_KEYS: frozenset[str] = frozenset(
     {"__proto__", "constructor", "prototype"}
 )
 
-_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$", re.ASCII)
+_HEADER_NAME_RE = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z", re.ASCII)
+_SSE_FRAME_SEP_RE = re.compile(r"\r?\n\r?\n")
 
 _MISSING = object()
 _MAX_SAFE_INT = 9007199254740991
@@ -115,7 +117,7 @@ def _validate_header_entries(raw_headers: Any, label: str) -> dict[str, str]:
     for key, val in raw_headers.items():
         if not isinstance(key, str) or key.lower() in _DANGEROUS_KEYS:
             raise ValueError(f"Invalid {label}: forbidden header key {key!r}")
-        if not _HEADER_NAME_RE.match(key):
+        if not _HEADER_NAME_RE.fullmatch(key):
             raise ValueError(f"Invalid {label}: invalid header name {key!r}")
         if not isinstance(val, str):
             raise ValueError(f"Invalid {label}: header {key!r} must be a string")
@@ -697,13 +699,27 @@ def _build_http_status_response(action: dict[str, Any]) -> dict[str, Any]:
     return resp
 
 
+def _normalize_mcp_req_id(raw_id: Any) -> str | int | None:
+    if isinstance(raw_id, str):
+        return raw_id
+    if isinstance(raw_id, bool):
+        return None
+    if isinstance(raw_id, int):
+        return raw_id if abs(raw_id) <= _MAX_SAFE_INT else None
+    if isinstance(raw_id, float):
+        if math.isfinite(raw_id) and raw_id.is_integer() and abs(raw_id) <= _MAX_SAFE_INT:
+            return int(raw_id)
+        return None
+    return None
+
+
 def _build_mcp_error_response(
     request: dict[str, Any],
     action: dict[str, Any],
 ) -> dict[str, Any]:
     mcp_req = request.get("mcp")
     raw_id = mcp_req.get("id") if isinstance(mcp_req, dict) else None
-    req_id = raw_id if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) else None
+    req_id = _normalize_mcp_req_id(raw_id)
     err_payload: dict[str, Any] = {
         "code": action["code"],
         "message": scrub_text(str(action["message"])),
@@ -717,6 +733,34 @@ def _build_mcp_error_response(
             "error": err_payload,
         }
     }
+
+
+def _split_sse_event_frames(raw: str) -> list[str] | None:
+    frames: list[str] = []
+    cursor = 0
+    found_sep = False
+    for match in _SSE_FRAME_SEP_RE.finditer(raw):
+        found_sep = True
+        end = match.end()
+        frames.append(raw[cursor:end])
+        cursor = end
+    if cursor < len(raw):
+        frames.append(raw[cursor:])
+    return frames if found_sep else None
+
+
+def _has_event_stream_header(headers: Any) -> bool:
+    if not isinstance(headers, dict):
+        return False
+    for key, val in headers.items():
+        if (
+            isinstance(key, str)
+            and key.lower() == "content-type"
+            and isinstance(val, str)
+            and "text/event-stream" in val.lower()
+        ):
+            return True
+    return False
 
 
 def _build_truncated_stream_response(
@@ -734,15 +778,34 @@ def _build_truncated_stream_response(
     if isinstance(rec_resp.get("headers"), dict):
         next_resp["headers"] = dict(rec_resp["headers"])
 
+    keep_chunks = int(action["keepChunks"])
+
     if has_sdk_chunks or has_body_chunks:
         orig_chunks = list(rec_sdk["chunks"]) if has_sdk_chunks else list(rec_resp["body"])
-        sliced = copy.deepcopy(orig_chunks[: int(action["keepChunks"])])
+        sliced = copy.deepcopy(orig_chunks[:keep_chunks])
         if has_body_chunks:
             next_resp["body"] = copy.deepcopy(sliced)
         elif "body" in rec_resp:
-            next_resp["body"] = copy.deepcopy(rec_resp["body"])
+            if isinstance(rec_resp["body"], str) and all(isinstance(c, str) for c in orig_chunks):
+                next_resp["body"] = "".join(sliced)
+            else:
+                next_resp["body"] = copy.deepcopy(rec_resp["body"])
         next_resp["sdk"] = {"chunks": sliced}
         return next_resp
+
+    if isinstance(rec_resp.get("body"), str):
+        raw_body = rec_resp["body"]
+        is_sse = _has_event_stream_header(rec_resp.get("headers")) or ("data:" in raw_body)
+        sse_frames = _split_sse_event_frames(raw_body) if is_sse else None
+        if sse_frames is not None:
+            sliced = sse_frames[:keep_chunks]
+            next_resp["body"] = "".join(sliced)
+            next_resp["sdk"] = {"chunks": sliced}
+            return next_resp
+        if keep_chunks == 0:
+            next_resp["body"] = ""
+            next_resp["sdk"] = {"chunks": []}
+            return next_resp
 
     if "body" in rec_resp:
         next_resp["body"] = copy.deepcopy(rec_resp["body"])
@@ -798,8 +861,15 @@ class FaultEngine:
         self,
         rules: Sequence[dict[str, Any]] | None = None,
         seed: int = DEFAULT_FAULT_SEED,
+        max_total_delay_ms: float = DEFAULT_MAX_TOTAL_DELAY_MS,
     ) -> None:
+        if not _is_finite_number(max_total_delay_ms) or float(max_total_delay_ms) < 0.0:
+            raise ValueError(
+                f"Invalid max_total_delay_ms: expected a finite number >= 0, got {max_total_delay_ms!r}"
+            )
         self._rng = create_seeded_rng(seed)
+        self._max_total_delay_ms = float(max_total_delay_ms)
+        self._total_delay_ms = 0.0
         if rules is None:
             self._rules: list[_CompiledRule] = []
         else:
@@ -814,6 +884,14 @@ class FaultEngine:
     @property
     def has_rules(self) -> bool:
         return len(self._rules) > 0
+
+    def consume_delay_budget(self, requested_delay_ms: float) -> float:
+        if not _is_finite_number(requested_delay_ms) or float(requested_delay_ms) <= 0.0:
+            return 0.0
+        remaining = max(0.0, self._max_total_delay_ms - self._total_delay_ms)
+        granted = min(float(requested_delay_ms), remaining)
+        self._total_delay_ms += granted
+        return granted
 
     def evaluate(
         self,

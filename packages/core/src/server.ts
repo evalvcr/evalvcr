@@ -601,7 +601,14 @@ function toPosixRelative(fromDir: string, fullPath: string): string {
 
 function isInsideDir(baseDir: string, fullPath: string): boolean {
   const rel = relative(baseDir, fullPath);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  return (
+    rel !== "" &&
+    rel !== ".." &&
+    !rel.startsWith(`..${sep}`) &&
+    !rel.startsWith("../") &&
+    !rel.startsWith("..\\") &&
+    !isAbsolute(rel)
+  );
 }
 
 function listCassettes(cassetteDir: string): CassetteSummary[] {

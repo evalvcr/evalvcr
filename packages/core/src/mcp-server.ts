@@ -14,7 +14,11 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { validateCassetteV1, validateReportV1 } from "./schemas.js";
+import {
+  computeCassetteIntegrityDigest,
+  validateCassetteV1,
+  validateReportV1,
+} from "./schemas.js";
 import { scrubCassetteDetailed, scrubText } from "./scrub.js";
 import type {
   CassetteV1,
@@ -171,6 +175,7 @@ export interface ScrubCheckFileResult {
   newRedactions: number;
   totalRedactedCount: number;
   rulesApplied: string[];
+  error?: string;
 }
 
 export interface ScrubCheckResult {
@@ -224,9 +229,26 @@ export interface ReportDiffSideSummary {
   findingsCount: number;
 }
 
+export type ReportDiffFindingGate = "error" | "warning" | "info" | "off";
+
+export interface ReportDiffBudgetOptions {
+  maxScoreDrop?: number;
+  maxCostIncreaseUsd?: number;
+  failOnNewFinding?: ReportDiffFindingGate;
+}
+
+export interface ReportDiffBudgetResult {
+  passed: boolean;
+  breaches: string[];
+  maxScoreDrop?: number;
+  maxCostIncreaseUsd?: number;
+  failOnNewFinding?: ReportDiffFindingGate;
+}
+
 export interface ReportDiffV1 {
   schemaVersion: "evalvcr.report-diff.v1";
   hasRegression: boolean;
+  budget?: ReportDiffBudgetResult;
   baseline: ReportDiffSideSummary;
   current: ReportDiffSideSummary;
   deltas: {
@@ -531,6 +553,12 @@ function validateAndResolvePath(
       `Invalid parameter "${fieldName}": URI schemes are not allowed.`
     );
   }
+  if (hasWindowsDrive && process.platform !== "win32") {
+    throw new McpRpcError(
+      JSONRPC_INVALID_PARAMS,
+      `Invalid parameter "${fieldName}": path escapes workspace root.`
+    );
+  }
   if (
     process.platform === "win32" &&
     trimmed.slice(hasWindowsDrive ? 2 : 0).includes(":")
@@ -547,6 +575,26 @@ function validateAndResolvePath(
       JSONRPC_INVALID_PARAMS,
       `Invalid parameter "${fieldName}": path traversal ("..") is not allowed.`
     );
+  }
+  if (process.platform === "win32") {
+    const winDeviceRe = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+    for (let idx = 0; idx < segments.length; idx += 1) {
+      const seg = segments[idx] ?? "";
+      if (idx === 0 && hasWindowsDrive) continue;
+      if (seg === "" || seg === ".") continue;
+      if (seg.endsWith(".") || seg.endsWith(" ")) {
+        throw new McpRpcError(
+          JSONRPC_INVALID_PARAMS,
+          `Invalid parameter "${fieldName}": trailing dots or spaces in path segments are not allowed on Windows.`
+        );
+      }
+      if (winDeviceRe.test(seg)) {
+        throw new McpRpcError(
+          JSONRPC_INVALID_PARAMS,
+          `Invalid parameter "${fieldName}": Windows reserved device names are not allowed.`
+        );
+      }
+    }
   }
 
   const resolved = isAbsolute(trimmed)
@@ -616,8 +664,18 @@ function readLocalTextFile(
     );
   }
   try {
-    return readFileSync(absPath, "utf8").replace(/^\uFEFF/, "");
+    const rawBuf = readFileSync(absPath);
+    if (rawBuf.byteLength > maxFileBytes) {
+      throw new McpToolExecutionError(
+        `File "${displayPath}" exceeds maximum allowed size (${maxFileBytes} bytes).`
+      );
+    }
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(rawBuf);
+    return decoded.replace(/^\uFEFF/, "");
   } catch (err) {
+    if (err instanceof McpToolExecutionError) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     throw new McpToolExecutionError(`Unable to read file "${displayPath}": ${msg}`);
   }
@@ -677,7 +735,9 @@ function collectScrubTargets(
     }
 
     for (const entry of entries) {
-      if (PRUNE_DIRS.has(entry.name)) {
+      const pruneKey =
+        process.platform === "win32" ? entry.name.toLowerCase() : entry.name;
+      if (PRUNE_DIRS.has(pruneKey)) {
         continue;
       }
       const full = join(realDir, entry.name);
@@ -797,7 +857,29 @@ function verifyCassetteFile(
   maxFileBytes: number
 ): VerifyCassetteResult {
   const display = displayRelativePath(rootReal, absPath);
-  const rawText = readLocalTextFile(absPath, display, maxFileBytes);
+  let rawText: string;
+  try {
+    rawText = readLocalTextFile(absPath, display, maxFileBytes);
+  } catch (err) {
+    if (
+      err instanceof McpToolExecutionError &&
+      err.message.startsWith(`Unable to read file "${display}":`)
+    ) {
+      return {
+        path: display,
+        schemaVersion: null,
+        valid: false,
+        schemaValid: false,
+        fingerprintsValid: false,
+        scrubbedClean: false,
+        interactionCount: 0,
+        unscrubbedCount: 0,
+        mismatchedFingerprints: [],
+        issues: [scrubText(err.message)],
+      };
+    }
+    throw err;
+  }
 
   let parsed: unknown;
   try {
@@ -848,15 +930,30 @@ function verifyCassetteFile(
   const issues: string[] = [];
   const mismatchedFingerprints: VerifyCassetteFingerprintMismatch[] = [];
 
+  if (!cassette.scrubbing.enabled) {
+    issues.push(
+      "Cassette scrubbing is disabled (scrubbing.enabled is false); run 'evalvcr scrub <path> --write'"
+    );
+  }
+
   if (deltaRedacted > 0) {
     issues.push(
       `Unscrubbed secret or PII detected (${deltaRedacted} new redaction(s)); run 'evalvcr scrub <path> --write'`
     );
   }
 
+  let prevSeq = -1;
   for (let i = 0; i < cassette.interactions.length; i += 1) {
     const actual = cassette.interactions[i];
     const expected = scrubbed.interactions[i];
+    if (actual && actual.seq <= prevSeq) {
+      issues.push(
+        `interactions[${i}].seq (${actual.seq}) must be strictly monotonic (previous seq=${prevSeq})`
+      );
+    }
+    if (actual) {
+      prevSeq = actual.seq;
+    }
     if (actual && expected && actual.fingerprint !== expected.fingerprint) {
       mismatchedFingerprints.push({
         index: i,
@@ -870,8 +967,29 @@ function verifyCassetteFile(
     }
   }
 
+  const rawIntegrity = isPlainObject(parsed) ? parsed.integrity : undefined;
+  if (rawIntegrity !== undefined) {
+    const intObj = isPlainObject(rawIntegrity) ? rawIntegrity : null;
+    const alg = intObj?.algorithm;
+    const digest = intObj?.digest;
+    if (
+      !intObj ||
+      alg !== "sha256" ||
+      typeof digest !== "string" ||
+      !/^[0-9a-f]{64}$/.test(digest)
+    ) {
+      issues.push(
+        'integrity must be an object with algorithm "sha256" and 64-char hex digest'
+      );
+    } else if (digest !== computeCassetteIntegrityDigest(cassette)) {
+      issues.push(
+        "Cassette integrity digest mismatch (cassette content may have been tampered)"
+      );
+    }
+  }
+
   const fingerprintsValid = mismatchedFingerprints.length === 0;
-  const scrubbedClean = deltaRedacted === 0;
+  const scrubbedClean = deltaRedacted === 0 && cassette.scrubbing.enabled;
   const valid = fingerprintsValid && scrubbedClean && issues.length === 0;
 
   return {
@@ -894,6 +1012,7 @@ function runScrubCheck(
   maxFileBytes: number
 ): ScrubCheckResult {
   const display = displayRelativePath(rootReal, absPath);
+  const isDirectoryTarget = existsSync(absPath) && statSync(absPath).isDirectory();
   const targets = collectScrubTargets(absPath, display, rootReal);
   const files: ScrubCheckFileResult[] = [];
   let dirtyFiles = 0;
@@ -901,12 +1020,45 @@ function runScrubCheck(
 
   for (const filePath of targets) {
     const rel = displayRelativePath(rootReal, filePath);
-    const parsed = readLocalJsonFile(filePath, rel, maxFileBytes);
+    let parsed: unknown;
+    try {
+      parsed = readLocalJsonFile(filePath, rel, maxFileBytes);
+    } catch (err) {
+      if (!isDirectoryTarget) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      dirtyFiles += 1;
+      issueCount += 1;
+      files.push({
+        file: rel,
+        clean: false,
+        changed: false,
+        newRedactions: 0,
+        totalRedactedCount: 0,
+        rulesApplied: [],
+        error: scrubText(msg),
+      });
+      continue;
+    }
     const validated = validateCassetteV1(parsed);
     if (!validated.valid) {
-      throw new McpToolExecutionError(
-        `Invalid Cassette v1 "${rel}": ${validated.errors.join("; ")}`
-      );
+      const msg = `Invalid Cassette v1 "${rel}": ${validated.errors.join("; ")}`;
+      if (!isDirectoryTarget) {
+        throw new McpToolExecutionError(msg);
+      }
+      dirtyFiles += 1;
+      issueCount += 1;
+      files.push({
+        file: rel,
+        clean: false,
+        changed: false,
+        newRedactions: 0,
+        totalRedactedCount: 0,
+        rulesApplied: [],
+        error: scrubText(msg),
+      });
+      continue;
     }
     const original = `${JSON.stringify(validated.data, null, 2)}\n`;
     const { cassette: scrubbed, deltaRedacted } = scrubCassetteDetailed(
@@ -1069,7 +1221,8 @@ function summarizeReportSide(report: ReportV1): ReportDiffSideSummary {
 
 export function diffReports(
   baseline: ReportV1,
-  current: ReportV1
+  current: ReportV1,
+  budgetOptions?: ReportDiffBudgetOptions
 ): ReportDiffV1 {
   const baseCases = indexReportCases(baseline);
   const currCases = indexReportCases(current);
@@ -1202,7 +1355,13 @@ export function diffReports(
     current.summary.totalCostUsd - baseline.summary.totalCostUsd
   );
 
-  const hasRegression =
+  const hasBudget =
+    budgetOptions !== undefined &&
+    (budgetOptions.maxScoreDrop !== undefined ||
+      budgetOptions.maxCostIncreaseUsd !== undefined ||
+      budgetOptions.failOnNewFinding !== undefined);
+
+  let hasRegression =
     statusSeverityRank(current.status) > statusSeverityRank(baseline.status) ||
     averageScoreDelta < 0 ||
     passRateDelta < 0 ||
@@ -1212,9 +1371,91 @@ export function diffReports(
       (f) => f.severity === "error" || f.severity === "warning"
     );
 
+  let budget: ReportDiffBudgetResult | undefined;
+  if (hasBudget && budgetOptions) {
+    const breaches: string[] = [];
+    if (budgetOptions.maxScoreDrop !== undefined) {
+      const scoreDrop = roundDelta(
+        baseline.summary.averageScore - current.summary.averageScore
+      );
+      if (scoreDrop > budgetOptions.maxScoreDrop) {
+        breaches.push(
+          `Average score dropped by ${scoreDrop.toFixed(4)} (max allowed: ${budgetOptions.maxScoreDrop.toFixed(4)})`
+        );
+      }
+      if (current.status === "error" && baseline.status !== "error") {
+        breaches.push(`Run status degraded from ${baseline.status} to error`);
+      }
+    } else {
+      if (statusSeverityRank(current.status) > statusSeverityRank(baseline.status)) {
+        breaches.push(
+          `Run status degraded from ${baseline.status} to ${current.status}`
+        );
+      }
+      if (averageScoreDelta < 0) {
+        breaches.push(
+          `Average score regressed by ${Math.abs(averageScoreDelta).toFixed(4)}`
+        );
+      }
+      if (passRateDelta < 0) {
+        breaches.push(
+          `Pass rate regressed by ${(Math.abs(passRateDelta) * 100).toFixed(1)}%`
+        );
+      }
+      if (regressions.length > 0) {
+        breaches.push(`${regressions.length} regressed case(s) detected`);
+      }
+    }
+
+    if (budgetOptions.maxCostIncreaseUsd !== undefined) {
+      if (totalCostUsdDelta > budgetOptions.maxCostIncreaseUsd) {
+        breaches.push(
+          `Total cost increased by $${totalCostUsdDelta.toFixed(4)} (max allowed: $${budgetOptions.maxCostIncreaseUsd.toFixed(4)})`
+        );
+      }
+    }
+
+    const findingGate: ReportDiffFindingGate =
+      budgetOptions.failOnNewFinding ?? "warning";
+    if (findingGate !== "off") {
+      const matchingNew = newFindings.filter((f) => {
+        if (findingGate === "error") return f.severity === "error";
+        if (findingGate === "warning") {
+          return f.severity === "error" || f.severity === "warning";
+        }
+        return true;
+      });
+      if (matchingNew.length > 0) {
+        breaches.push(
+          `${matchingNew.length} new finding(s) at severity >= ${findingGate}`
+        );
+      } else if (findingsBySeverityDelta.error > 0) {
+        breaches.push(
+          `Error finding count increased by ${findingsBySeverityDelta.error}`
+        );
+      }
+    }
+
+    budget = {
+      passed: breaches.length === 0,
+      breaches,
+      ...(budgetOptions.maxScoreDrop !== undefined
+        ? { maxScoreDrop: budgetOptions.maxScoreDrop }
+        : {}),
+      ...(budgetOptions.maxCostIncreaseUsd !== undefined
+        ? { maxCostIncreaseUsd: budgetOptions.maxCostIncreaseUsd }
+        : {}),
+      ...(budgetOptions.failOnNewFinding !== undefined
+        ? { failOnNewFinding: budgetOptions.failOnNewFinding }
+        : {}),
+    };
+    hasRegression = !budget.passed;
+  }
+
   return {
     schemaVersion: "evalvcr.report-diff.v1",
     hasRegression,
+    ...(budget !== undefined ? { budget } : {}),
     baseline: summarizeReportSide(baseline),
     current: summarizeReportSide(current),
     deltas: {
@@ -1307,65 +1548,67 @@ function formatToolError(message: string): McpToolCallResult {
   };
 }
 
+export function handleEvalvcrInspectCassette(
+  args: Record<string, unknown>,
+  rootReal: string,
+  maxFileBytes: number
+): McpToolCallResult {
+  assertAllowedKeys(args, ["path"]);
+  const absPath = validateAndResolvePath(args.path, "path", rootReal);
+  const result = inspectCassetteFile(absPath, rootReal, maxFileBytes);
+  return formatToolSuccess(result as unknown as Record<string, unknown>);
+}
+
+export function handleEvalvcrVerifyCassette(
+  args: Record<string, unknown>,
+  rootReal: string,
+  maxFileBytes: number
+): McpToolCallResult {
+  assertAllowedKeys(args, ["path"]);
+  const absPath = validateAndResolvePath(args.path, "path", rootReal);
+  const result = verifyCassetteFile(absPath, rootReal, maxFileBytes);
+  return formatToolSuccess(result as unknown as Record<string, unknown>);
+}
+
+export function handleEvalvcrScrubCheck(
+  args: Record<string, unknown>,
+  rootReal: string,
+  maxFileBytes: number
+): McpToolCallResult {
+  assertAllowedKeys(args, ["path"]);
+  const absPath = validateAndResolvePath(args.path, "path", rootReal);
+  const result = runScrubCheck(absPath, rootReal, maxFileBytes);
+  return formatToolSuccess(result as unknown as Record<string, unknown>);
+}
+
+export function handleEvalvcrDiffReports(
+  args: Record<string, unknown>,
+  rootReal: string,
+  maxFileBytes: number
+): McpToolCallResult {
+  assertAllowedKeys(args, ["baselinePath", "currentPath"]);
+  const baselineAbs = validateAndResolvePath(
+    args.baselinePath,
+    "baselinePath",
+    rootReal
+  );
+  const currentAbs = validateAndResolvePath(
+    args.currentPath,
+    "currentPath",
+    rootReal
+  );
+  const result = diffReportFiles(
+    baselineAbs,
+    currentAbs,
+    rootReal,
+    maxFileBytes
+  );
+  return formatToolSuccess(result as unknown as Record<string, unknown>);
+}
+
 export function createMcpServer(options: McpServerOptions = {}): McpServer {
   const rootReal = safeRealpath(resolve(options.rootDir ?? process.cwd()));
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
-
-  const toolHandlers = new Map<
-    string,
-    (args: Record<string, unknown>) => McpToolCallResult
-  >([
-    [
-      "evalvcr_inspect_cassette",
-      (args) => {
-        assertAllowedKeys(args, ["path"]);
-        const absPath = validateAndResolvePath(args.path, "path", rootReal);
-        const result = inspectCassetteFile(absPath, rootReal, maxFileBytes);
-        return formatToolSuccess(result as unknown as Record<string, unknown>);
-      },
-    ],
-    [
-      "evalvcr_verify_cassette",
-      (args) => {
-        assertAllowedKeys(args, ["path"]);
-        const absPath = validateAndResolvePath(args.path, "path", rootReal);
-        const result = verifyCassetteFile(absPath, rootReal, maxFileBytes);
-        return formatToolSuccess(result as unknown as Record<string, unknown>);
-      },
-    ],
-    [
-      "evalvcr_scrub_check",
-      (args) => {
-        assertAllowedKeys(args, ["path"]);
-        const absPath = validateAndResolvePath(args.path, "path", rootReal);
-        const result = runScrubCheck(absPath, rootReal, maxFileBytes);
-        return formatToolSuccess(result as unknown as Record<string, unknown>);
-      },
-    ],
-    [
-      "evalvcr_diff_reports",
-      (args) => {
-        assertAllowedKeys(args, ["baselinePath", "currentPath"]);
-        const baselineAbs = validateAndResolvePath(
-          args.baselinePath,
-          "baselinePath",
-          rootReal
-        );
-        const currentAbs = validateAndResolvePath(
-          args.currentPath,
-          "currentPath",
-          rootReal
-        );
-        const result = diffReportFiles(
-          baselineAbs,
-          currentAbs,
-          rootReal,
-          maxFileBytes
-        );
-        return formatToolSuccess(result as unknown as Record<string, unknown>);
-      },
-    ],
-  ]);
 
   const handleMessage = async (
     raw: unknown
@@ -1501,8 +1744,12 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
             'Invalid params for tools/call: "name" must be a non-empty string.'
           );
         }
-        const handler = toolHandlers.get(toolName);
-        if (!handler) {
+        if (
+          toolName !== "evalvcr_inspect_cassette" &&
+          toolName !== "evalvcr_verify_cassette" &&
+          toolName !== "evalvcr_scrub_check" &&
+          toolName !== "evalvcr_diff_reports"
+        ) {
           throw new McpRpcError(
             JSONRPC_INVALID_PARAMS,
             `Unknown tool: ${toolName}`
@@ -1517,7 +1764,37 @@ export function createMcpServer(options: McpServerOptions = {}): McpServer {
         }
         const toolArgs = (rawArgs ?? {}) as Record<string, unknown>;
         try {
-          const toolResult = handler(toolArgs);
+          let toolResult: McpToolCallResult;
+          switch (toolName) {
+            case "evalvcr_inspect_cassette":
+              toolResult = handleEvalvcrInspectCassette(
+                toolArgs,
+                rootReal,
+                maxFileBytes
+              );
+              break;
+            case "evalvcr_verify_cassette":
+              toolResult = handleEvalvcrVerifyCassette(
+                toolArgs,
+                rootReal,
+                maxFileBytes
+              );
+              break;
+            case "evalvcr_scrub_check":
+              toolResult = handleEvalvcrScrubCheck(
+                toolArgs,
+                rootReal,
+                maxFileBytes
+              );
+              break;
+            case "evalvcr_diff_reports":
+              toolResult = handleEvalvcrDiffReports(
+                toolArgs,
+                rootReal,
+                maxFileBytes
+              );
+              break;
+          }
           return makeRpcResult(id, toolResult);
         } catch (err) {
           if (err instanceof McpRpcError) {
@@ -1603,12 +1880,52 @@ export function startMcpStdioServer(
     }
   };
 
+  const QUEUE_HIGH_WATER = 64;
+  const MAX_QUEUED_MESSAGES = 256;
+  let queuedCount = 0;
+  let pausedForBackpressure = false;
+
   const enqueueLine = (line: string): void => {
+    if (queuedCount >= MAX_QUEUED_MESSAGES) {
+      writeLine(
+        JSON.stringify(
+          makeRpcError(
+            null,
+            JSONRPC_INTERNAL_ERROR,
+            "Server overloaded: maximum pending request queue exceeded."
+          )
+        )
+      );
+      return;
+    }
+    queuedCount += 1;
+    if (
+      !pausedForBackpressure &&
+      queuedCount >= QUEUE_HIGH_WATER &&
+      typeof input.pause === "function"
+    ) {
+      pausedForBackpressure = true;
+      input.pause();
+    }
     queue = queue.then(async () => {
-      if (closed) return;
-      const serialized = await server.handleLine(line);
-      if (serialized !== null) {
-        writeLine(serialized);
+      try {
+        if (closed) return;
+        const serialized = await server.handleLine(line);
+        if (serialized !== null) {
+          writeLine(serialized);
+        }
+      } finally {
+        queuedCount = Math.max(0, queuedCount - 1);
+        if (
+          pausedForBackpressure &&
+          !closed &&
+          !finishing &&
+          queuedCount < QUEUE_HIGH_WATER / 2 &&
+          typeof input.resume === "function"
+        ) {
+          pausedForBackpressure = false;
+          input.resume();
+        }
       }
     });
   };

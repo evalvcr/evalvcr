@@ -18,7 +18,12 @@ from pathlib import Path
 from typing import Any, Callable, NoReturn, Sequence
 
 from evalvcr._version import __version__
-from evalvcr.cassette import validate_cassette_v1, validate_report_v1
+from evalvcr.cassette import (
+    _HEX64_RE,
+    compute_cassette_integrity_digest,
+    validate_cassette_v1,
+    validate_report_v1,
+)
 from evalvcr.scrub import scrub_cassette_detailed, scrub_text
 
 MCP_PROTOCOL_VERSION: str = "2025-11-25"
@@ -64,6 +69,10 @@ _WINDOWS_DRIVE_RE = re.compile(r"^[a-zA-Z]:")
 _WINDOWS_DRIVE_ABS_RE = re.compile(r"^[a-zA-Z]:[\\/]")
 _URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _PATH_SEP_SPLIT_RE = re.compile(r"[\\/]")
+_WINDOWS_DEVICE_RE = re.compile(
+    r"\A(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|\Z)",
+    re.I | re.ASCII,
+)
 
 _READ_ONLY_ANNOTATIONS: dict[str, bool] = {
     "readOnlyHint": True,
@@ -388,6 +397,22 @@ def _validate_and_resolve_path(
             JSONRPC_INVALID_PARAMS,
             f'Invalid parameter "{field_name}": path traversal ("..") is not allowed.',
         )
+    if sys.platform == "win32":
+        for idx, seg in enumerate(segments):
+            if idx == 0 and has_windows_drive:
+                continue
+            if seg in ("", "."):
+                continue
+            if seg.endswith(".") or seg.endswith(" "):
+                raise McpRpcError(
+                    JSONRPC_INVALID_PARAMS,
+                    f'Invalid parameter "{field_name}": trailing dots or spaces in path segments are not allowed on Windows.',
+                )
+            if _WINDOWS_DEVICE_RE.match(seg):
+                raise McpRpcError(
+                    JSONRPC_INVALID_PARAMS,
+                    f'Invalid parameter "{field_name}": Windows reserved device names are not allowed.',
+                )
 
     resolved = (
         os.path.abspath(trimmed)
@@ -512,7 +537,8 @@ def _collect_scrub_targets(
             ) from exc
 
         for entry in entries:
-            if entry.name in _PRUNE_DIRS:
+            prune_name = entry.name.lower() if sys.platform == "win32" else entry.name
+            if prune_name in _PRUNE_DIRS:
                 continue
             full = os.path.join(real_dir, entry.name)
             try:
@@ -622,7 +648,23 @@ def _verify_cassette_file(
     max_file_bytes: int,
 ) -> dict[str, Any]:
     display = _display_relative_path(root_real, abs_path)
-    raw_text = _read_local_text_file(abs_path, display, max_file_bytes)
+    try:
+        raw_text = _read_local_text_file(abs_path, display, max_file_bytes)
+    except McpToolExecutionError as exc:
+        if str(exc).startswith(f'Unable to read file "{display}":'):
+            return {
+                "path": display,
+                "schemaVersion": None,
+                "valid": False,
+                "schemaValid": False,
+                "fingerprintsValid": False,
+                "scrubbedClean": False,
+                "interactionCount": 0,
+                "unscrubbedCount": 0,
+                "mismatchedFingerprints": [],
+                "issues": [scrub_text(str(exc))],
+            }
+        raise
 
     try:
         parsed = json.loads(raw_text, parse_constant=_reject_json_constant)
@@ -671,6 +713,12 @@ def _verify_cassette_file(
     issues: list[str] = []
     mismatched_fingerprints: list[dict[str, Any]] = []
 
+    if not cassette["scrubbing"]["enabled"]:
+        issues.append(
+            "Cassette scrubbing is disabled (scrubbing.enabled is false); "
+            "run 'evalvcr scrub <path> --write'"
+        )
+
     if delta_redacted > 0:
         issues.append(
             f"Unscrubbed secret or PII detected ({delta_redacted} new redaction(s)); "
@@ -679,7 +727,14 @@ def _verify_cassette_file(
 
     orig_interactions = cassette["interactions"]
     scrubbed_interactions = scrubbed["interactions"]
+    prev_seq = -1
     for i, actual in enumerate(orig_interactions):
+        seq_val = actual["seq"]
+        if seq_val <= prev_seq:
+            issues.append(
+                f"interactions[{i}].seq ({seq_val}) must be strictly monotonic (previous seq={prev_seq})"
+            )
+        prev_seq = seq_val
         expected = scrubbed_interactions[i] if i < len(scrubbed_interactions) else None
         if expected is not None and actual["fingerprint"] != expected["fingerprint"]:
             mismatched_fingerprints.append(
@@ -695,8 +750,24 @@ def _verify_cassette_file(
                 "run 'evalvcr scrub <path> --write'"
             )
 
+    if isinstance(parsed, dict) and "integrity" in parsed:
+        raw_integrity = parsed["integrity"]
+        if (
+            not isinstance(raw_integrity, dict)
+            or raw_integrity.get("algorithm") != "sha256"
+            or not isinstance(raw_integrity.get("digest"), str)
+            or not _HEX64_RE.fullmatch(raw_integrity["digest"])
+        ):
+            issues.append(
+                'integrity must be an object with algorithm "sha256" and 64-char hex digest'
+            )
+        elif raw_integrity["digest"] != compute_cassette_integrity_digest(cassette):
+            issues.append(
+                "Cassette integrity digest mismatch (cassette content may have been tampered)"
+            )
+
     fingerprints_valid = len(mismatched_fingerprints) == 0
-    scrubbed_clean = delta_redacted == 0
+    scrubbed_clean = delta_redacted == 0 and bool(cassette["scrubbing"]["enabled"])
     valid = fingerprints_valid and scrubbed_clean and len(issues) == 0
 
     return {
@@ -719,6 +790,7 @@ def _run_scrub_check(
     max_file_bytes: int,
 ) -> dict[str, Any]:
     display = _display_relative_path(root_real, abs_path)
+    is_directory_target = os.path.exists(abs_path) and os.path.isdir(abs_path)
     targets = _collect_scrub_targets(abs_path, display, root_real)
     files: list[dict[str, Any]] = []
     dirty_files = 0
@@ -726,12 +798,44 @@ def _run_scrub_check(
 
     for file_path in targets:
         rel = _display_relative_path(root_real, file_path)
-        parsed = _read_local_json_file(file_path, rel, max_file_bytes)
+        try:
+            parsed = _read_local_json_file(file_path, rel, max_file_bytes)
+        except McpToolExecutionError as exc:
+            if not is_directory_target:
+                raise
+            dirty_files += 1
+            issue_count += 1
+            files.append(
+                {
+                    "file": rel,
+                    "clean": False,
+                    "changed": False,
+                    "newRedactions": 0,
+                    "totalRedactedCount": 0,
+                    "rulesApplied": [],
+                    "error": scrub_text(str(exc)),
+                }
+            )
+            continue
         validated = validate_cassette_v1(parsed)
         if not validated.valid or validated.data is None:
-            raise McpToolExecutionError(
-                f'Invalid Cassette v1 "{rel}": {"; ".join(validated.errors)}'
+            msg = f'Invalid Cassette v1 "{rel}": {"; ".join(validated.errors)}'
+            if not is_directory_target:
+                raise McpToolExecutionError(msg)
+            dirty_files += 1
+            issue_count += 1
+            files.append(
+                {
+                    "file": rel,
+                    "clean": False,
+                    "changed": False,
+                    "newRedactions": 0,
+                    "totalRedactedCount": 0,
+                    "rulesApplied": [],
+                    "error": scrub_text(msg),
+                }
             )
+            continue
         original = f"{_dumps_pretty(validated.data)}\n"
         scrubbed, delta_redacted = scrub_cassette_detailed(validated.data)
         serialized = f"{_dumps_pretty(scrubbed)}\n"
@@ -897,8 +1001,50 @@ def _summarize_report_side(report: dict[str, Any]) -> dict[str, Any]:
 def diff_reports(
     baseline: dict[str, Any],
     current: dict[str, Any],
+    *,
+    max_score_drop: float | None = None,
+    max_cost_increase_usd: float | None = None,
+    fail_on_new_finding: str | None = None,
 ) -> dict[str, Any]:
     """Compare baseline and current Report v1 payloads and return a deterministic diff."""
+    if max_score_drop is not None:
+        if (
+            isinstance(max_score_drop, bool)
+            or not isinstance(max_score_drop, (int, float))
+            or not math.isfinite(float(max_score_drop))
+            or float(max_score_drop) < 0.0
+            or float(max_score_drop) > 1.0
+        ):
+            raise ValueError(
+                f"Invalid max_score_drop: expected finite number in 0..1, got {max_score_drop!r}"
+            )
+        max_score_drop = float(max_score_drop)
+
+    if max_cost_increase_usd is not None:
+        if (
+            isinstance(max_cost_increase_usd, bool)
+            or not isinstance(max_cost_increase_usd, (int, float))
+            or not math.isfinite(float(max_cost_increase_usd))
+            or float(max_cost_increase_usd) < 0.0
+        ):
+            raise ValueError(
+                f"Invalid max_cost_increase_usd: expected finite number >= 0, got {max_cost_increase_usd!r}"
+            )
+        max_cost_increase_usd = float(max_cost_increase_usd)
+
+    normalized_finding_gate: str | None = None
+    if fail_on_new_finding is not None:
+        if not isinstance(fail_on_new_finding, str) or fail_on_new_finding.lower() not in (
+            "error",
+            "warning",
+            "info",
+            "off",
+        ):
+            raise ValueError(
+                f"Invalid fail_on_new_finding: expected error|warning|info|off, got {fail_on_new_finding!r}"
+            )
+        normalized_finding_gate = fail_on_new_finding.lower()
+
     base_cases = _index_report_cases(baseline)
     curr_cases = _index_report_cases(current)
 
@@ -1027,6 +1173,12 @@ def diff_reports(
         float(curr_summary["totalCostUsd"]) - float(base_summary["totalCostUsd"])
     )
 
+    has_budget = (
+        max_score_drop is not None
+        or max_cost_increase_usd is not None
+        or normalized_finding_gate is not None
+    )
+
     has_regression = (
         _status_severity_rank(current["status"]) > _status_severity_rank(baseline["status"])
         or average_score_delta < 0
@@ -1036,38 +1188,118 @@ def diff_reports(
         or any(f["severity"] in ("error", "warning") for f in new_findings)
     )
 
-    return {
+    budget: dict[str, Any] | None = None
+    if has_budget:
+        breaches: list[str] = []
+        if max_score_drop is not None:
+            score_drop = _round_delta(
+                float(base_summary["averageScore"]) - float(curr_summary["averageScore"])
+            )
+            if score_drop > max_score_drop:
+                breaches.append(
+                    f"Average score dropped by {float(score_drop):.4f} (max allowed: {max_score_drop:.4f})"
+                )
+            if current["status"] == "error" and baseline["status"] != "error":
+                breaches.append(
+                    f"Run status degraded from {baseline['status']} to error"
+                )
+        else:
+            if _status_severity_rank(current["status"]) > _status_severity_rank(baseline["status"]):
+                breaches.append(
+                    f"Run status degraded from {baseline['status']} to {current['status']}"
+                )
+            if average_score_delta < 0:
+                breaches.append(
+                    f"Average score regressed by {abs(float(average_score_delta)):.4f}"
+                )
+            if pass_rate_delta < 0:
+                breaches.append(
+                    f"Pass rate regressed by {abs(float(pass_rate_delta)) * 100:.1f}%"
+                )
+            if len(regressions) > 0:
+                breaches.append(f"{len(regressions)} regressed case(s) detected")
+
+        if max_cost_increase_usd is not None:
+            if total_cost_usd_delta > max_cost_increase_usd:
+                breaches.append(
+                    f"Total cost increased by ${float(total_cost_usd_delta):.4f} (max allowed: ${max_cost_increase_usd:.4f})"
+                )
+
+        finding_gate = (
+            normalized_finding_gate if normalized_finding_gate is not None else "warning"
+        )
+        if finding_gate != "off":
+            matching_new = [
+                f
+                for f in new_findings
+                if (
+                    f["severity"] == "error"
+                    if finding_gate == "error"
+                    else f["severity"] in ("error", "warning")
+                    if finding_gate == "warning"
+                    else True
+                )
+            ]
+            if len(matching_new) > 0:
+                breaches.append(
+                    f"{len(matching_new)} new finding(s) at severity >= {finding_gate}"
+                )
+            elif findings_by_severity_delta["error"] > 0:
+                breaches.append(
+                    f"Error finding count increased by {findings_by_severity_delta['error']}"
+                )
+
+        budget = {
+            "passed": len(breaches) == 0,
+            "breaches": breaches,
+        }
+        if max_score_drop is not None:
+            budget["maxScoreDrop"] = max_score_drop
+        if max_cost_increase_usd is not None:
+            budget["maxCostIncreaseUsd"] = max_cost_increase_usd
+        if normalized_finding_gate is not None:
+            budget["failOnNewFinding"] = normalized_finding_gate
+        has_regression = not budget["passed"]
+
+    out: dict[str, Any] = {
         "schemaVersion": "evalvcr.report-diff.v1",
         "hasRegression": has_regression,
-        "baseline": _summarize_report_side(baseline),
-        "current": _summarize_report_side(current),
-        "deltas": {
-            "averageScore": average_score_delta,
-            "passRate": pass_rate_delta,
-            "casesPassed": cases_passed_delta,
-            "casesFailed": cases_failed_delta,
-            "findingsCount": findings_count_delta,
-            "findingsBySeverity": findings_by_severity_delta,
-            "totalDurationMs": total_duration_ms_delta,
-            "totalTokens": total_tokens_delta,
-            "totalCostUsd": total_cost_usd_delta,
-        },
-        "counts": {
-            "regressedCases": len(regressions),
-            "improvedCases": len(improvements),
-            "unchangedCases": unchanged_cases,
-            "addedCases": len(added_cases),
-            "removedCases": len(removed_cases),
-            "newFindings": len(new_findings),
-            "resolvedFindings": len(resolved_findings),
-        },
-        "regressions": regressions,
-        "improvements": improvements,
-        "addedCases": added_cases,
-        "removedCases": removed_cases,
-        "newFindings": new_findings,
-        "resolvedFindings": resolved_findings,
     }
+    if budget is not None:
+        out["budget"] = budget
+    out.update(
+        {
+            "baseline": _summarize_report_side(baseline),
+            "current": _summarize_report_side(current),
+            "deltas": {
+                "averageScore": average_score_delta,
+                "passRate": pass_rate_delta,
+                "casesPassed": cases_passed_delta,
+                "casesFailed": cases_failed_delta,
+                "findingsCount": findings_count_delta,
+                "findingsBySeverity": findings_by_severity_delta,
+                "totalDurationMs": total_duration_ms_delta,
+                "totalTokens": total_tokens_delta,
+                "totalCostUsd": total_cost_usd_delta,
+            },
+            "counts": {
+                "regressedCases": len(regressions),
+                "improvedCases": len(improvements),
+                "unchangedCases": unchanged_cases,
+                "addedCases": len(added_cases),
+                "removedCases": len(removed_cases),
+                "newFindings": len(new_findings),
+                "resolvedFindings": len(resolved_findings),
+            },
+            "regressions": regressions,
+            "improvements": improvements,
+            "addedCases": added_cases,
+            "removedCases": removed_cases,
+            "newFindings": new_findings,
+            "resolvedFindings": resolved_findings,
+        }
+    )
+    return out
 
 
 def _diff_report_files(
