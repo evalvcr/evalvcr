@@ -1487,7 +1487,7 @@ def run_mcp_stdio_server(
             if decoded:
                 _process_decoded_text(decoded)
     except (KeyboardInterrupt, BrokenPipeError, OSError, ValueError):
-        return 0
+        closed = True
 
     if not closed:
         trailing = decoder.decode(b"", final=True)

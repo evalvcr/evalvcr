@@ -188,13 +188,20 @@ def _is_contradiction_atom(part: str) -> bool:
     return False
 
 
+def _is_non_zero_decimal_literal(value: str) -> bool:
+    return (
+        re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", value) is not None
+        and re.search(r"[1-9]", value) is not None
+    )
+
+
 def _is_tautology_atom(part: str) -> bool:
     bare = _strip_outer_parens(part)
     if bare != part.strip() and (re.search(r"\bOR\b", bare, re.I) or re.search(r"\bAND\b", bare, re.I)):
         return _is_tautology_predicate(bare)
     if re.fullmatch(r"(?:1\s*=\s*1|0\s*=\s*0|true|not\s+false)", bare, re.I):
         return True
-    if re.fullmatch(r"[+-]?(?:0*[1-9]\d*(?:\.\d+)?|0+\.\d*[1-9]\d*)", bare):
+    if _is_non_zero_decimal_literal(bare):
         return True
     if re.match(r"^NOT(?:\s+|\s*\()", bare, re.I):
         inner = _strip_outer_parens(bare[3:].strip())

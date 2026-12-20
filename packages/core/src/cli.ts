@@ -241,6 +241,18 @@ function getStringFlag(
   return typeof v === "string" ? v : undefined;
 }
 
+function stripTrailingDotsAndSpaces(segment: string): string {
+  let end = segment.length;
+  while (end > 0) {
+    const ch = segment[end - 1];
+    if (ch !== "." && ch !== " ") {
+      break;
+    }
+    end -= 1;
+  }
+  return end === segment.length ? segment : segment.slice(0, end);
+}
+
 function normalizeComparablePath(filePath: string): string {
   if (process.platform !== "win32") {
     return filePath;
@@ -254,7 +266,7 @@ function normalizeComparablePath(filePath: string): string {
       if (segment === "" || segment === "." || segment === "..") {
         return segment;
       }
-      return segment.replace(/[. ]+$/g, "");
+      return stripTrailingDotsAndSpaces(segment);
     })
     .join("\\");
   return normalized.toLowerCase();

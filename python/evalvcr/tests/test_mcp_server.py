@@ -1331,6 +1331,30 @@ class TestMcpStdioFraming(unittest.TestCase):
             0,
         )
 
+        # 4. OSError on input stream exits cleanly with 0 without flushing partial buffered tail
+        class _InterruptingInputStream:
+            mode = "rb"
+
+            def __init__(self) -> None:
+                self._calls = 0
+
+            def read(self, _size: int = -1) -> bytes:
+                self._calls += 1
+                if self._calls == 1:
+                    return b'{"jsonrpc":"2.0","id":4,"method":"ping"}'
+                raise OSError("simulated read interruption")
+
+        err_out = io.BytesIO()
+        self.assertEqual(
+            run_mcp_stdio_server(
+                root_dir=REPO_ROOT,
+                input_stream=_InterruptingInputStream(),
+                output_stream=err_out,
+            ),
+            0,
+        )
+        self.assertEqual(err_out.getvalue(), b"")
+
 
 class TestMcpSubprocessE2E(unittest.TestCase):
     def _run_mcp_proc(

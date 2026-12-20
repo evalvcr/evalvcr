@@ -435,6 +435,8 @@ describe("Track 7: Windows path hardening, sanitizeCassetteName, BOM & null byte
     if (process.platform === "win32") {
       const code = await runCli(["inspect", saved, "--output", `${saved}.`]);
       expect(code).toBe(2);
+      const multiTrailCode = await runCli(["inspect", saved, "--output", `${saved}. . `]);
+      expect(multiTrailCode).toBe(2);
       expect(readFileSync(saved, "utf8")).toBe(`\uFEFF${rawContent}`);
     }
   });

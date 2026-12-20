@@ -86,6 +86,11 @@ function clampMtimesRecursive(dirPath, epochSec) {
   }
 }
 
+function readNullTerminatedUtf8(buf) {
+  const nulIndex = buf.indexOf(0);
+  return (nulIndex === -1 ? buf : buf.subarray(0, nulIndex)).toString("utf8");
+}
+
 function parseTarManifest(tgzPath) {
   const tarBuf = gunzipSync(readFileSync(tgzPath));
   const entries = [];
@@ -97,9 +102,9 @@ function parseTarManifest(tgzPath) {
     const isZeroBlock = header.every((byte) => byte === 0);
     if (isZeroBlock) break;
 
-    const rawName = header.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
-    const rawPrefix = header.subarray(345, 500).toString("utf8").replace(/\0.*$/, "");
-    const rawSize = header.subarray(124, 136).toString("utf8").replace(/\0.*$/, "").trim();
+    const rawName = readNullTerminatedUtf8(header.subarray(0, 100));
+    const rawPrefix = readNullTerminatedUtf8(header.subarray(345, 500));
+    const rawSize = readNullTerminatedUtf8(header.subarray(124, 136)).trim();
     const typeFlag = String.fromCharCode(header[156] || 48);
     const size = rawSize ? Number.parseInt(rawSize, 8) : 0;
 

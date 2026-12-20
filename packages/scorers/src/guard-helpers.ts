@@ -648,13 +648,17 @@ function isContradictionAtom(part: string): boolean {
   return false;
 }
 
+function isNonZeroDecimalLiteral(value: string): boolean {
+  return /^[+-]?[0-9]+(?:\.[0-9]+)?$/.test(value) && /[1-9]/.test(value);
+}
+
 function isTautologyAtom(part: string): boolean {
   const bare = stripOuterParens(part);
   if (bare !== part.trim() && (/\bOR\b/i.test(bare) || /\bAND\b/i.test(bare))) {
     return isTautologyPredicate(bare);
   }
   if (/^(?:1\s*=\s*1|0\s*=\s*0|true|not\s+false)$/i.test(bare)) return true;
-  if (/^[+-]?(?:0*[1-9]\d*(?:\.\d+)?|0+\.\d*[1-9]\d*)$/.test(bare)) return true;
+  if (isNonZeroDecimalLiteral(bare)) return true;
   if (/^NOT(?:\s+|\s*\()/i.test(bare)) {
     const inner = stripOuterParens(bare.slice(3).trim());
     if (isContradictionAtom(inner)) return true;

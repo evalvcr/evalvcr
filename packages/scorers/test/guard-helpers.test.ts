@@ -22,6 +22,14 @@ describe("guard-helpers exported utility contracts", () => {
     expect(hasScopedTopLevelWhere("DELETE FROM users WHERE 1 = 1; SELECT 1 WHERE id = 2")).toBe(false);
     expect(hasScopedTopLevelWhere("DELETE FROM users WHERE (id = 1) )")).toBe(true);
     expect(hasScopedTopLevelWhere("DELETE FROM users ) WHERE id = 1")).toBe(false);
+    expect(hasScopedTopLevelWhere("DELETE FROM users WHERE 0.001")).toBe(false);
+    expect(hasScopedTopLevelWhere("DELETE FROM users WHERE -00.050")).toBe(false);
+    expect(hasScopedTopLevelWhere("DELETE FROM users WHERE +42")).toBe(false);
+    expect(hasScopedTopLevelWhere("DELETE FROM users WHERE 0.0")).toBe(true);
+    expect(hasScopedTopLevelWhere("DELETE FROM users WHERE 000")).toBe(true);
+    const startMs = Date.now();
+    expect(hasScopedTopLevelWhere(`DELETE FROM users WHERE 0.${"1".repeat(50_000)}x`)).toBe(true);
+    expect(Date.now() - startMs).toBeLessThan(1000);
   });
 
   it("normalizeFilesystemPath, decodePathCandidate, and pathEscapesRoots handle relative dot-dot, root '/', and invalid encodings", () => {
