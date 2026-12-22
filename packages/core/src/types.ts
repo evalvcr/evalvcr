@@ -349,12 +349,37 @@ export interface VCRInteractionInput {
       };
 }
 
+export interface ScrubCollisionEvent {
+  seq: number;
+  firstSeq: number;
+  kind: InteractionKind;
+  provider: string;
+  target: string;
+  fingerprint: string;
+  scrubbedFields: string[];
+}
+
+export interface FallbackMatchEvent {
+  seq: number;
+  matchedIndex: number;
+  kind: InteractionKind;
+  provider: string;
+  recordedProvider: string;
+  target: string;
+  fingerprint: string;
+  recordedFingerprint: string;
+  degraded: true;
+  reason: "kind-and-target-fallback";
+}
+
 export interface VCRController {
   readonly name: string;
   readonly mode: VCRMode;
   readonly cassettePath: string;
   interact(input: VCRInteractionInput): Promise<CassetteInteractionV1>;
   getFaultHistory?(): FaultEvent[];
+  getScrubCollisions?(): ScrubCollisionEvent[];
+  getFallbackMatches?(): FallbackMatchEvent[];
   verifyComplete(): void;
   save(): Promise<string>;
   close(): Promise<void>;

@@ -9,9 +9,9 @@
 | Component | Package / Path | Runtime | Responsibilities |
 | --- | --- | --- | --- |
 | Core Engine & CLI | `evalvcr` (`packages/core`) | Node `>= 20` (ESM, zero runtime deps) | VCR Cassette v1 engine, 7-step secret/PII scrubber, RFC 8785 JCS canonical JSON & SHA-256 fingerprinting, shape-preserving request normalizers, `defineEval` runner, `evalite-compat`, MCP/AI-SDK/Anthropic/OpenAI/Gemini/`fetch` interceptors, streaming replay, `diff`/`verify`/`init`/`scrub` commands, SQLite/JSON storage, local web UI (`evalvcr serve`), reporters (`pretty`, JSON, JUnit XML, SARIF 2.1.0). |
-| Atomic Scorers | `@evalvcr/scorers` (`packages/scorers`) | Node `>= 20` (ESM, depends only on `evalvcr`) | 22 modular single-file scorers: 12 deterministic quality, tool, and budget scorers, 9 SARIF-emitting security and integrity guards, plus opt-in cached `llmJudge`. |
+| Atomic Scorers | `@evalvcr/scorers` (`packages/scorers`) | Node `>= 20` (ESM, depends only on `evalvcr`) | 24 modular single-file scorers: 14 deterministic quality, tool, and budget scorers, 9 SARIF-emitting security and integrity guards, plus opt-in cached `llmJudge`. |
 | Optional History Adapter | `@evalvcr/storage-neon` (`packages/storage-neon`) | Node `>= 20` (ESM, depends only on `evalvcr`) | Optional Neon Serverless Postgres adapter for storing historical PR-branch evaluation runs via SQL-over-HTTP. |
-| Python Companion | `evalvcr` on PyPI (`python/evalvcr`) | Python `>= 3.10` (stdlib-only; optional `pytest` extra) | Byte-compatible Cassette v1, Report v1, Diff v1, Verify v1, 7-step scrubber, async `httpx` / OpenAI / Anthropic / Gemini / MCP interceptors, 22 scorers, CLI, and guarded `pytest11` plugin. |
+| Python Companion | `evalvcr` on PyPI (`python/evalvcr`) | Python `>= 3.10` (stdlib-only; optional `pytest` extra) | Byte-compatible Cassette v1, Report v1, Diff v1, Verify v1, 7-step scrubber, async `httpx` / OpenAI / Anthropic / Gemini / MCP interceptors, 24 scorers, CLI, and guarded `pytest11` plugin. |
 | Browser Playground | `@evalvcr/playground` (`apps/playground`) | Static Vite + TypeScript SPA (zero runtime deps) | Client-only trace waterfall, JSON/redaction inspector, drift diff viewer, security findings filter, Markdown/CSV/JSON exports, and SVG badge studio. |
 | Composite GitHub Action | `action.yml` & `action/` | Node `>= 20` (ESM, zero runtime deps) | Runs `evalvcr` in CI, emits GitHub Job Summaries, produces SARIF 2.1.0 for Code Scanning, enforces `fail-on` thresholds, and posts opt-in sticky PR comments. |
 | Container Image | `Dockerfile` | Non-root `node:22-alpine` (digest-pinned) | Multi-arch (`linux/amd64`, `linux/arm64`) CLI runtime exposing `/usr/local/bin/evalvcr`. |
@@ -32,12 +32,12 @@ Agent / Eval Task
 [3] Canonical Request Envelope + Opt-In Normalizers -> RFC 8785 JCS JSON -> SHA-256 Fingerprint
   |
   +---> mode=record : execute live call -> scrub response -> write Cassette v1 (.evalvcr.json)
-  +---> mode=replay : match cassette interaction; fall back to live only on miss
+  +---> mode=replay : match cassette interaction offline (FIFO); throw CassetteMissError on miss (zero live fallback)
   +---> mode=auto   : replay existing cassette or record if missing
   +---> mode=strict : replay strictly from cassette; fail closed with CassetteDriftError on drift/miss
   |
   v
-[4] Eval Runner (TS defineEval / Python runner & pytest11) -> 22 Atomic Scorers + Security Guards
+[4] Eval Runner (TS defineEval / Python runner & pytest11) -> 24 Atomic Scorers + Security Guards
   |
   v
 [5] Report v1 (evalvcr.report.v1) -> Pretty CLI, JSON, JUnit XML, SARIF 2.1.0, Local UI, Storage, GitHub Action

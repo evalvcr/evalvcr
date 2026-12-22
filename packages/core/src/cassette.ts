@@ -28,13 +28,17 @@ import type {
   CassetteInteractionV1,
   CassetteV1,
   DriftDiffItem,
+  FallbackMatchEvent,
   InteractionKind,
   RequestNormalizer,
+  ScrubCollisionEvent,
   VCRController,
   VCRInteractionInput,
   VCRMode,
 } from "./types.js";
 import { EVALVCR_VERSION } from "./version.js";
+
+export type { FallbackMatchEvent, ScrubCollisionEvent };
 
 export interface VCREngineOptions {
   name: string;
@@ -44,6 +48,8 @@ export interface VCREngineOptions {
   scrub?: boolean;
   saveOnError?: boolean;
   allowFallbackMatch?: boolean;
+  /** Policy when distinct pre-scrub requests collapse to the same post-scrub fingerprint during recording. Default: "warn" (preserves Cassette v1 backward compatibility). */
+  onScrubCollision?: "warn" | "error" | "ignore";
   requestNormalizers?: RequestNormalizer[];
   faults?: readonly FaultRule[];
   faultSeed?: number;
@@ -240,6 +246,20 @@ export class CassetteDriftError extends Error {
   }
 }
 
+export class CassetteScrubCollisionError extends Error {
+  readonly cassetteName: string;
+  readonly event: ScrubCollisionEvent;
+
+  constructor(cassetteName: string, event: ScrubCollisionEvent) {
+    super(
+      `Cassette scrub collision in "${scrubText(cassetteName)}" at seq=${event.seq} (matches earlier seq=${event.firstSeq}): distinct pre-scrub requests collapsed to identical post-scrub fingerprint=${event.fingerprint} for ${event.kind} (${event.provider}) target "${scrubText(event.target)}"`
+    );
+    this.name = "CassetteScrubCollisionError";
+    this.cassetteName = cassetteName;
+    this.event = event;
+  }
+}
+
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const CASSETTE_NAME_MAX_LEN = 100;
 
@@ -429,6 +449,7 @@ export class VCREngine implements VCRController {
   private readonly scrubEnabled: boolean;
   private readonly saveOnError: boolean;
   private readonly allowFallbackMatch: boolean;
+  private readonly onScrubCollision: "warn" | "error" | "ignore";
   private readonly requestNormalizers: readonly RequestNormalizer[];
   private readonly faultEngine: FaultEngine;
   private readonly sdkVersion: string;
@@ -445,6 +466,10 @@ export class VCREngine implements VCRController {
   private dirty = false;
   private totalRedactedCount = 0;
   private rulesApplied: string[] = [];
+  /** Ephemeral in-RAM map (never persisted): post-scrub fingerprint -> first recorded pre-scrub normalized envelope digest + seq. */
+  private recordedRawByFingerprint = new Map<string, { seq: number; rawEnvelopeHash: string }>();
+  private scrubCollisions: ScrubCollisionEvent[] = [];
+  private fallbackMatches: FallbackMatchEvent[] = [];
 
   constructor(options: VCREngineOptions) {
     this.name = options.name;
@@ -452,6 +477,17 @@ export class VCREngine implements VCRController {
     this.scrubEnabled = options.scrub ?? true;
     this.saveOnError = options.saveOnError ?? false;
     this.allowFallbackMatch = options.allowFallbackMatch ?? false;
+    const onScrubCollision = options.onScrubCollision ?? "warn";
+    if (
+      onScrubCollision !== "warn" &&
+      onScrubCollision !== "error" &&
+      onScrubCollision !== "ignore"
+    ) {
+      throw new RangeError(
+        `Invalid onScrubCollision policy: ${String(onScrubCollision)} (expected "warn", "error", or "ignore")`
+      );
+    }
+    this.onScrubCollision = onScrubCollision;
     this.requestNormalizers = options.requestNormalizers
       ? [...options.requestNormalizers]
       : [];
@@ -598,6 +634,77 @@ export class VCREngine implements VCRController {
     return fault.syntheticInteraction;
   }
 
+  private computePreScrubNormalizedDigest(
+    kind: InteractionKind,
+    provider: string,
+    rawRequest: CassetteInteractionRequestV1
+  ): string {
+    const normalizedPreScrub =
+      this.requestNormalizers.length > 0
+        ? applyRequestNormalizers(rawRequest, this.requestNormalizers, {
+            kind,
+            provider,
+          })
+        : rawRequest;
+    const rawEnvelope = buildFingerprintEnvelopeFromScrubbed(
+      kind,
+      provider,
+      normalizedPreScrub
+    );
+    return createHash("sha256")
+      .update(canonicalJson(rawEnvelope), "utf8")
+      .digest("hex");
+  }
+
+  private checkRecordScrubCollision(params: {
+    slotIndex: number;
+    kind: InteractionKind;
+    provider: string;
+    rawRequest: CassetteInteractionRequestV1;
+    effectiveReq: CassetteInteractionRequestV1;
+    fingerprint: string;
+    scrubbedFields: string[];
+  }): void {
+    if (!this.scrubEnabled) {
+      return;
+    }
+    const rawEnvelopeHash = this.computePreScrubNormalizedDigest(
+      params.kind,
+      params.provider,
+      params.rawRequest
+    );
+    const prev = this.recordedRawByFingerprint.get(params.fingerprint);
+    if (!prev) {
+      this.recordedRawByFingerprint.set(params.fingerprint, {
+        seq: params.slotIndex,
+        rawEnvelopeHash,
+      });
+      return;
+    }
+    if (prev.rawEnvelopeHash === rawEnvelopeHash) {
+      // Identical pre-scrub (post-normalizer) request: legitimate retry/polling or intentional opt-in normalizer collapse.
+      return;
+    }
+    const event: ScrubCollisionEvent = {
+      seq: params.slotIndex,
+      firstSeq: prev.seq,
+      kind: params.kind,
+      provider: params.provider,
+      target: scrubText(String(params.effectiveReq.target)),
+      fingerprint: params.fingerprint,
+      scrubbedFields: [...params.scrubbedFields],
+    };
+    this.scrubCollisions.push(event);
+    if (this.onScrubCollision === "error") {
+      throw new CassetteScrubCollisionError(this.name, event);
+    }
+    if (this.onScrubCollision === "warn") {
+      console.warn(
+        `[evalvcr] Warning: record-time scrub collision in "${scrubText(this.name)}" at seq=${event.seq} (matches seq=${event.firstSeq}, fingerprint=${event.fingerprint.slice(0, 12)}...). Distinct pre-scrub requests collapsed after redaction; replay cannot distinguish them under zero-secret Cassette v1.`
+      );
+    }
+  }
+
   async interact(input: VCRInteractionInput): Promise<CassetteInteractionV1> {
     const snapshotRequest = <T>(val: T): T => {
       try {
@@ -610,8 +717,11 @@ export class VCREngine implements VCRController {
         }
       }
     };
+    const rawReqSnapshot = this.isRecordingEffectiveMode() && this.scrubEnabled
+      ? snapshotRequest(input.request)
+      : input.request;
     const scrubbedReq = this.scrubEnabled
-      ? scrubValueDetailed(input.request, "request")
+      ? scrubValueDetailed(rawReqSnapshot, "request")
       : {
           value: snapshotRequest(input.request),
           redactedCount: 0,
@@ -649,6 +759,16 @@ export class VCREngine implements VCRController {
         0,
         Math.round((performance.now() - start) * 100) / 100
       );
+
+      this.checkRecordScrubCollision({
+        slotIndex,
+        kind: input.kind,
+        provider: input.provider,
+        rawRequest: rawReqSnapshot,
+        effectiveReq,
+        fingerprint,
+        scrubbedFields: scrubbedReq.scrubbedFields,
+      });
 
       const scrubbedResp = this.scrubEnabled
         ? scrubValueDetailed(result.response, "response")
@@ -807,6 +927,7 @@ export class VCREngine implements VCRController {
       }
     }
 
+    let usedFallbackMatch = false;
     if (matchedIndex === -1 && this.allowFallbackMatch) {
       const scrubbedTarget = scrubValue(effectiveReq.target);
       for (let i = 0; i < this.recorded.length; i += 1) {
@@ -817,6 +938,7 @@ export class VCREngine implements VCRController {
             scrubbedTarget
         ) {
           matchedIndex = i;
+          usedFallbackMatch = true;
           break;
         }
       }
@@ -925,12 +1047,43 @@ export class VCREngine implements VCRController {
       return faulted;
     }
 
+    if (usedFallbackMatch) {
+      const matchedItem = this.recorded[matchedIndex];
+      const fallbackEvent: FallbackMatchEvent = {
+        seq: matchedItem.seq,
+        matchedIndex,
+        kind: input.kind,
+        provider: input.provider,
+        recordedProvider: matchedItem.provider,
+        target: scrubText(String(scrubValue(effectiveReq.target))),
+        fingerprint,
+        recordedFingerprint: this.recordedComparison(matchedItem).fingerprint,
+        degraded: true,
+        reason: "kind-and-target-fallback",
+      };
+      this.fallbackMatches.push(fallbackEvent);
+      console.warn(
+        `[evalvcr] Warning: degraded fallback match in "${scrubText(this.name)}" (${this.mode} mode, allowFallbackMatch=true) matched recorded index=${matchedIndex} by (kind=${input.kind}, target="${fallbackEvent.target}") ignoring provider/body/MCP params. Do not treat fallback-matched runs as assured replay.`
+      );
+    }
+
     this.consumedIndices.add(matchedIndex);
     return this.recorded[matchedIndex];
   }
 
   getFaultHistory(): FaultEvent[] {
     return this.faultEngine.getHistory();
+  }
+
+  getScrubCollisions(): ScrubCollisionEvent[] {
+    return this.scrubCollisions.map((e) => ({
+      ...e,
+      scrubbedFields: [...e.scrubbedFields],
+    }));
+  }
+
+  getFallbackMatches(): FallbackMatchEvent[] {
+    return this.fallbackMatches.map((e) => ({ ...e }));
   }
 
   verifyComplete(): void {
@@ -1065,9 +1218,18 @@ export class VCREngine implements VCRController {
     }
   }
 
+  /** Package-visible: releases ephemeral in-RAM pre-scrub tracking state. */
+  clearEphemeralState(): void {
+    this.recordedRawByFingerprint.clear();
+  }
+
   async close(): Promise<void> {
-    await this.saveIfDirty();
-    this.verifyComplete();
+    try {
+      await this.saveIfDirty();
+      this.verifyComplete();
+    } finally {
+      this.clearEphemeralState();
+    }
   }
 }
 
@@ -1083,11 +1245,15 @@ export async function withVCR<T>(
     fnError = err;
     throw err;
   } finally {
-    if (fnError === undefined || vcr.shouldSaveOnError()) {
-      await vcr.saveIfDirty();
-    }
-    if (fnError === undefined) {
-      vcr.verifyComplete();
+    try {
+      if (fnError === undefined || vcr.shouldSaveOnError()) {
+        await vcr.saveIfDirty();
+      }
+      if (fnError === undefined) {
+        vcr.verifyComplete();
+      }
+    } finally {
+      vcr.clearEphemeralState();
     }
   }
 }

@@ -49,6 +49,13 @@ under the MIT License.
    tested capabilities.
 4. **Vendor Neutrality:** No vendor lock-in; cassettes and reports use open,
    documented JSON schemas.
+5. **Open-Source Core Commitment (Pure MIT, Zero Paywalls):** The `evalvcr` core
+   packages (`packages/core`, `@evalvcr/scorers`, `python/evalvcr`,
+   `@evalvcr/playground`, `action/`, and CLI) remain 100% MIT-licensed and
+   local-first with zero telemetry and zero feature paywalls. Any separately
+   developed commercial product or hosted offering must live in an independent
+   brand and repository without gating or degrading `evalvcr` core
+   functionality.
 
 ## Succession & Maintainer Changes
 

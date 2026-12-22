@@ -89,3 +89,40 @@ issuer.
   enforce strict browser isolation.
 - **Safe CI Action:** Uses standard `pull_request` workflows (never
   `pull_request_target`).
+
+## Assurance Boundaries & Known Limitations
+
+Under the public zero-secret Cassette v1 threat model (no secret key material,
+raw unredacted values, or raw hashes persisted to `.evalvcr.json`):
+
+- **Post-Redaction Indistinguishability (Information Loss, Not a SHA-256 Collision):**
+  Because `evalvcr` scrubs sensitive values to fixed placeholders (such as
+  `[REDACTED:PII]` or `[REDACTED:SECRET]`) *before* canonical JCS + SHA-256
+  fingerprinting and writing Cassette v1 files without any persisted secret key,
+  two distinct pre-scrub inputs that differ only inside redacted spans collapse
+  to the same post-scrub fingerprint. Consequently, neither `replay` nor `strict`
+  mode can prove semantic identity of already-redacted values across replay runs
+  (for example, replaying `to="bob@sample.test"` against a single recorded
+  request for `to="alice@sample.test"`). `strict` guarantees exact sequence and
+  structural matching of the *post-scrub* canonical request envelope, not raw
+  identity of redacted substrings. For security-critical assertions over redacted
+  fields (such as email recipients or account IDs), assert on non-PII synthetic
+  test identifiers or explicit application/business-oracle checks rather than
+  relying solely on VCR replay matching.
+- **Record-Time Scrub Collision Detection:** During `record` (and initial `auto`
+  capture), `VCREngine` / `CassetteVCR` compares an ephemeral in-RAM digest of
+  each normalized pre-scrub request envelope against earlier interactions sharing
+  the same post-scrub fingerprint (raw values and raw digests are never written
+  to disk). Legitimate identical-raw retries/polling and intentional opt-in
+  `requestNormalizers` collapses are not flagged; distinct pre-scrub requests
+  that collapse after scrubbing are recorded in `getScrubCollisions()` /
+  `get_scrub_collisions()` and governed by `onScrubCollision` /
+  `on_scrub_collision` (`"warn"` default, `"error"` to fail closed, `"ignore"` to
+  silence warnings).
+- **Opt-In Degraded Fallback Matching (`allowFallbackMatch` / `allow_fallback_match`):**
+  Defaults to `false` and is never consulted in `strict` mode. When explicitly
+  enabled in `replay` or `auto` mode, fallback matching relaxes matching to the
+  first unconsumed `(kind, scrubbed target)` pair and ignores `provider`, request
+  `body`, and `mcp.params`. Every fallback match emits a warning and is recorded
+  via `getFallbackMatches()` / `get_fallback_matches()` (`degraded: true`); do
+  not treat runs using fallback matching as assured replay.

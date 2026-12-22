@@ -20,7 +20,7 @@ runtime dependencies without explicit maintainer approval.
   `evalvcr/evalite-compat`, MCP/AI-SDK/Anthropic/OpenAI/Gemini/`fetch` interceptors,
   streaming replay, `evalvcr diff`, `evalvcr init`, `evalvcr scrub --check`,
   SQLite/JSON storage, local Web UI (`evalvcr serve`), and CLI.
-- `packages/scorers` (`@evalvcr/scorers`): 22 atomic scorers (12 deterministic
+- `packages/scorers` (`@evalvcr/scorers`): 24 atomic scorers (14 deterministic
   quality, tool, and budget scorers, 9 security/integrity guards, plus cached `llmJudge`).
 - `packages/storage-neon` (`@evalvcr/storage-neon`): optional Neon Postgres
   PR-branch history adapter.

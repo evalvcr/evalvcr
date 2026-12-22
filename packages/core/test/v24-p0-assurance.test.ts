@@ -1,0 +1,422 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
+// packages/core/test/v24-p0-assurance.test.ts
+// Regression tests for V2.4 P0 assurance boundaries:
+//   1. Single-request replay-time substitution (post-redaction indistinguishability)
+//   2. Record-time scrub collision detection (distinguishing retries, real collisions, opt-in normalizers)
+//   3. Fallback matching (default false, strict bypass, opt-in degraded warning & tracking)
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  CassetteDriftError,
+  CassetteMissError,
+  CassetteScrubCollisionError,
+  VCREngine,
+  uuidNormalizer,
+  validateCassetteV1,
+} from "../src/index.js";
+import type { VCRInteractionInput } from "../src/index.js";
+
+function mcpCall(
+  toolName: string,
+  args: Record<string, unknown>,
+  target = "mcp://mailer",
+  provider = "mcp"
+): Omit<VCRInteractionInput, "execute"> {
+  return {
+    kind: "mcp.stdio",
+    provider,
+    request: {
+      target,
+      mcp: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: toolName, arguments: args },
+        transport: "stdio",
+      },
+    },
+  };
+}
+
+describe("V2.4 P0 assurance boundaries (TypeScript)", () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "evalvcr-v24-p0-ts-test-"));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  describe("1. Single-request replay-time substitution (documented boundary)", () => {
+    it.each(["strict", "replay"] as const)(
+      "documents post-redaction indistinguishability under zero-secret Cassette v1 in %s mode",
+      async (mode) => {
+        const cassettePath = join(tmpDir, `c15-${mode}.evalvcr.json`);
+        const rec = new VCREngine({
+          name: `c15-${mode}`,
+          cassettePath,
+          mode: "record",
+        });
+        await rec.interact({
+          ...mcpCall("send_email", { to: "alice@sample.test", subject: "Receipt" }),
+          execute: async () => ({
+            response: { body: { deliveredTo: "recipient-A", status: "sent" } },
+          }),
+        });
+        await rec.close();
+
+        // Disk cassette contains zero raw emails and zero raw hashes.
+        const diskText = readFileSync(cassettePath, "utf8");
+        expect(diskText).not.toContain("alice@sample.test");
+        expect(diskText).toContain("[REDACTED:PII]");
+        expect(validateCassetteV1(JSON.parse(diskText)).valid).toBe(true);
+
+        // Replaying with bob@sample.test produces the same post-scrub fingerprint.
+        const rep = new VCREngine({
+          name: `c15-${mode}`,
+          cassettePath,
+          mode,
+        });
+        const matched = await rep.interact({
+          ...mcpCall("send_email", { to: "bob@sample.test", subject: "Receipt" }),
+          execute: async () => ({
+            response: { body: { deliveredTo: "live-must-not-run" } },
+          }),
+        });
+        await rep.close();
+        expect(matched.response.body).toEqual({
+          deliveredTo: "recipient-A",
+          status: "sent",
+        });
+      }
+    );
+  });
+
+  describe("2. Record-time scrub collision detection", () => {
+    it("allows legitimate identical-raw retry/polling with zero false positives", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const cassettePath = join(tmpDir, "c01-retry.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c01-retry",
+        cassettePath,
+        mode: "record",
+        onScrubCollision: "error",
+      });
+      await rec.interact({
+        ...mcpCall("poll_job", { jobId: "job-1", owner: "alice@sample.test" }),
+        execute: async () => ({ response: { body: { state: "pending" } } }),
+      });
+      await rec.interact({
+        ...mcpCall("poll_job", { jobId: "job-1", owner: "alice@sample.test" }),
+        execute: async () => ({ response: { body: { state: "done" } } }),
+      });
+      await rec.close();
+
+      expect(rec.getScrubCollisions()).toEqual([]);
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(rec.getCassette().interactions).toHaveLength(2);
+    });
+
+    it("detects distinct pre-scrub requests collapsing to identical post-scrub fingerprint (default warn)", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const cassettePath = join(tmpDir, "c02-warn.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c02-warn",
+        cassettePath,
+        mode: "record",
+      });
+      await rec.interact({
+        ...mcpCall("send_email", { to: "alice@sample.test", subject: "Alert" }),
+        execute: async () => ({ response: { body: { tag: "alice" } } }),
+      });
+      await rec.interact({
+        ...mcpCall("send_email", { to: "bob@sample.test", subject: "Alert" }),
+        execute: async () => ({ response: { body: { tag: "bob" } } }),
+      });
+      await rec.close();
+
+      const collisions = rec.getScrubCollisions();
+      expect(collisions).toHaveLength(1);
+      expect(collisions[0].firstSeq).toBe(0);
+      expect(collisions[0].seq).toBe(1);
+      expect(collisions[0].kind).toBe("mcp.stdio");
+      expect(collisions[0].scrubbedFields.length).toBeGreaterThan(0);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // Zero raw PII or raw hashes persisted to Cassette v1 on disk.
+      const diskText = readFileSync(cassettePath, "utf8");
+      expect(diskText).not.toContain("alice@sample.test");
+      expect(diskText).not.toContain("bob@sample.test");
+      expect(diskText).not.toContain("rawEnvelopeHash");
+      expect(validateCassetteV1(JSON.parse(diskText)).valid).toBe(true);
+    });
+
+    it("throws CassetteScrubCollisionError when onScrubCollision is 'error' without mutating counts for rejected call", async () => {
+      const cassettePath = join(tmpDir, "c02-error.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c02-error",
+        cassettePath,
+        mode: "record",
+        onScrubCollision: "error",
+      });
+      await rec.interact({
+        ...mcpCall("send_email", { to: "alice@sample.test", subject: "Alert" }),
+        execute: async () => ({ response: { body: { tag: "alice" } } }),
+      });
+      const countAfterFirst = rec.getCassette().scrubbing.redactedCount;
+      await expect(
+        rec.interact({
+          ...mcpCall("send_email", { to: "bob@sample.test", subject: "Alert" }),
+          execute: async () => ({ response: { body: { tag: "bob" } } }),
+        })
+      ).rejects.toThrow(CassetteScrubCollisionError);
+      expect(rec.getScrubCollisions()).toHaveLength(1);
+      expect(rec.getCassette().interactions).toHaveLength(1);
+      expect(rec.getCassette().scrubbing.redactedCount).toBe(countAfterFirst);
+    });
+
+    it("silences console warning when onScrubCollision is 'ignore' while still tracking events", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const cassettePath = join(tmpDir, "c02-ignore.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c02-ignore",
+        cassettePath,
+        mode: "record",
+        onScrubCollision: "ignore",
+      });
+      await rec.interact({
+        ...mcpCall("send_email", { to: "alice@sample.test" }),
+        execute: async () => ({ response: { body: { ok: 1 } } }),
+      });
+      await rec.interact({
+        ...mcpCall("send_email", { to: "bob@sample.test" }),
+        execute: async () => ({ response: { body: { ok: 2 } } }),
+      });
+      await rec.close();
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(rec.getScrubCollisions()).toHaveLength(1);
+    });
+
+    it("rejects invalid onScrubCollision policy at construction", () => {
+      expect(
+        () =>
+          new VCREngine({
+            name: "bad-policy",
+            cassettePath: join(tmpDir, "bad.evalvcr.json"),
+            onScrubCollision: "boom" as unknown as "warn",
+          })
+      ).toThrow(RangeError);
+    });
+
+    it("does NOT misclassify intentional opt-in normalizer collapse as a scrub collision", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const cassettePath = join(tmpDir, "c07-normalizer.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c07-normalizer",
+        cassettePath,
+        mode: "record",
+        onScrubCollision: "error",
+        requestNormalizers: [uuidNormalizer()],
+      });
+      const ix0 = await rec.interact({
+        ...mcpCall("lookup", {
+          requestId: "11111111-1111-4111-8111-111111111111",
+          item: "sku-9",
+        }),
+        execute: async () => ({ response: { body: { ok: true } } }),
+      });
+      const ix1 = await rec.interact({
+        ...mcpCall("lookup", {
+          requestId: "22222222-2222-4222-8222-222222222222",
+          item: "sku-9",
+        }),
+        execute: async () => ({ response: { body: { ok: true } } }),
+      });
+      await rec.close();
+
+      expect(ix0.fingerprint).toBe(ix1.fingerprint);
+      expect(rec.getScrubCollisions()).toEqual([]);
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it("ignores rotated Authorization header and incrementing mcp.id on identical-raw retry (zero false positives)", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const cassettePath = join(tmpDir, "c04-headers-mcpid.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c04-headers-mcpid",
+        cassettePath,
+        mode: "record",
+        onScrubCollision: "error",
+      });
+      const rotatedAuthA = "Token synthetic-alpha-001";
+      const rotatedAuthB = "Token synthetic-beta-002";
+      await rec.interact({
+        kind: "mcp.http",
+        provider: "mcp",
+        request: {
+          target: "https://mcp.sample.test/rpc",
+          headers: { Authorization: rotatedAuthA },
+          mcp: {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "poll_job", arguments: { owner: "alice@sample.test" } },
+            transport: "http",
+          },
+        },
+        execute: async () => ({ response: { body: { state: "pending" } } }),
+      });
+      await rec.interact({
+        kind: "mcp.http",
+        provider: "mcp",
+        request: {
+          target: "https://mcp.sample.test/rpc",
+          headers: { Authorization: rotatedAuthB },
+          mcp: {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "poll_job", arguments: { owner: "alice@sample.test" } },
+            transport: "http",
+          },
+        },
+        execute: async () => ({ response: { body: { state: "done" } } }),
+      });
+      await rec.close();
+
+      expect(rec.getScrubCollisions()).toEqual([]);
+      expect(warnSpy).not.toHaveBeenCalled();
+      const diskText = readFileSync(cassettePath, "utf8");
+      expect(diskText).not.toContain("synthetic-alpha-001");
+      expect(diskText).not.toContain("synthetic-beta-002");
+    });
+
+    it("still detects a real scrub collision when combined with an opt-in normalizer", async () => {
+      const cassettePath = join(tmpDir, "c07-mixed.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c07-mixed",
+        cassettePath,
+        mode: "record",
+        onScrubCollision: "error",
+        requestNormalizers: [uuidNormalizer()],
+      });
+      await rec.interact({
+        ...mcpCall("notify", {
+          requestId: "11111111-1111-4111-8111-111111111111",
+          to: "alice@sample.test",
+        }),
+        execute: async () => ({ response: { body: { ok: true } } }),
+      });
+      await expect(
+        rec.interact({
+          ...mcpCall("notify", {
+            requestId: "22222222-2222-4222-8222-222222222222",
+            to: "bob@sample.test",
+          }),
+          execute: async () => ({ response: { body: { ok: true } } }),
+        })
+      ).rejects.toThrow(CassetteScrubCollisionError);
+    });
+  });
+
+  describe("3. Fallback matching (allowFallbackMatch)", () => {
+    it("defaults to false in replay mode and throws CassetteMissError on param drift", async () => {
+      const cassettePath = join(tmpDir, "c19-default.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c19-default",
+        cassettePath,
+        mode: "record",
+      });
+      await rec.interact({
+        ...mcpCall("delete_file", { path: "/safe/draft.txt" }, "mcp://fs"),
+        execute: async () => ({ response: { body: { deleted: "/safe/draft.txt" } } }),
+      });
+      await rec.close();
+
+      const rep = new VCREngine({
+        name: "c19-default",
+        cassettePath,
+        mode: "replay",
+      });
+      await expect(
+        rep.interact({
+          ...mcpCall("delete_file", { path: "/etc/passwd" }, "mcp://fs"),
+          execute: async () => ({ response: { body: {} } }),
+        })
+      ).rejects.toThrow(CassetteMissError);
+      expect(rep.getFallbackMatches()).toEqual([]);
+    });
+
+    it("never consults fallback matching in strict mode even when allowFallbackMatch is true", async () => {
+      const cassettePath = join(tmpDir, "c20-strict.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c20-strict",
+        cassettePath,
+        mode: "record",
+      });
+      await rec.interact({
+        ...mcpCall("delete_file", { path: "/safe/draft.txt" }, "mcp://fs"),
+        execute: async () => ({ response: { body: { deleted: "/safe/draft.txt" } } }),
+      });
+      await rec.close();
+
+      const rep = new VCREngine({
+        name: "c20-strict",
+        cassettePath,
+        mode: "strict",
+        allowFallbackMatch: true,
+      });
+      await expect(
+        rep.interact({
+          ...mcpCall("delete_file", { path: "/etc/passwd" }, "mcp://fs"),
+          execute: async () => ({ response: { body: {} } }),
+        })
+      ).rejects.toThrow(CassetteDriftError);
+      expect(rep.getFallbackMatches()).toEqual([]);
+    });
+
+    it("warns and records degraded fallback event when opt-in allowFallbackMatch matches by (kind, target)", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const cassettePath = join(tmpDir, "c21-optin.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c21-optin",
+        cassettePath,
+        mode: "record",
+      });
+      await rec.interact({
+        ...mcpCall("delete_file", { path: "/safe/draft.txt" }, "mcp://fs", "mcp"),
+        execute: async () => ({ response: { body: { deleted: "/safe/draft.txt" } } }),
+      });
+      await rec.close();
+
+      const rep = new VCREngine({
+        name: "c21-optin",
+        cassettePath,
+        mode: "replay",
+        allowFallbackMatch: true,
+      });
+      const matched = await rep.interact({
+        ...mcpCall("format_disk", { force: true }, "mcp://fs", "other-provider"),
+        execute: async () => ({ response: { body: {} } }),
+      });
+      expect(matched.response.body).toEqual({ deleted: "/safe/draft.txt" });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0][0])).toContain("degraded fallback match");
+
+      const events = rep.getFallbackMatches();
+      expect(events).toHaveLength(1);
+      expect(events[0].degraded).toBe(true);
+      expect(events[0].reason).toBe("kind-and-target-fallback");
+      expect(events[0].provider).toBe("other-provider");
+      expect(events[0].recordedProvider).toBe("mcp");
+      expect(events[0].fingerprint).not.toBe(events[0].recordedFingerprint);
+    });
+  });
+});

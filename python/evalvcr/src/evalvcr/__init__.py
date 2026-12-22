@@ -8,6 +8,7 @@ from __future__ import annotations
 from evalvcr.cassette import (
     CassetteDriftError,
     CassetteMissError,
+    CassetteScrubCollisionError,
     CassetteVCR,
     InvalidCassetteError,
     VCREngine,
@@ -203,6 +204,7 @@ __all__ = [
     "validate_report_v1",
     "CassetteMissError",
     "CassetteDriftError",
+    "CassetteScrubCollisionError",
     "InvalidCassetteError",
     "DEFAULT_FAULT_SEED",
     "DEFAULT_MAX_TOTAL_DELAY_MS",

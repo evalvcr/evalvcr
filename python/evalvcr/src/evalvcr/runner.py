@@ -390,6 +390,7 @@ def _run_case(
             has_unhandled = True
             error_msg = scrub_text(f"{type(exc).__name__}: {exc}")
         finally:
+            vcr.clear_ephemeral_state()
             for ev_kind, ev_payload in vcr._trace_events[events_before:]:
                 if ev_kind == "fault":
                     traces.append(_fault_trace_span(ev_payload))

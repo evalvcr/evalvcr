@@ -400,6 +400,12 @@ function wrapVcrWithUsage(
     getFaultHistory() {
       return vcr.getFaultHistory();
     },
+    getScrubCollisions() {
+      return vcr.getScrubCollisions();
+    },
+    getFallbackMatches() {
+      return vcr.getFallbackMatches();
+    },
     async interact(input: VCRInteractionInput) {
       const spanStart = performance.now();
       let interaction;
@@ -854,6 +860,7 @@ export async function runEvals(
                 clearTimeout(timer);
               }
               options.signal?.removeEventListener("abort", onAbort);
+              vcr.clearEphemeralState();
             }
           });
         } catch (err) {
