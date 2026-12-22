@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { canonicalJson, computeFingerprint, validateCassetteV1, validateReportV1 } from "../src/schemas.js";
 import { diffValues, sanitizeCassetteName } from "../src/cassette.js";
 import { REDACTED_SECRET, passesLuhn, scrubCassette, scrubText, scrubValue } from "../src/scrub.js";
