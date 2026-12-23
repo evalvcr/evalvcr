@@ -993,8 +993,6 @@ class CassetteVCR:
         ancestors: set[int] | None = None,
         depth: int = 0,
     ) -> Any:
-        if depth > 32:
-            return "[MAX_DEPTH]"
         if value is None or isinstance(value, (bool, int, float, str, datetime)):
             return value
         if isinstance(value, (bytes, bytearray)):
@@ -1003,6 +1001,9 @@ class CassetteVCR:
             return {"name": type(value).__name__, "message": str(value)}
         if not isinstance(value, (dict, list, tuple, set, frozenset)):
             return value
+        if depth >= 64:
+            sub_hash = hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+            return f"[MAX_DEPTH:{sub_hash}]"
         seen = set() if ancestors is None else ancestors
         obj_id = id(value)
         if obj_id in seen:
@@ -1593,9 +1594,9 @@ class CassetteVCR:
         provider: str,
         request: dict[str, Any],
     ) -> tuple[int, Any, str, float]:
-        raw_snapshot = self._snapshot_request(request) if self.scrub_enabled else request
+        raw_snapshot = self._snapshot_request(request)
         scrubbed_req, fingerprint = self._prepare_interaction_request(
-            kind, provider, request
+            kind, provider, raw_snapshot
         )
         slot = len(self._captured)
         self._captured.append(None)  # type: ignore[arg-type]
@@ -1672,15 +1673,12 @@ class CassetteVCR:
         request: dict[str, Any],
         execute: Callable[[], dict[str, Any]],
     ) -> dict[str, Any]:
-        raw_snapshot = (
-            self._snapshot_request(request)
-            if self.is_recording_effective_mode() and self.scrub_enabled
-            else request
-        )
+        is_recording = self.is_recording_effective_mode()
+        raw_snapshot = self._snapshot_request(request) if is_recording else request
         scrubbed_req, fingerprint = self._prepare_interaction_request(
-            kind, provider, request
+            kind, provider, raw_snapshot
         )
-        if self.is_recording_effective_mode():
+        if is_recording:
             slot = len(self._captured)
             self._captured.append(None)  # type: ignore[arg-type]
             start = time.perf_counter()
@@ -1717,15 +1715,12 @@ class CassetteVCR:
         request: dict[str, Any],
         execute: Callable[[], Any],
     ) -> dict[str, Any]:
-        raw_snapshot = (
-            self._snapshot_request(request)
-            if self.is_recording_effective_mode() and self.scrub_enabled
-            else request
-        )
+        is_recording = self.is_recording_effective_mode()
+        raw_snapshot = self._snapshot_request(request) if is_recording else request
         scrubbed_req, fingerprint = self._prepare_interaction_request(
-            kind, provider, request
+            kind, provider, raw_snapshot
         )
-        if self.is_recording_effective_mode():
+        if is_recording:
             slot = len(self._captured)
             self._captured.append(None)  # type: ignore[arg-type]
             start = time.perf_counter()

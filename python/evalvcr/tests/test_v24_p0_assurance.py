@@ -410,6 +410,65 @@ class TestV24P0AssuranceBoundaries(unittest.TestCase):
                 lambda: {"response": {"body": {"v": "B"}}},
             )
 
+    def test_detach_mutable_bytearray_and_deep_nested_collision_detection(self) -> None:
+        # 1. Clean caller bytearray mutated after interact() / ainteract() must NOT alter captured request.
+        c_buf = self.tmp_dir / "detach-bytearray.evalvcr.json"
+        rec = CassetteVCR("detach-bytearray", cassette_path=c_buf, mode="record")
+        caller_buf = bytearray(b"clean-payload-0000000000")
+        rec.interact(
+            "http.fetch",
+            "http",
+            {"method": "POST", "target": "https://api.sample.test/buf", "body": caller_buf},
+            lambda: {"response": {"status": 200, "body": {"ok": True}}},
+        )
+        caller_buf[:] = b"alice@sample.test-mutated"
+        captured_body = rec.get_cassette()["interactions"][0]["request"]["body"]
+        self.assertEqual(bytes(captured_body), b"clean-payload-0000000000")
+
+        async def _run_async_detach() -> None:
+            c_abuf = self.tmp_dir / "detach-bytearray-async.evalvcr.json"
+            arec = CassetteVCR("detach-bytearray-async", cassette_path=c_abuf, mode="record")
+            abuf = bytearray(b"clean-async-000000000000")
+            await arec.ainteract(
+                "http.fetch",
+                "http",
+                {"method": "POST", "target": "https://api.sample.test/abuf", "body": abuf},
+                lambda: {"response": {"status": 200, "body": {"ok": True}}},
+            )
+            abuf[:] = b"alice@sample.test-async!!"
+            acaptured = arec.get_cassette()["interactions"][0]["request"]["body"]
+            self.assertEqual(bytes(acaptured), b"clean-async-000000000000")
+
+        asyncio.run(_run_async_detach())
+
+        # 2. Deeply nested body (33 nested objects -> leaf at depth 34) must still detect collision.
+        def _wrap_deep(email: str) -> dict:
+            cur: dict = {"to": email}
+            for _ in range(33):
+                cur = {"x": cur}
+            return cur
+
+        c_deep = self.tmp_dir / "deep-collision.evalvcr.json"
+        deep_rec = CassetteVCR(
+            "deep-collision",
+            cassette_path=c_deep,
+            mode="record",
+            on_scrub_collision="error",
+        )
+        deep_rec.interact(
+            "http.fetch",
+            "http",
+            {"method": "POST", "target": "https://api.sample.test/deep", "body": _wrap_deep("alice@sample.test")},
+            lambda: {"response": {"status": 200, "body": {"ok": 1}}},
+        )
+        with self.assertRaises(CassetteScrubCollisionError):
+            deep_rec.interact(
+                "http.fetch",
+                "http",
+                {"method": "POST", "target": "https://api.sample.test/deep", "body": _wrap_deep("bob@sample.test")},
+                lambda: {"response": {"status": 200, "body": {"ok": 2}}},
+            )
+
     def test_async_stream_abort_discards_pending_snapshot_and_collision_still_closes_upstream(self) -> None:
         closed_contexts: list[str] = []
 

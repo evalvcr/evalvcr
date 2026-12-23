@@ -637,14 +637,106 @@ export class VCREngine implements VCRController {
     return fault.syntheticInteraction;
   }
 
-  private static snapshotRequestPreservingTypes<T>(val: T): T {
+  private static clonePreservingTypes<T>(
+    val: T,
+    ancestors = new WeakMap<object, unknown>(),
+    depth = 0
+  ): T {
+    if (val === null || val === undefined || typeof val !== "object") {
+      return val;
+    }
+    if (depth >= 64) {
+      return val;
+    }
+    const obj = val as object;
+    const seen = ancestors.get(obj);
+    if (seen !== undefined) {
+      return seen as T;
+    }
+    if (typeof Buffer !== "undefined" && Buffer.isBuffer(obj)) {
+      return Buffer.from(obj) as unknown as T;
+    }
+    if (ArrayBuffer.isView(obj)) {
+      const view = obj as ArrayBufferView;
+      const copyBuf = new Uint8Array(view.byteLength);
+      copyBuf.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+      return copyBuf as unknown as T;
+    }
+    if (obj instanceof Date) {
+      return new Date(obj.getTime()) as unknown as T;
+    }
+    if (obj instanceof URL) {
+      return new URL(obj.toString()) as unknown as T;
+    }
+    if (obj instanceof Set) {
+      const outSet = new Set<unknown>();
+      ancestors.set(obj, outSet);
+      for (const item of obj) {
+        outSet.add(VCREngine.clonePreservingTypes(item, ancestors, depth + 1));
+      }
+      return outSet as unknown as T;
+    }
+    if (obj instanceof Map) {
+      const outMap = new Map<unknown, unknown>();
+      ancestors.set(obj, outMap);
+      for (const [k, v] of obj.entries()) {
+        outMap.set(
+          VCREngine.clonePreservingTypes(k, ancestors, depth + 1),
+          VCREngine.clonePreservingTypes(v, ancestors, depth + 1)
+        );
+      }
+      return outMap as unknown as T;
+    }
+    if (Array.isArray(obj)) {
+      const outArr: unknown[] = [];
+      ancestors.set(obj, outArr);
+      for (const item of obj) {
+        outArr.push(VCREngine.clonePreservingTypes(item, ancestors, depth + 1));
+      }
+      return outArr as unknown as T;
+    }
+    const proto = Object.getPrototypeOf(obj);
+    if (proto === Object.prototype || proto === null) {
+      const outObj: Record<string, unknown> = proto === null ? Object.create(null) : {};
+      ancestors.set(obj, outObj);
+      for (const key of Object.keys(obj)) {
+        const clonedVal = VCREngine.clonePreservingTypes(
+          (obj as Record<string, unknown>)[key],
+          ancestors,
+          depth + 1
+        );
+        if (key === "__proto__") {
+          Object.defineProperty(outObj, key, {
+            value: clonedVal,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        } else {
+          outObj[key] = clonedVal;
+        }
+      }
+      return outObj as unknown as T;
+    }
     try {
       return structuredClone(val);
     } catch {
+      return val;
+    }
+  }
+
+  private static snapshotRequestPreservingTypes<T>(val: T): T {
+    try {
+      return VCREngine.clonePreservingTypes(val);
+    } catch {
       try {
-        return JSON.parse(JSON.stringify(val)) as T;
+        return structuredClone(val);
       } catch {
-        return val;
+        try {
+          return JSON.parse(JSON.stringify(val)) as T;
+        } catch {
+          return val;
+        }
       }
     }
   }
@@ -654,9 +746,6 @@ export class VCREngine implements VCRController {
     ancestors = new Set<object>(),
     depth = 0
   ): unknown {
-    if (depth > 32) {
-      return "[MAX_DEPTH]";
-    }
     if (value === null || value === undefined || typeof value !== "object") {
       return value;
     }
@@ -674,11 +763,20 @@ export class VCREngine implements VCRController {
     if (value instanceof Error) {
       return { name: value.name, message: value.message };
     }
+    if (depth >= 64) {
+      return `[MAX_DEPTH:${createHash("sha256").update(canonicalJson(value), "utf8").digest("hex")}]`;
+    }
     if (ancestors.has(value)) {
       return "[CIRCULAR]";
     }
     ancestors.add(value);
     try {
+      if (value instanceof Map) {
+        return Array.from(value.entries()).map(([k, v]) => [
+          VCREngine.normalizePreScrubValue(k, ancestors, depth + 1),
+          VCREngine.normalizePreScrubValue(v, ancestors, depth + 1),
+        ]);
+      }
       if (value instanceof Set) {
         return Array.from(value).map((item) =>
           VCREngine.normalizePreScrubValue(item, ancestors, depth + 1)
@@ -691,7 +789,17 @@ export class VCREngine implements VCRController {
       }
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        out[k] = VCREngine.normalizePreScrubValue(v, ancestors, depth + 1);
+        const normalizedVal = VCREngine.normalizePreScrubValue(v, ancestors, depth + 1);
+        if (k === "__proto__") {
+          Object.defineProperty(out, k, {
+            value: normalizedVal,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        } else {
+          out[k] = normalizedVal;
+        }
       }
       return out;
     } finally {
@@ -774,14 +882,14 @@ export class VCREngine implements VCRController {
   }
 
   async interact(input: VCRInteractionInput): Promise<CassetteInteractionV1> {
-    const rawReqSnapshot =
-      this.isRecordingEffectiveMode() && this.scrubEnabled
-        ? VCREngine.snapshotRequestPreservingTypes(input.request)
-        : input.request;
+    const isRecording = this.isRecordingEffectiveMode();
+    const rawReqSnapshot = isRecording
+      ? VCREngine.snapshotRequestPreservingTypes(input.request)
+      : input.request;
     const scrubbedReq = this.scrubEnabled
-      ? scrubValueDetailed(input.request, "request")
+      ? scrubValueDetailed(rawReqSnapshot, "request")
       : {
-          value: VCREngine.snapshotRequestPreservingTypes(input.request),
+          value: rawReqSnapshot,
           redactedCount: 0,
           rulesApplied: [] as string[],
           scrubbedFields: [] as string[],

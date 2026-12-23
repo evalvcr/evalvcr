@@ -368,8 +368,12 @@ describe("V2.4 P0 assurance boundaries (TypeScript)", () => {
       // and Set items must be preserved as an array rather than collapsed to {}.
       const diskText = readFileSync(cassettePath, "utf8");
       const parsed = JSON.parse(diskText);
+      const persistedBody = parsed.interactions[0].request.body;
+      expect(persistedBody).toEqual(expect.objectContaining({ type: "Buffer" }));
+      const persistedText = Buffer.from(persistedBody.data).toString("utf8");
+      expect(persistedText).toContain("[REDACTED:PII]");
+      expect(persistedText).not.toContain("alice@sample.test");
       expect(diskText).not.toContain("alice@sample.test");
-      expect(diskText).not.toContain("97,108,105,99,101"); // UTF-8 bytes for "alice"
       expect(parsed.interactions[1].request.mcp.params.arguments.tags).toEqual([
         "alpha",
         "[REDACTED:PII]",
@@ -506,6 +510,128 @@ describe("V2.4 P0 assurance boundaries (TypeScript)", () => {
         rec.interact({
           ...mcpCall("send_email", { to: "bob@sample.test" }),
           execute: async () => ({ response: { body: { v: "B" } } }),
+        })
+      ).rejects.toThrow(CassetteScrubCollisionError);
+    });
+
+    it("detaches mutable Buffers before scrubbing and detects collisions across Map, own __proto__, and deep depth-33 bodies", async () => {
+      // 1. Clean caller Buffer mutated after interact() must NOT contaminate saved cassette.
+      const bufPath = join(tmpDir, "detach-buffer.evalvcr.json");
+      const bufRec = new VCREngine({
+        name: "detach-buffer",
+        cassettePath: bufPath,
+        mode: "record",
+      });
+      const callerBuf = Buffer.from("clean-payload-000000000000000000", "utf8");
+      await bufRec.interact({
+        kind: "http.fetch",
+        provider: "http",
+        request: {
+          method: "POST",
+          target: "https://api.sample.test/buf",
+          body: callerBuf,
+        },
+        execute: async () => ({ response: { status: 200, body: { ok: true } } }),
+      });
+      callerBuf.write("alice@sample.test");
+      await bufRec.close();
+      const savedBufBody = JSON.parse(readFileSync(bufPath, "utf8")).interactions[0].request.body;
+      expect(Buffer.from(savedBufBody.data).toString("utf8")).toBe("clean-payload-000000000000000000");
+
+      // 2. Distinct Map values collapsing to identical post-scrub fingerprint must trigger collision.
+      const mapRec = new VCREngine({
+        name: "map-collision",
+        cassettePath: join(tmpDir, "map-collision.evalvcr.json"),
+        mode: "record",
+        onScrubCollision: "error",
+      });
+      await mapRec.interact({
+        kind: "http.fetch",
+        provider: "http",
+        request: {
+          method: "POST",
+          target: "https://api.sample.test/map",
+          body: new Map([["k", "alice@sample.test"]]),
+        },
+        execute: async () => ({ response: { status: 200, body: { ok: 1 } } }),
+      });
+      await expect(
+        mapRec.interact({
+          kind: "http.fetch",
+          provider: "http",
+          request: {
+            method: "POST",
+            target: "https://api.sample.test/map",
+            body: new Map([["k", "bob@sample.test"]]),
+          },
+          execute: async () => ({ response: { status: 200, body: { ok: 2 } } }),
+        })
+      ).rejects.toThrow(CassetteScrubCollisionError);
+
+      // 3. Own __proto__ properties must be preserved in pre-scrub digest comparison.
+      const protoRec = new VCREngine({
+        name: "proto-collision",
+        cassettePath: join(tmpDir, "proto-collision.evalvcr.json"),
+        mode: "record",
+        onScrubCollision: "error",
+      });
+      await protoRec.interact({
+        kind: "http.fetch",
+        provider: "http",
+        request: {
+          method: "POST",
+          target: "https://api.sample.test/proto",
+          body: JSON.parse('{"__proto__":{"to":"alice@sample.test"}}'),
+        },
+        execute: async () => ({ response: { status: 200, body: { ok: 1 } } }),
+      });
+      await expect(
+        protoRec.interact({
+          kind: "http.fetch",
+          provider: "http",
+          request: {
+            method: "POST",
+            target: "https://api.sample.test/proto",
+            body: JSON.parse('{"__proto__":{"to":"bob@sample.test"}}'),
+          },
+          execute: async () => ({ response: { status: 200, body: { ok: 2 } } }),
+        })
+      ).rejects.toThrow(CassetteScrubCollisionError);
+
+      // 4. Deeply nested body (32 nested objects -> leaf at depth 33) must still detect collision.
+      const wrapDeep = (email: string): Record<string, unknown> => {
+        let cur: unknown = { to: email };
+        for (let i = 0; i < 33; i += 1) {
+          cur = { x: cur };
+        }
+        return cur as Record<string, unknown>;
+      };
+      const deepRec = new VCREngine({
+        name: "deep-collision",
+        cassettePath: join(tmpDir, "deep-collision.evalvcr.json"),
+        mode: "record",
+        onScrubCollision: "error",
+      });
+      await deepRec.interact({
+        kind: "http.fetch",
+        provider: "http",
+        request: {
+          method: "POST",
+          target: "https://api.sample.test/deep",
+          body: wrapDeep("alice@sample.test"),
+        },
+        execute: async () => ({ response: { status: 200, body: { ok: 1 } } }),
+      });
+      await expect(
+        deepRec.interact({
+          kind: "http.fetch",
+          provider: "http",
+          request: {
+            method: "POST",
+            target: "https://api.sample.test/deep",
+            body: wrapDeep("bob@sample.test"),
+          },
+          execute: async () => ({ response: { status: 200, body: { ok: 2 } } }),
         })
       ).rejects.toThrow(CassetteScrubCollisionError);
     });
