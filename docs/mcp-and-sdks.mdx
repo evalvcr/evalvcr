@@ -20,6 +20,40 @@ import {
 - `createMCPServerProxy({ vcr, forward, provider?, target?, transport? })`: Records or replays inbound MCP server handler calls via `handleRequest(req)`.
 - `createStdioJSONRPCHandler` & `createStreamableHTTPHandler`: Line-delimited JSON-RPC over `stdio` and Streamable HTTP transport helpers.
 
+### Vitest / Jest Standalone MCP Replay (`VCREngine` + `wrapMCPClient`)
+
+When integrating `evalvcr` directly inside an existing Vitest or Jest MCP test suite (instead of `defineEval(...)`), import `VCREngine` from `"evalvcr"` (the published npm package name for `packages/core`; Python names the equivalent class `CassetteVCR`) and `wrapMCPClient` from `"evalvcr/interceptors"`. In `mode: "strict"`, `await vcr.close()` calls `verifyComplete()` and intentionally re-throws `firstStrictDrift` so swallowed drift errors cannot slip past CI. Keep positive replay tests and negative `CassetteDriftError` assertions on separate `VCREngine` instances:
+
+```ts
+import { CassetteDriftError, VCREngine } from "evalvcr";
+import { wrapMCPClient } from "evalvcr/interceptors";
+
+// 1. Positive offline replay (no live MCP server or MSW required)
+const replayVcr = new VCREngine({
+  name: "mcp-tools-replay",
+  cassetteDir: "./cassettes",
+  mode: "strict",
+});
+try {
+  const client = wrapMCPClient(deadStubClient, replayVcr, { provider: "teams-mcp" });
+  await client.callTool({ name: "list_channels", arguments: { teamId: "team-1" } });
+} finally {
+  await replayVcr.close(); // Verifies every recorded interaction was consumed cleanly
+}
+
+// 2. Negative drift assertion: use a separate VCREngine instance
+const driftVcr = new VCREngine({
+  name: "mcp-tools-replay",
+  cassetteDir: "./cassettes",
+  mode: "strict",
+});
+const driftClient = wrapMCPClient(deadStubClient, driftVcr, { provider: "teams-mcp" });
+await expect(
+  driftClient.callTool({ name: "list_channels", arguments: { teamId: "mutated-id" } })
+).rejects.toThrow(CassetteDriftError);
+// Do not call `await driftVcr.close()` expecting success here; `close()` re-throws `firstStrictDrift`.
+```
+
 ## Vercel AI SDK
 
 ```ts

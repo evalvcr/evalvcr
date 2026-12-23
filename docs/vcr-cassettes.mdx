@@ -12,6 +12,11 @@ description: "Cassette v1 schema, replay modes, canonical SHA-256 fingerprinting
 | `auto` | Replays if the cassette exists on disk; otherwise records live and saves. |
 | `strict` | Enforces exact `seq === cursor++` order and fingerprint match. Emits structured diffs via `CassetteDriftError` on mismatch or unconsumed trailing interactions. |
 
+### `VCREngine` vs `CassetteVCR` & Strict `close()` Semantics
+
+- **Package & class names:** In TypeScript, install **`evalvcr`** (monorepo folder `packages/core`, not `@evalvcr/core`) and import `VCREngine` or `withVCR` from `"evalvcr"`. In Python, install `evalvcr` and import `CassetteVCR`. Both read and write the exact same `evalvcr.cassette.v1` JSON files and SHA-256 fingerprints.
+- **`close()` re-throws `firstStrictDrift` in `strict` mode:** When an interaction drifts in `strict` mode, `VCREngine` records `firstStrictDrift` so `verifyComplete()` and `close()` still fail CI even if application code caught and swallowed the error. When writing negative tests (such as `expect(...).rejects.toThrow(CassetteDriftError)` in Vitest or Jest), assert drift on a dedicated `VCREngine` instance instead of calling `await vcr.close()` after a caught drift on a shared instance, or expect `close()` to reject with the same `CassetteDriftError`. Under `withVCR(...)`, `verifyComplete()` runs only when the callback finishes without throwing.
+
 ## JSON Schema in editors
 
 The `evalvcr` npm package ships Draft 2020-12 schemas for Cassette v1 and Report v1.
