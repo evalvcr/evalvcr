@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import hashlib
 import inspect
@@ -891,8 +892,8 @@ class CassetteVCR:
         self._dirty = False
         self._total_redacted_count = 0
         self._rules_applied: list[str] = []
-        # Ephemeral in-RAM map (never persisted): post-scrub fp -> (first_seq, pre-scrub normalized envelope digest)
-        self._recorded_raw_by_fp: dict[str, tuple[int, str]] = {}
+        # Ephemeral in-RAM map (never persisted): post-scrub fp -> (first_seq, accepted pre-scrub normalized envelope digests)
+        self._recorded_raw_by_fp: dict[str, tuple[int, set[str]]] = {}
         self._pending_raw_snapshots: dict[int, dict[str, Any]] = {}
         self._scrub_collisions: list[dict[str, Any]] = []
         self._fallback_matches: list[dict[str, Any]] = []
@@ -978,12 +979,49 @@ class CassetteVCR:
 
     def _snapshot_request(self, request: dict[str, Any]) -> dict[str, Any]:
         try:
-            return json.loads(json.dumps(request))
+            return copy.deepcopy(request)
         except Exception:
             try:
-                return copy.deepcopy(request)
+                return json.loads(json.dumps(request))
             except Exception:
                 return request
+
+    @classmethod
+    def _normalize_pre_scrub_value(
+        cls,
+        value: Any,
+        ancestors: set[int] | None = None,
+        depth: int = 0,
+    ) -> Any:
+        if depth > 32:
+            return "[MAX_DEPTH]"
+        if value is None or isinstance(value, (bool, int, float, str, datetime)):
+            return value
+        if isinstance(value, (bytes, bytearray)):
+            return base64.b64encode(bytes(value)).decode("ascii")
+        if isinstance(value, BaseException):
+            return {"name": type(value).__name__, "message": str(value)}
+        if not isinstance(value, (dict, list, tuple, set, frozenset)):
+            return value
+        seen = set() if ancestors is None else ancestors
+        obj_id = id(value)
+        if obj_id in seen:
+            return "[CIRCULAR]"
+        seen.add(obj_id)
+        try:
+            if isinstance(value, (list, tuple)):
+                return [cls._normalize_pre_scrub_value(item, seen, depth + 1) for item in value]
+            if isinstance(value, (set, frozenset)):
+                normalized_items = [
+                    cls._normalize_pre_scrub_value(item, seen, depth + 1) for item in value
+                ]
+                return sorted(normalized_items, key=canonical_json)
+            return {
+                k: cls._normalize_pre_scrub_value(v, seen, depth + 1)
+                for k, v in value.items()
+            }
+        finally:
+            seen.discard(obj_id)
 
     def _compute_pre_scrub_normalized_digest(
         self,
@@ -1000,7 +1038,11 @@ class CassetteVCR:
             if self._request_normalizers
             else raw_request
         )
-        raw_env = _envelope_from_scrubbed(kind, provider, normalized_pre_scrub)
+        raw_env = _envelope_from_scrubbed(
+            kind,
+            provider,
+            self._normalize_pre_scrub_value(normalized_pre_scrub),
+        )
         return hashlib.sha256(canonical_json(raw_env).encode("utf-8")).hexdigest()
 
     def _check_record_scrub_collision(
@@ -1019,10 +1061,10 @@ class CassetteVCR:
         raw_digest = self._compute_pre_scrub_normalized_digest(kind, provider, raw_request)
         prev = self._recorded_raw_by_fp.get(fingerprint)
         if prev is None:
-            self._recorded_raw_by_fp[fingerprint] = (slot, raw_digest)
+            self._recorded_raw_by_fp[fingerprint] = (slot, {raw_digest})
             return
-        first_seq, first_digest = prev
-        if first_digest == raw_digest:
+        first_seq, accepted_digests = prev
+        if raw_digest in accepted_digests:
             # Identical pre-scrub (post-normalizer) request: valid retry/polling or opt-in normalizer collapse.
             return
         event: dict[str, Any] = {
@@ -1037,6 +1079,7 @@ class CassetteVCR:
         self._scrub_collisions.append(event)
         if self.on_scrub_collision == "error":
             raise CassetteScrubCollisionError(self.name, event)
+        accepted_digests.add(raw_digest)
         if self.on_scrub_collision == "warn":
             warnings.warn(
                 f'[evalvcr] Record-time scrub collision in "{scrub_text(self.name)}" '
@@ -1466,19 +1509,6 @@ class CassetteVCR:
         if matched_index == -1:
             self._raise_replay_miss(kind, provider, request, scrubbed_req, fingerprint)
 
-        fault_resp, timeout_outcome = self._evaluate_replay_fault(
-            slot_index=matched_index,
-            kind=kind,
-            provider=provider,
-            effective_req=effective_req,
-            recorded_item=self._recorded[matched_index],
-            strict=False,
-        )
-        if timeout_outcome is not None:
-            return None, timeout_outcome
-        if fault_resp is not None:
-            return fault_resp, None
-
         if used_fallback_match:
             matched_item = self._recorded[matched_index]
             _matched_req, matched_fp = self._recorded_comparison(matched_item)
@@ -1503,6 +1533,19 @@ class CassetteVCR:
                 UserWarning,
                 stacklevel=3,
             )
+
+        fault_resp, timeout_outcome = self._evaluate_replay_fault(
+            slot_index=matched_index,
+            kind=kind,
+            provider=provider,
+            effective_req=effective_req,
+            recorded_item=self._recorded[matched_index],
+            strict=False,
+        )
+        if timeout_outcome is not None:
+            return None, timeout_outcome
+        if fault_resp is not None:
+            return fault_resp, None
 
         self._consumed_indices.add(matched_index)
         self._trace_events.append(("interaction", self._recorded[matched_index]))
@@ -1541,6 +1584,9 @@ class CassetteVCR:
     def get_fallback_matches(self) -> list[dict[str, Any]]:
         return [dict(event) for event in self._fallback_matches]
 
+    def _discard_pending_recording(self, slot: int) -> None:
+        self._pending_raw_snapshots.pop(slot, None)
+
     def _begin_recording(
         self,
         kind: str,
@@ -1549,7 +1595,7 @@ class CassetteVCR:
     ) -> tuple[int, Any, str, float]:
         raw_snapshot = self._snapshot_request(request) if self.scrub_enabled else request
         scrubbed_req, fingerprint = self._prepare_interaction_request(
-            kind, provider, raw_snapshot
+            kind, provider, request
         )
         slot = len(self._captured)
         self._captured.append(None)  # type: ignore[arg-type]
@@ -1632,7 +1678,7 @@ class CassetteVCR:
             else request
         )
         scrubbed_req, fingerprint = self._prepare_interaction_request(
-            kind, provider, raw_snapshot
+            kind, provider, request
         )
         if self.is_recording_effective_mode():
             slot = len(self._captured)
@@ -1677,7 +1723,7 @@ class CassetteVCR:
             else request
         )
         scrubbed_req, fingerprint = self._prepare_interaction_request(
-            kind, provider, raw_snapshot
+            kind, provider, request
         )
         if self.is_recording_effective_mode():
             slot = len(self._captured)
@@ -1848,11 +1894,8 @@ class CassetteVCR:
             self.save()
 
     def close(self) -> None:
-        try:
-            self.save_if_dirty()
-            self.verify_complete()
-        finally:
-            self.clear_ephemeral_state()
+        self.save_if_dirty()
+        self.verify_complete()
 
     def __enter__(self) -> CassetteVCR:
         return self

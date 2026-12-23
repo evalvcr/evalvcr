@@ -117,8 +117,10 @@ raw unredacted values, or raw hashes persisted to `.evalvcr.json`):
   `requestNormalizers` collapses are not flagged; distinct pre-scrub requests
   that collapse after scrubbing are recorded in `getScrubCollisions()` /
   `get_scrub_collisions()` and governed by `onScrubCollision` /
-  `on_scrub_collision` (`"warn"` default, `"error"` to fail closed, `"ignore"` to
-  silence warnings).
+  `on_scrub_collision` (`"warn"` default, `"error"` to reject recording and
+  raise `CassetteScrubCollisionError` after `execute()` returns — it prevents
+  persisting the colliding interaction, not upstream live side effects — or
+  `"ignore"` to silence warnings).
 - **Opt-In Degraded Fallback Matching (`allowFallbackMatch` / `allow_fallback_match`):**
   Defaults to `false` and is never consulted in `strict` mode. When explicitly
   enabled in `replay` or `auto` mode, fallback matching relaxes matching to the

@@ -654,6 +654,7 @@ class AsyncVCRHttpResponse:
         live_response: Any = None,
         live_close: Callable[[Any, Any, Any], Awaitable[None]] | None = None,
         on_record_complete: Callable[[list[bytes]], None] | None = None,
+        on_record_abort: Callable[[], None] | None = None,
         truncation_error: Exception | None = None,
     ) -> None:
         self.status_code = int(status_code)
@@ -671,10 +672,12 @@ class AsyncVCRHttpResponse:
         self._live_response = live_response
         self._live_close = live_close
         self._on_record_complete = on_record_complete
+        self._on_record_abort = on_record_abort
         self._truncation_error = truncation_error
         self._live_captured: list[bytes] = []
         self._live_failed = False
         self._record_committed = False
+        self._record_aborted = False
 
     @property
     def reason_phrase(self) -> str:
@@ -718,10 +721,20 @@ class AsyncVCRHttpResponse:
         if (
             self._on_record_complete is not None
             and not self._record_committed
+            and not self._record_aborted
             and not self._live_failed
         ):
             self._record_committed = True
             self._on_record_complete(list(self._live_captured))
+
+    def _abort_if_needed(self) -> None:
+        if (
+            self._on_record_abort is not None
+            and not self._record_committed
+            and not self._record_aborted
+        ):
+            self._record_aborted = True
+            self._on_record_abort()
 
     async def _close_live_upstream(
         self,
@@ -763,6 +776,7 @@ class AsyncVCRHttpResponse:
             except BaseException:
                 if not self.is_closed:
                     self._live_failed = True
+                self._abort_if_needed()
                 raise
             finally:
                 if self.is_stream_consumed or self._live_failed:
@@ -892,9 +906,13 @@ class AsyncVCRHttpResponse:
         self.is_closed = True
         if not self._pre_read:
             self._chunks = []
-        if commit and not self._live_failed:
-            self._commit_if_needed()
-        await self._close_live_upstream(exc_type, exc, tb)
+        try:
+            if commit and not self._live_failed:
+                self._commit_if_needed()
+            else:
+                self._abort_if_needed()
+        finally:
+            await self._close_live_upstream(exc_type, exc, tb)
 
     async def __aenter__(self) -> AsyncVCRHttpResponse:
         return self
@@ -1115,6 +1133,9 @@ class AsyncVCRHttpClient:
                 start_ts,
             )
 
+        def _abort() -> None:
+            self._vcr._discard_pending_recording(slot)
+
         return AsyncVCRHttpResponse(
             status_code=status,
             headers=resp_headers,
@@ -1124,6 +1145,7 @@ class AsyncVCRHttpClient:
             live_response=live_resp,
             live_close=live_close,
             on_record_complete=_commit,
+            on_record_abort=_abort,
         )
 
     async def request(

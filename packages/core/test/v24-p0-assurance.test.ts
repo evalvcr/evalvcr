@@ -324,6 +324,191 @@ describe("V2.4 P0 assurance boundaries (TypeScript)", () => {
         })
       ).rejects.toThrow(CassetteScrubCollisionError);
     });
+
+    it("preserves Buffer UTF-8 scrubbing and Set array serialization across record and replay", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const cassettePath = join(tmpDir, "buffer-set-parity.evalvcr.json");
+      const rec = new VCREngine({
+        name: "buffer-set-parity",
+        cassettePath,
+        mode: "record",
+        onScrubCollision: "error",
+      });
+      await rec.interact({
+        kind: "http.fetch",
+        provider: "http",
+        request: {
+          method: "POST",
+          target: "https://api.sample.test/upload",
+          body: Buffer.from("contact: alice@sample.test", "utf8"),
+        },
+        execute: async () => ({ response: { status: 200, body: { ok: "buf" } } }),
+      });
+      await rec.interact({
+        kind: "mcp.stdio",
+        provider: "mcp",
+        request: {
+          target: "mcp://tags",
+          mcp: {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "apply_tags",
+              arguments: { tags: new Set(["alpha", "alice@sample.test"]) },
+            },
+            transport: "stdio",
+          },
+        },
+        execute: async () => ({ response: { body: { ok: "set" } } }),
+      });
+      await rec.close();
+
+      // Raw Buffer email must be scrubbed as UTF-8 text (never persisted as raw byte array)
+      // and Set items must be preserved as an array rather than collapsed to {}.
+      const diskText = readFileSync(cassettePath, "utf8");
+      const parsed = JSON.parse(diskText);
+      expect(diskText).not.toContain("alice@sample.test");
+      expect(diskText).not.toContain("97,108,105,99,101"); // UTF-8 bytes for "alice"
+      expect(parsed.interactions[1].request.mcp.params.arguments.tags).toEqual([
+        "alpha",
+        "[REDACTED:PII]",
+      ]);
+      expect(validateCassetteV1(parsed).valid).toBe(true);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      // Replay with the same Buffer and Set shapes must hit cleanly in strict mode.
+      const rep = new VCREngine({
+        name: "buffer-set-parity",
+        cassettePath,
+        mode: "strict",
+      });
+      const r0 = await rep.interact({
+        kind: "http.fetch",
+        provider: "http",
+        request: {
+          method: "POST",
+          target: "https://api.sample.test/upload",
+          body: Buffer.from("contact: alice@sample.test", "utf8"),
+        },
+        execute: async () => ({ response: { status: 500, body: { ok: "live" } } }),
+      });
+      const r1 = await rep.interact({
+        kind: "mcp.stdio",
+        provider: "mcp",
+        request: {
+          target: "mcp://tags",
+          mcp: {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "apply_tags",
+              arguments: { tags: new Set(["alpha", "alice@sample.test"]) },
+            },
+            transport: "stdio",
+          },
+        },
+        execute: async () => ({ response: { body: { ok: "live" } } }),
+      });
+      await rep.close();
+      expect(r0.response.body).toEqual({ ok: "buf" });
+      expect(r1.response.body).toEqual({ ok: "set" });
+    });
+
+    it("detects collision on distinct Buffer payloads and recognizes retries of accepted variants under warn", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const cassettePath = join(tmpDir, "variant-retry-warn.evalvcr.json");
+      const rec = new VCREngine({
+        name: "variant-retry-warn",
+        cassettePath,
+        mode: "record",
+        onScrubCollision: "warn",
+      });
+      await rec.interact({
+        kind: "http.fetch",
+        provider: "http",
+        request: {
+          method: "POST",
+          target: "https://api.sample.test/upload",
+          body: Buffer.from("to=alice@sample.test", "utf8"),
+        },
+        execute: async () => ({ response: { status: 200, body: { v: "A" } } }),
+      });
+      // Distinct Buffer B collides with A once.
+      await rec.interact({
+        kind: "http.fetch",
+        provider: "http",
+        request: {
+          method: "POST",
+          target: "https://api.sample.test/upload",
+          body: Buffer.from("to=bob@sample.test", "utf8"),
+        },
+        execute: async () => ({ response: { status: 200, body: { v: "B1" } } }),
+      });
+      // Retrying B (identical raw payload) under "warn" must NOT emit a duplicate collision.
+      await rec.interact({
+        kind: "http.fetch",
+        provider: "http",
+        request: {
+          method: "POST",
+          target: "https://api.sample.test/upload",
+          body: Buffer.from("to=bob@sample.test", "utf8"),
+        },
+        execute: async () => ({ response: { status: 200, body: { v: "B2" } } }),
+      });
+      await rec.close();
+
+      expect(rec.getScrubCollisions()).toHaveLength(1);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // Under "error", a rejected B was never accepted, so repeating B still throws.
+      const errPath = join(tmpDir, "variant-retry-error.evalvcr.json");
+      const errRec = new VCREngine({
+        name: "variant-retry-error",
+        cassettePath: errPath,
+        mode: "record",
+        onScrubCollision: "error",
+      });
+      await errRec.interact({
+        ...mcpCall("send_email", { to: "alice@sample.test" }),
+        execute: async () => ({ response: { body: { v: "A" } } }),
+      });
+      await expect(
+        errRec.interact({
+          ...mcpCall("send_email", { to: "bob@sample.test" }),
+          execute: async () => ({ response: { body: { v: "B1" } } }),
+        })
+      ).rejects.toThrow(CassetteScrubCollisionError);
+      await expect(
+        errRec.interact({
+          ...mcpCall("send_email", { to: "bob@sample.test" }),
+          execute: async () => ({ response: { body: { v: "B2" } } }),
+        })
+      ).rejects.toThrow(CassetteScrubCollisionError);
+      expect(errRec.getScrubCollisions()).toHaveLength(2);
+    });
+
+    it("keeps scrub-collision detection active if interact() is called again after close()", async () => {
+      const cassettePath = join(tmpDir, "after-close.evalvcr.json");
+      const rec = new VCREngine({
+        name: "after-close",
+        cassettePath,
+        mode: "record",
+        onScrubCollision: "error",
+      });
+      await rec.interact({
+        ...mcpCall("send_email", { to: "alice@sample.test" }),
+        execute: async () => ({ response: { body: { v: "A" } } }),
+      });
+      await rec.close();
+      await expect(
+        rec.interact({
+          ...mcpCall("send_email", { to: "bob@sample.test" }),
+          execute: async () => ({ response: { body: { v: "B" } } }),
+        })
+      ).rejects.toThrow(CassetteScrubCollisionError);
+    });
   });
 
   describe("3. Fallback matching (allowFallbackMatch)", () => {
@@ -417,6 +602,47 @@ describe("V2.4 P0 assurance boundaries (TypeScript)", () => {
       expect(events[0].provider).toBe("other-provider");
       expect(events[0].recordedProvider).toBe("mcp");
       expect(events[0].fingerprint).not.toBe(events[0].recordedFingerprint);
+    });
+
+    it("records fallback diagnostics and emits warning BEFORE evaluating replay faults", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const cassettePath = join(tmpDir, "c21-fallback-fault.evalvcr.json");
+      const rec = new VCREngine({
+        name: "c21-fallback-fault",
+        cassettePath,
+        mode: "record",
+      });
+      await rec.interact({
+        ...mcpCall("delete_file", { path: "/safe/draft.txt" }, "mcp://fs", "mcp"),
+        execute: async () => ({ response: { body: { deleted: "/safe/draft.txt" } } }),
+      });
+      await rec.close();
+
+      const rep = new VCREngine({
+        name: "c21-fallback-fault",
+        cassettePath,
+        mode: "replay",
+        allowFallbackMatch: true,
+        faults: [
+          {
+            id: "timeout-fallback",
+            match: { kind: "mcp.stdio", targetIncludes: "mcp://fs" },
+            action: { type: "timeout", delayMs: 0 },
+          },
+        ],
+      });
+      await expect(
+        rep.interact({
+          ...mcpCall("format_disk", { force: true }, "mcp://fs", "other-provider"),
+          execute: async () => ({ response: { body: {} } }),
+        })
+      ).rejects.toThrow();
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const events = rep.getFallbackMatches();
+      expect(events).toHaveLength(1);
+      expect(events[0].degraded).toBe(true);
+      expect(events[0].reason).toBe("kind-and-target-fallback");
     });
   });
 });

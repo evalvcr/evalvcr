@@ -467,7 +467,10 @@ export class VCREngine implements VCRController {
   private totalRedactedCount = 0;
   private rulesApplied: string[] = [];
   /** Ephemeral in-RAM map (never persisted): post-scrub fingerprint -> first recorded pre-scrub normalized envelope digest + seq. */
-  private recordedRawByFingerprint = new Map<string, { seq: number; rawEnvelopeHash: string }>();
+  private recordedRawByFingerprint = new Map<
+    string,
+    { seq: number; rawEnvelopeHashes: Set<string> }
+  >();
   private scrubCollisions: ScrubCollisionEvent[] = [];
   private fallbackMatches: FallbackMatchEvent[] = [];
 
@@ -634,6 +637,68 @@ export class VCREngine implements VCRController {
     return fault.syntheticInteraction;
   }
 
+  private static snapshotRequestPreservingTypes<T>(val: T): T {
+    try {
+      return structuredClone(val);
+    } catch {
+      try {
+        return JSON.parse(JSON.stringify(val)) as T;
+      } catch {
+        return val;
+      }
+    }
+  }
+
+  private static normalizePreScrubValue(
+    value: unknown,
+    ancestors = new Set<object>(),
+    depth = 0
+  ): unknown {
+    if (depth > 32) {
+      return "[MAX_DEPTH]";
+    }
+    if (value === null || value === undefined || typeof value !== "object") {
+      return value;
+    }
+    if (value instanceof URL) {
+      return value.toString();
+    }
+    if (value instanceof Date) {
+      return value;
+    }
+    if (ArrayBuffer.isView(value)) {
+      const view = value as ArrayBufferView;
+      const u8 = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+      return Buffer.from(u8).toString("base64");
+    }
+    if (value instanceof Error) {
+      return { name: value.name, message: value.message };
+    }
+    if (ancestors.has(value)) {
+      return "[CIRCULAR]";
+    }
+    ancestors.add(value);
+    try {
+      if (value instanceof Set) {
+        return Array.from(value).map((item) =>
+          VCREngine.normalizePreScrubValue(item, ancestors, depth + 1)
+        );
+      }
+      if (Array.isArray(value)) {
+        return value.map((item) =>
+          VCREngine.normalizePreScrubValue(item, ancestors, depth + 1)
+        );
+      }
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[k] = VCREngine.normalizePreScrubValue(v, ancestors, depth + 1);
+      }
+      return out;
+    } finally {
+      ancestors.delete(value);
+    }
+  }
+
   private computePreScrubNormalizedDigest(
     kind: InteractionKind,
     provider: string,
@@ -649,7 +714,9 @@ export class VCREngine implements VCRController {
     const rawEnvelope = buildFingerprintEnvelopeFromScrubbed(
       kind,
       provider,
-      normalizedPreScrub
+      VCREngine.normalizePreScrubValue(
+        normalizedPreScrub
+      ) as CassetteInteractionRequestV1
     );
     return createHash("sha256")
       .update(canonicalJson(rawEnvelope), "utf8")
@@ -677,11 +744,11 @@ export class VCREngine implements VCRController {
     if (!prev) {
       this.recordedRawByFingerprint.set(params.fingerprint, {
         seq: params.slotIndex,
-        rawEnvelopeHash,
+        rawEnvelopeHashes: new Set([rawEnvelopeHash]),
       });
       return;
     }
-    if (prev.rawEnvelopeHash === rawEnvelopeHash) {
+    if (prev.rawEnvelopeHashes.has(rawEnvelopeHash)) {
       // Identical pre-scrub (post-normalizer) request: legitimate retry/polling or intentional opt-in normalizer collapse.
       return;
     }
@@ -698,6 +765,7 @@ export class VCREngine implements VCRController {
     if (this.onScrubCollision === "error") {
       throw new CassetteScrubCollisionError(this.name, event);
     }
+    prev.rawEnvelopeHashes.add(rawEnvelopeHash);
     if (this.onScrubCollision === "warn") {
       console.warn(
         `[evalvcr] Warning: record-time scrub collision in "${scrubText(this.name)}" at seq=${event.seq} (matches seq=${event.firstSeq}, fingerprint=${event.fingerprint.slice(0, 12)}...). Distinct pre-scrub requests collapsed after redaction; replay cannot distinguish them under zero-secret Cassette v1.`
@@ -706,24 +774,14 @@ export class VCREngine implements VCRController {
   }
 
   async interact(input: VCRInteractionInput): Promise<CassetteInteractionV1> {
-    const snapshotRequest = <T>(val: T): T => {
-      try {
-        return JSON.parse(JSON.stringify(val)) as T;
-      } catch {
-        try {
-          return structuredClone(val);
-        } catch {
-          return val;
-        }
-      }
-    };
-    const rawReqSnapshot = this.isRecordingEffectiveMode() && this.scrubEnabled
-      ? snapshotRequest(input.request)
-      : input.request;
+    const rawReqSnapshot =
+      this.isRecordingEffectiveMode() && this.scrubEnabled
+        ? VCREngine.snapshotRequestPreservingTypes(input.request)
+        : input.request;
     const scrubbedReq = this.scrubEnabled
-      ? scrubValueDetailed(rawReqSnapshot, "request")
+      ? scrubValueDetailed(input.request, "request")
       : {
-          value: snapshotRequest(input.request),
+          value: VCREngine.snapshotRequestPreservingTypes(input.request),
           redactedCount: 0,
           rulesApplied: [] as string[],
           scrubbedFields: [] as string[],
@@ -1035,18 +1093,6 @@ export class VCREngine implements VCRController {
       });
     }
 
-    const faulted = await this.evaluateReplayFault({
-      slotIndex: matchedIndex,
-      kind: input.kind,
-      provider: input.provider,
-      request: effectiveReq,
-      recorded: this.recorded[matchedIndex],
-      strict: false,
-    });
-    if (faulted) {
-      return faulted;
-    }
-
     if (usedFallbackMatch) {
       const matchedItem = this.recorded[matchedIndex];
       const fallbackEvent: FallbackMatchEvent = {
@@ -1065,6 +1111,18 @@ export class VCREngine implements VCRController {
       console.warn(
         `[evalvcr] Warning: degraded fallback match in "${scrubText(this.name)}" (${this.mode} mode, allowFallbackMatch=true) matched recorded index=${matchedIndex} by (kind=${input.kind}, target="${fallbackEvent.target}") ignoring provider/body/MCP params. Do not treat fallback-matched runs as assured replay.`
       );
+    }
+
+    const faulted = await this.evaluateReplayFault({
+      slotIndex: matchedIndex,
+      kind: input.kind,
+      provider: input.provider,
+      request: effectiveReq,
+      recorded: this.recorded[matchedIndex],
+      strict: false,
+    });
+    if (faulted) {
+      return faulted;
     }
 
     this.consumedIndices.add(matchedIndex);
@@ -1224,12 +1282,8 @@ export class VCREngine implements VCRController {
   }
 
   async close(): Promise<void> {
-    try {
-      await this.saveIfDirty();
-      this.verifyComplete();
-    } finally {
-      this.clearEphemeralState();
-    }
+    await this.saveIfDirty();
+    this.verifyComplete();
   }
 }
 

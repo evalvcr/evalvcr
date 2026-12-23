@@ -18,6 +18,7 @@ from evalvcr import (
     CassetteVCR,
     uuid_normalizer,
     validate_cassette_v1,
+    wrap_async_http_client,
 )
 
 
@@ -338,6 +339,170 @@ class TestV24P0AssuranceBoundaries(unittest.TestCase):
                 lambda: {"response": {"body": {"ok": True}}},
             )
 
+    def test_retries_of_accepted_variant_under_warn_and_rejected_under_error(self) -> None:
+        c_warn = self.tmp_dir / "variant-retry-warn.evalvcr.json"
+        rec = CassetteVCR("variant-retry-warn", cassette_path=c_warn, mode="record", on_scrub_collision="warn")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            rec.interact(
+                "mcp.stdio",
+                "mcp",
+                _mcp_req("send_email", {"to": "alice@sample.test"}),
+                lambda: {"response": {"body": {"v": "A"}}},
+            )
+            rec.interact(
+                "mcp.stdio",
+                "mcp",
+                _mcp_req("send_email", {"to": "bob@sample.test"}),
+                lambda: {"response": {"body": {"v": "B1"}}},
+            )
+            # Identical retry of accepted variant B must stay silent under warn.
+            rec.interact(
+                "mcp.stdio",
+                "mcp",
+                _mcp_req("send_email", {"to": "bob@sample.test"}),
+                lambda: {"response": {"body": {"v": "B2"}}},
+            )
+            rec.close()
+        self.assertEqual(len(rec.get_scrub_collisions()), 1)
+        self.assertEqual(len(caught), 1)
+
+        # Under error, rejected variant B was never accepted so retrying B still raises.
+        c_err = self.tmp_dir / "variant-retry-err.evalvcr.json"
+        err_rec = CassetteVCR("variant-retry-err", cassette_path=c_err, mode="record", on_scrub_collision="error")
+        err_rec.interact(
+            "mcp.stdio",
+            "mcp",
+            _mcp_req("send_email", {"to": "alice@sample.test"}),
+            lambda: {"response": {"body": {"v": "A"}}},
+        )
+        with self.assertRaises(CassetteScrubCollisionError):
+            err_rec.interact(
+                "mcp.stdio",
+                "mcp",
+                _mcp_req("send_email", {"to": "bob@sample.test"}),
+                lambda: {"response": {"body": {"v": "B1"}}},
+            )
+        with self.assertRaises(CassetteScrubCollisionError):
+            err_rec.interact(
+                "mcp.stdio",
+                "mcp",
+                _mcp_req("send_email", {"to": "bob@sample.test"}),
+                lambda: {"response": {"body": {"v": "B2"}}},
+            )
+        self.assertEqual(len(err_rec.get_scrub_collisions()), 2)
+
+    def test_scrub_collision_detection_persists_after_close(self) -> None:
+        c_path = self.tmp_dir / "after-close.evalvcr.json"
+        rec = CassetteVCR("after-close", cassette_path=c_path, mode="record", on_scrub_collision="error")
+        rec.interact(
+            "mcp.stdio",
+            "mcp",
+            _mcp_req("send_email", {"to": "alice@sample.test"}),
+            lambda: {"response": {"body": {"v": "A"}}},
+        )
+        rec.close()
+        with self.assertRaises(CassetteScrubCollisionError):
+            rec.interact(
+                "mcp.stdio",
+                "mcp",
+                _mcp_req("send_email", {"to": "bob@sample.test"}),
+                lambda: {"response": {"body": {"v": "B"}}},
+            )
+
+    def test_async_stream_abort_discards_pending_snapshot_and_collision_still_closes_upstream(self) -> None:
+        closed_contexts: list[str] = []
+
+        class _FakeStreamResp:
+            def __init__(self, label: str, chunks: list[bytes], fail_on_read: bool = False) -> None:
+                self.label = label
+                self.status_code = 200
+                self.headers = {"content-type": "text/plain"}
+                self._chunks = chunks
+                self._fail_on_read = fail_on_read
+
+            async def aiter_bytes(self):
+                for ch in self._chunks:
+                    yield ch
+                if self._fail_on_read:
+                    raise RuntimeError("upstream stream broke")
+
+            async def aclose(self) -> None:
+                closed_contexts.append(f"resp:{self.label}")
+
+        class _FakeStreamCtx:
+            def __init__(self, resp: _FakeStreamResp) -> None:
+                self._resp = resp
+
+            async def __aenter__(self) -> _FakeStreamResp:
+                return self._resp
+
+            async def __aexit__(self, _exc_type, _exc, _tb) -> None:
+                closed_contexts.append(f"ctx:{self._resp.label}")
+
+        class _FakeAsyncClient:
+            def __init__(self) -> None:
+                self._calls = 0
+
+            def stream(self, _method: str, _url: str, **_kwargs):
+                self._calls += 1
+                if self._calls == 1:
+                    return _FakeStreamCtx(_FakeStreamResp("abort-exc", [b"part"]))
+                if self._calls == 2:
+                    return _FakeStreamCtx(_FakeStreamResp("read-fail", [b"part"], fail_on_read=True))
+                if self._calls == 3:
+                    return _FakeStreamCtx(_FakeStreamResp("first-ok", [b"ok-a"]))
+                return _FakeStreamCtx(_FakeStreamResp("collide-b", [b"ok-b"]))
+
+            async def send(self, _req, stream: bool = False, **_kwargs):
+                return _FakeStreamResp("send-collide", [b"ok-send"])
+
+        async def _run() -> None:
+            c_path = self.tmp_dir / "async-stream-cleanup.evalvcr.json"
+            vcr = CassetteVCR("async-stream-cleanup", cassette_path=c_path, mode="record", on_scrub_collision="error")
+            client = wrap_async_http_client(vcr, _FakeAsyncClient(), provider="http")
+
+            # 1. Context exit with exception calls aclose(commit=False) -> must discard pending snapshot.
+            with self.assertRaises(ValueError):
+                async with client.stream("POST", "https://api.sample.test/s", json={"to": "abort@sample.test"}):
+                    raise ValueError("caller aborted")
+            self.assertEqual(vcr._pending_raw_snapshots, {})
+            self.assertIn("ctx:abort-exc", closed_contexts)
+
+            # 2. Upstream read failure suppresses commit -> must also discard pending snapshot.
+            with self.assertRaises(RuntimeError):
+                async with client.stream("POST", "https://api.sample.test/s", json={"to": "fail@sample.test"}) as r:
+                    await r.aread()
+            self.assertEqual(vcr._pending_raw_snapshots, {})
+            self.assertIn("ctx:read-fail", closed_contexts)
+
+            # 3. Record email A cleanly.
+            async with client.stream("POST", "https://api.sample.test/s", json={"to": "alice@sample.test"}) as r:
+                await r.aread()
+            self.assertEqual(vcr._pending_raw_snapshots, {})
+
+            # 4. Open colliding email B stream and exit without consuming -> collision raises AND upstream still closes.
+            with self.assertRaises(CassetteScrubCollisionError):
+                async with client.stream("POST", "https://api.sample.test/s", json={"to": "bob@sample.test"}):
+                    pass
+            self.assertIn("ctx:collide-b", closed_contexts)
+            self.assertEqual(vcr._pending_raw_snapshots, {})
+
+            # 5. send(stream=True) colliding email C -> aclose() raises collision AND still closes upstream response.
+            fake_req = type("Req", (), {
+                "method": "POST",
+                "url": "https://api.sample.test/s",
+                "headers": {"content-type": "application/json"},
+                "content": b'{"to": "carol@sample.test"}',
+            })()
+            resp = await client.send(fake_req, stream=True)
+            with self.assertRaises(CassetteScrubCollisionError):
+                await resp.aclose()
+            self.assertIn("resp:send-collide", closed_contexts)
+            self.assertEqual(vcr._pending_raw_snapshots, {})
+
+        asyncio.run(_run())
+
     # 3. Fallback matching (allow_fallback_match)
     def test_fallback_match_default_false_and_strict_bypass(self) -> None:
         c_path = self.tmp_dir / "c19-fb.evalvcr.json"
@@ -411,6 +576,46 @@ class TestV24P0AssuranceBoundaries(unittest.TestCase):
         self.assertEqual(events[0]["provider"], "other-provider")
         self.assertEqual(events[0]["recordedProvider"], "mcp")
         self.assertNotEqual(events[0]["fingerprint"], events[0]["recordedFingerprint"])
+
+    def test_fallback_match_records_event_and_warns_before_replay_fault(self) -> None:
+        c_path = self.tmp_dir / "c21-fb-fault.evalvcr.json"
+        rec = CassetteVCR("c21-fb-fault", cassette_path=c_path, mode="record")
+        rec.interact(
+            "mcp.stdio",
+            "mcp",
+            _mcp_req("delete_file", {"path": "/safe/draft.txt"}, target="mcp://fs"),
+            lambda: {"response": {"body": {"deleted": "/safe/draft.txt"}}},
+        )
+        rec.close()
+
+        rep = CassetteVCR(
+            "c21-fb-fault",
+            cassette_path=c_path,
+            mode="replay",
+            allow_fallback_match=True,
+            faults=[
+                {
+                    "id": "timeout-fallback",
+                    "match": {"kind": "mcp.stdio", "targetIncludes": "mcp://fs"},
+                    "action": {"type": "timeout", "delayMs": 0},
+                }
+            ],
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with self.assertRaises(Exception):
+                rep.interact(
+                    "mcp.stdio",
+                    "other-provider",
+                    _mcp_req("format_disk", {"force": True}, target="mcp://fs"),
+                    lambda: {"response": {"body": {}}},
+                )
+        self.assertEqual(len(caught), 1)
+        self.assertIn("degraded fallback match", str(caught[0].message).lower())
+        events = rep.get_fallback_matches()
+        self.assertEqual(len(events), 1)
+        self.assertIs(events[0]["degraded"], True)
+        self.assertEqual(events[0]["reason"], "kind-and-target-fallback")
 
 
 if __name__ == "__main__":
