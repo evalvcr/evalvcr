@@ -204,4 +204,69 @@ describe("evalvcr verify", () => {
 
     expect(() => verifyArtifacts(["./definitely-missing-verify-target.json"])).toThrow();
   });
+
+  it("emits SARIF 2.1.0 for verify failures via --format sarif --output and refuses overwriting inputs", () => {
+    const dir = makeTempDir();
+    const rawSecret = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2";
+    const dirtyPath = join(dir, "dirty.evalvcr.json");
+    writeFileSync(
+      dirtyPath,
+      JSON.stringify({
+        schemaVersion: "evalvcr.cassette.v1",
+        id: "cas-dirty-sarif",
+        name: "dirty-sarif",
+        createdAt: "2026-12-14T00:00:00.000Z",
+        updatedAt: "2026-12-14T00:00:00.000Z",
+        runtime: { language: "typescript", sdkVersion: "0.6.0" },
+        scrubbing: { enabled: true, redactedCount: 0, rulesApplied: [] },
+        interactions: [
+          {
+            seq: 0,
+            kind: "http.fetch",
+            provider: "example.test",
+            fingerprint: "0".repeat(64),
+            timestamp: "2026-12-14T00:00:00.000Z",
+            durationMs: 1,
+            request: {
+              method: "POST",
+              target: "https://api.example.test/v1/chat",
+              body: { token: rawSecret },
+            },
+            response: { status: 200, body: { ok: true } },
+          },
+        ],
+      }),
+      "utf8"
+    );
+
+    const outSarif = join(dir, "verify.sarif");
+    const res = spawnSync(
+      process.execPath,
+      [cliPath, "verify", dirtyPath, "--format", "sarif", "--output", outSarif],
+      { cwd: repoRoot, encoding: "utf8" }
+    );
+    expect(res.status).toBe(1);
+    const sarifText = readFileSync(outSarif, "utf8");
+    expect(sarifText).not.toContain(rawSecret);
+    const sarif = JSON.parse(sarifText) as {
+      version: string;
+      runs: Array<{
+        tool: { driver: { rules: Array<{ id: string }> } };
+        results: Array<{ ruleId: string; partialFingerprints: { primaryLocationLineHash: string } }>;
+      }>;
+    };
+    expect(sarif.version).toBe("2.1.0");
+    const ruleIds = sarif.runs[0]!.results.map((r) => r.ruleId);
+    expect(ruleIds).toContain("evalvcr/verify-unscrubbed-secret");
+    expect(ruleIds).toContain("evalvcr/verify-fingerprint-mismatch");
+    expect(sarif.runs[0]!.tool.driver.rules).toHaveLength(2);
+
+    const overwriteRes = spawnSync(
+      process.execPath,
+      [cliPath, "verify", dirtyPath, "--format", "sarif", "--output", dirtyPath],
+      { cwd: repoRoot, encoding: "utf8" }
+    );
+    expect(overwriteRes.status).toBe(2);
+    expect(overwriteRes.stderr).toContain("Refusing to overwrite");
+  });
 });

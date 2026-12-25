@@ -109,7 +109,7 @@ describe("runCli global behavior", () => {
       [["run", "--mode", "--json"], "Missing value for --mode"],
       [["inspect", "-x"], "Unknown option: -x"],
       [["scrub", "a.json", "--port", "1"], "Unknown option: --port"],
-      [["verify", "--output", "x"], "Unknown option: --output"],
+      [["verify", "--watch"], "Unknown option: --watch"],
     ];
     for (const [args, message] of cases) {
       const res = await cli(...args);
@@ -485,9 +485,13 @@ describe("verify and export", () => {
     expect(failed.ok).toBe(false);
     expect(failed.failed).toBe(1);
 
-    const fmt = await cli("verify", dir, "--format", "sarif");
+    const sarifRes = await cli("verify", dir, "--format", "sarif");
+    expect(sarifRes.code).toBe(1);
+    expect(JSON.parse(sarifRes.out).version).toBe("2.1.0");
+
+    const fmt = await cli("verify", dir, "--format", "xml");
     expect(fmt.code).toBe(2);
-    expect(fmt.err).toContain('Invalid --format "sarif" for verify');
+    expect(fmt.err).toContain('Invalid --format "xml" for verify');
   });
 
   it("exports reports to SARIF, Markdown, JUnit, and JSON", async () => {

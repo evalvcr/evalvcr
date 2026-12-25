@@ -37,7 +37,12 @@ from evalvcr.runner import (
     run_evals,
 )
 from evalvcr.scrub import scrub_cassette, scrub_cassette_detailed, scrub_text
-from evalvcr.verify import format_verify_pretty, verify_artifacts
+from evalvcr.verify import (
+    discover_verify_targets,
+    format_verify_pretty,
+    verify_artifacts,
+    verify_summary_to_sarif,
+)
 
 
 class EvalVCRCLIError(Exception):
@@ -555,13 +560,17 @@ def _handle_scrub(args: argparse.Namespace) -> int:
 def _handle_verify(args: argparse.Namespace) -> int:
     fmt = "json" if args.json else args.format
     try:
-        summary = verify_artifacts(args.paths)
+        targets = discover_verify_targets(args.paths)
+        summary = verify_artifacts(args.paths, pre_discovered_targets=targets)
     except (FileNotFoundError, ValueError, OSError) as exc:
         raise EvalVCRCLIError(str(exc)) from exc
     if fmt == "json":
-        sys.stdout.write(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+        rendered = json.dumps(summary, indent=2, ensure_ascii=False) + "\n"
+    elif fmt == "sarif":
+        rendered = json.dumps(verify_summary_to_sarif(summary), indent=2, ensure_ascii=False) + "\n"
     else:
-        sys.stdout.write(format_verify_pretty(summary))
+        rendered = format_verify_pretty(summary)
+    _write_or_print(rendered, args.output, forbid_paths=targets)
     return 0 if summary["ok"] else 1
 
 
@@ -728,8 +737,9 @@ def build_parser() -> _StrictArgumentParser:
         help="Read-only verification of Cassette v1 and Report v1 artifacts",
     )
     verify_p.add_argument("paths", nargs="*", help="Cassette/report files or directories")
-    verify_p.add_argument("--format", choices=("pretty", "json"), default="pretty")
+    verify_p.add_argument("--format", choices=("pretty", "json", "sarif"), default="pretty")
     verify_p.add_argument("--json", action="store_true", help="Alias for --format json")
+    verify_p.add_argument("--output", default=None, help="Write formatted output to file")
 
     export_p = sub.add_parser("export", help="Export a Report v1 JSON file to SARIF/Markdown/JSON/JUnit")
     export_p.add_argument("file", help="Path to report JSON file")

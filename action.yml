@@ -23,6 +23,10 @@ inputs:
     description: "Verify the cassette directory before evaluation. Ignored when report-file is provided."
     required: false
     default: "false"
+  verify-sarif-file:
+    description: "Optional output path for cassette verification SARIF 2.1.0 when verify-cassettes is true."
+    required: false
+    default: ""
   cassette-dir:
     description: "Directory containing .evalvcr.json cassettes."
     required: false
@@ -75,6 +79,9 @@ outputs:
   report-file:
     description: "Absolute path to the evalvcr.report.v1 JSON file."
     value: ${{ steps.meta.outputs.report-file }}
+  verify-sarif-file:
+    description: "Absolute path to the cassette verification SARIF 2.1.0 file when generated."
+    value: ${{ steps.run.outputs.verify-sarif-file }}
 
 runs:
   using: composite
@@ -92,6 +99,7 @@ runs:
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
         INPUT_VERIFY_CASSETTES: ${{ inputs.verify-cassettes }}
+        INPUT_VERIFY_SARIF_FILE: ${{ inputs.verify-sarif-file }}
         INPUT_CASSETTE_DIR: ${{ inputs.cassette-dir }}
         INPUT_REPORT_FILE: ${{ inputs.report-file }}
         INPUT_EVALVCR_VERSION: ${{ inputs.evalvcr-version }}
@@ -123,7 +131,21 @@ runs:
             CLI_CMD=(node "$TOOL_DIR/node_modules/evalvcr/dist/cli.js")
           fi
           if [ "$INPUT_VERIFY_CASSETTES" = "true" ]; then
-            "${CLI_CMD[@]}" verify -- "$INPUT_CASSETTE_DIR"
+            TRIMMED_VERIFY_SARIF="$(node -e "const v=(process.argv[1]||'').trim(); if(/[\x00-\x1f\x7f]/.test(v)){console.error('evalvcr action: invalid verify-sarif-file');process.exit(2);} process.stdout.write(v?require('node:path').resolve(v):'');" "${INPUT_VERIFY_SARIF_FILE:-}")"
+            if [ -n "$TRIMMED_VERIFY_SARIF" ]; then
+              set +e
+              "${CLI_CMD[@]}" verify --format sarif --output "$TRIMMED_VERIFY_SARIF" -- "$INPUT_CASSETTE_DIR"
+              verify_rc=$?
+              set -e
+              if [ "$verify_rc" -ne 2 ] && [ -f "$TRIMMED_VERIFY_SARIF" ]; then
+                node -e "import(require('node:url').pathToFileURL(require('node:path').join(process.env.GITHUB_ACTION_PATH || process.cwd(),'action','lib.mjs')).href).then(m=>m.appendGitHubOutputs(process.env.GITHUB_OUTPUT,{'verify-sarif-file':process.argv[1]}))" "$TRIMMED_VERIFY_SARIF"
+              fi
+              if [ "$verify_rc" -ne 0 ]; then
+                exit "$verify_rc"
+              fi
+            else
+              "${CLI_CMD[@]}" verify -- "$INPUT_CASSETTE_DIR"
+            fi
           fi
           PATH_ARGS=()
           set -f

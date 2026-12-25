@@ -3,6 +3,7 @@
 // packages/core/src/verify.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | read-only artifact verification for cassettes and reports
 
+import { createHash } from "node:crypto";
 import {
   existsSync,
   readdirSync,
@@ -11,6 +12,7 @@ import {
   statSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { normalizeSarifUri, type SarifLog } from "./reporters/sarif.js";
 import { EvalVCRInputError } from "./runner.js";
 import {
   computeCassetteIntegrityDigest,
@@ -18,6 +20,7 @@ import {
   validateReportV1,
 } from "./schemas.js";
 import { scrubCassetteDetailed, scrubText, scrubValueDetailed } from "./scrub.js";
+import { EVALVCR_VERSION } from "./version.js";
 
 export interface VerifyFileResult {
   file: string;
@@ -438,9 +441,10 @@ export function verifyArtifactFile(
 
 export function verifyArtifacts(
   paths: readonly string[],
-  cwd = process.cwd()
+  cwd = process.cwd(),
+  preDiscoveredTargets?: readonly string[]
 ): VerifySummaryV1 {
-  const targets = discoverVerifyTargets(paths);
+  const targets = preDiscoveredTargets ?? discoverVerifyTargets(paths);
   const files = targets.map((target) => verifyArtifactFile(target, cwd));
   const passed = files.filter((f) => f.ok).length;
   const failed = files.length - passed;
@@ -471,4 +475,120 @@ export function formatVerifyPretty(summary: VerifySummaryV1): string {
     `evalvcr verify: ${summary.passed}/${summary.checked} passed, ${summary.failed} failed`
   );
   return `${lines.join("\n")}\n`;
+}
+
+interface VerifyRuleMeta {
+  id: string;
+  securitySeverity: string;
+  tags: string[];
+  helpText: string;
+}
+
+function classifyVerifyIssue(issue: string): VerifyRuleMeta {
+  if (/unscrubbed secret or pii/i.test(issue) || /scrubbing is disabled/i.test(issue)) {
+    return {
+      id: "evalvcr/verify-unscrubbed-secret",
+      securitySeverity: "8.5",
+      tags: ["security", "secrets"],
+      helpText:
+        "Run 'evalvcr scrub <path> --write' to redact sensitive values before committing cassettes or reports.",
+    };
+  }
+  if (/fingerprint does not match/i.test(issue) || /integrity digest mismatch/i.test(issue)) {
+    return {
+      id: "evalvcr/verify-fingerprint-mismatch",
+      securitySeverity: "6.5",
+      tags: ["security", "integrity"],
+      helpText:
+        "Run 'evalvcr scrub <path> --write' to recompute canonical SHA-256 request fingerprints or inspect the cassette diff.",
+    };
+  }
+  if (/^Failed to read file:/i.test(issue)) {
+    return {
+      id: "evalvcr/verify-read-error",
+      securitySeverity: "4.0",
+      tags: ["correctness"],
+      helpText:
+        "Ensure the target artifact path exists, is readable UTF-8, and has valid filesystem permissions.",
+    };
+  }
+  return {
+    id: "evalvcr/verify-schema-invalid",
+    securitySeverity: "5.0",
+    tags: ["correctness", "schema"],
+    helpText:
+      "Fix or re-record the artifact so it conforms to evalvcr.cassette.v1 or evalvcr.report.v1.",
+  };
+}
+
+export function verifySummaryToSarif(
+  summary: VerifySummaryV1,
+  version = EVALVCR_VERSION
+): SarifLog {
+  const rulesMap = new Map<
+    string,
+    SarifLog["runs"][0]["tool"]["driver"]["rules"][0]
+  >();
+  const results: SarifLog["runs"][0]["results"] = [];
+
+  for (const entry of summary.files) {
+    const cleanFile = typeof entry.file === "string" ? scrubText(entry.file) : undefined;
+    const uri = normalizeSarifUri(cleanFile);
+    const kind = typeof entry.kind === "string" ? scrubText(entry.kind) : "unknown";
+    for (const rawIssue of entry.issues) {
+      const cleanMsg = scrubText(rawIssue);
+      const meta = classifyVerifyIssue(cleanMsg);
+      if (!rulesMap.has(meta.id)) {
+        rulesMap.set(meta.id, {
+          id: meta.id,
+          name: meta.id,
+          shortDescription: { text: `evalvcr: ${meta.id.replace(/^evalvcr\//, "")}` },
+          help: { text: meta.helpText },
+          defaultConfiguration: { level: "error" },
+          properties: {
+            tags: meta.tags,
+            "security-severity": meta.securitySeverity,
+          },
+        });
+      }
+      const lineHash = createHash("sha256")
+        .update(`${meta.id}\0${uri}\0verify\0${kind}\0${cleanMsg}`, "utf8")
+        .digest("hex")
+        .slice(0, 32);
+      results.push({
+        ruleId: meta.id,
+        level: "error",
+        message: { text: cleanMsg },
+        locations: [
+          {
+            physicalLocation: {
+              artifactLocation: { uri },
+              region: { startLine: 1 },
+            },
+          },
+        ],
+        partialFingerprints: { primaryLocationLineHash: lineHash },
+        properties: { kind },
+      });
+    }
+  }
+
+  return {
+    $schema:
+      "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "evalvcr",
+            version,
+            informationUri: "https://github.com/evalvcr/evalvcr",
+            rules: Array.from(rulesMap.values()),
+          },
+        },
+        results,
+      },
+    ],
+  };
 }

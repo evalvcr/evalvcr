@@ -19,6 +19,10 @@ import {
   uuidNormalizer,
 } from "../src/normalizers.js";
 import { REDACTED_SECRET, scrubValue } from "../src/scrub.js";
+import { toSarif } from "../src/reporters/sarif.js";
+import { verifyArtifacts, verifySummaryToSarif } from "../src/verify.js";
+import { EVALVCR_VERSION } from "../src/version.js";
+import { reportToSarif } from "../../../action/lib.mjs";
 import { wrapMCPClient } from "../src/interceptors/mcp.js";
 import {
   canonicalJson,
@@ -1153,5 +1157,172 @@ print("PY_RECORD_NORM_OK")`,
     expect(pyOut.statuses).toEqual(tsStatuses);
     expect(pyOut.history).toEqual(tsHistory);
     expect(readFileSync(cassettePath).equals(beforeBytes)).toBe(true);
+  });
+
+  it("produces byte-identical SARIF 2.1.0 across TS, Python, and Action for verify and report drift/miss", () => {
+    const dir = makeTempDir();
+    const dirtyPath = join(dir, "dirty.evalvcr.json");
+    writeFileSync(
+      dirtyPath,
+      JSON.stringify({
+        schemaVersion: "evalvcr.cassette.v1",
+        id: "cas-sarif-parity",
+        name: "sarif-parity",
+        createdAt: "2026-12-14T00:00:00.000Z",
+        updatedAt: "2026-12-14T00:00:00.000Z",
+        runtime: { language: "typescript", sdkVersion: EVALVCR_VERSION },
+        scrubbing: { enabled: true, redactedCount: 0, rulesApplied: [] },
+        interactions: [
+          {
+            seq: 0,
+            kind: "http.fetch",
+            provider: "example.test",
+            fingerprint: "0".repeat(64),
+            timestamp: "2026-12-14T00:00:00.000Z",
+            durationMs: 1,
+            request: {
+              method: "POST",
+              target: "https://api.example.test/v1/chat",
+              body: { token: "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2" },
+            },
+            response: { status: 200, body: { ok: true } },
+          },
+        ],
+      }),
+      "utf8"
+    );
+
+    const summary = verifyArtifacts([dirtyPath], repoRoot);
+    const tsVerifySarif = JSON.stringify(verifySummaryToSarif(summary, EVALVCR_VERSION), null, 2);
+
+    const reportFixture = {
+      schemaVersion: "evalvcr.report.v1" as const,
+      runId: "run-sarif-parity",
+      createdAt: "2026-12-25T00:00:00.000Z",
+      durationMs: 12,
+      mode: "strict" as const,
+      runtime: { language: "typescript" as const, version: "v24.0.0" },
+      threshold: 0.7,
+      status: "failed" as const,
+      exitCode: 1,
+      summary: {
+        suitesTotal: 1,
+        suitesPassed: 0,
+        casesTotal: 2,
+        casesPassed: 0,
+        casesFailed: 2,
+        trialsTotal: 2,
+        averageScore: 0,
+        passRate: 0,
+        totalDurationMs: 12,
+        totalTokens: 0,
+        totalCostUsd: 0,
+        findingsCount: 1,
+        findingsBySeverity: { error: 1, warning: 0, info: 0 },
+      },
+      suites: [
+        {
+          id: "s1",
+          name: "Parity Suite",
+          file: "evals/parity.eval.ts",
+          threshold: 0.7,
+          averageScore: 0,
+          passed: false,
+          durationMs: 12,
+          cases: [
+            {
+              id: "c1",
+              name: "drift-case",
+              input: "hello",
+              averageScore: 0,
+              passed: false,
+              durationMs: 6,
+              cassettePath: ".evalvcr/cassettes/parity.evalvcr.json",
+              trials: [
+                {
+                  trialIndex: 0,
+                  score: 0,
+                  passed: false,
+                  durationMs: 6,
+                  output: null,
+                  error: "Cassette strict drift at seq 1",
+                  drift: {
+                    cassette: "parity.evalvcr.json",
+                    seq: 1,
+                    firstDiffPath: "request.body.prompt",
+                  },
+                  scores: [],
+                  traces: [],
+                },
+              ],
+            },
+            {
+              id: "c2",
+              name: "miss-case",
+              input: "world",
+              averageScore: 0,
+              passed: false,
+              durationMs: 6,
+              trials: [
+                {
+                  trialIndex: 0,
+                  score: 0,
+                  passed: false,
+                  durationMs: 6,
+                  output: null,
+                  error: "Cassette replay miss",
+                  drift: { cassette: "miss.evalvcr.json" },
+                  scores: [],
+                  traces: [],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      findings: [
+        {
+          ruleId: "evalvcr/pii-leak",
+          severity: "error" as const,
+          message: "PII detected",
+          file: "evals/parity.eval.ts",
+          suite: "Parity Suite",
+          caseName: "drift-case",
+          remediation: "Scrub PII",
+        },
+      ],
+    };
+
+    const tsReportSarif = JSON.stringify(toSarif(reportFixture, EVALVCR_VERSION), null, 2);
+    const actionReportSarif = JSON.stringify(reportToSarif(reportFixture, EVALVCR_VERSION), null, 2);
+    expect(actionReportSarif).toBe(tsReportSarif);
+
+    const pyScript = [
+      "import json, sys",
+      "from evalvcr import verify_artifacts, verify_summary_to_sarif, to_sarif",
+      "summary = verify_artifacts([sys.argv[1]], sys.argv[2])",
+      "report = json.loads(sys.argv[3])",
+      "ver = sys.argv[4]",
+      "print(json.dumps({",
+      "  'verify_sarif': json.dumps(verify_summary_to_sarif(summary, ver), indent=2, ensure_ascii=False),",
+      "  'report_sarif': json.dumps(to_sarif(report, version=ver), indent=2, ensure_ascii=False),",
+      "}))",
+    ].join("\n");
+
+    const pyProc = runPython([
+      "-c",
+      pyScript,
+      dirtyPath,
+      repoRoot,
+      JSON.stringify(reportFixture),
+      EVALVCR_VERSION,
+    ]);
+    expect(pyProc.status, pyProc.stderr).toBe(0);
+    const pyOut = JSON.parse(pyProc.stdout.trim()) as {
+      verify_sarif: string;
+      report_sarif: string;
+    };
+    expect(pyOut.verify_sarif).toBe(tsVerifySarif);
+    expect(pyOut.report_sarif).toBe(tsReportSarif);
   });
 });

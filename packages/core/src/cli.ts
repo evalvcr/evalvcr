@@ -27,7 +27,12 @@ import { validateCassetteV1, validateReportV1 } from "./schemas.js";
 import { scrubCassette, scrubText } from "./scrub.js";
 import { startServer } from "./server.js";
 import type { CassetteV1, FailOnLevel, ReportV1, VCRMode } from "./types.js";
-import { formatVerifyPretty, verifyArtifacts } from "./verify.js";
+import {
+  discoverVerifyTargets,
+  formatVerifyPretty,
+  verifyArtifacts,
+  verifySummaryToSarif,
+} from "./verify.js";
 import { EVALVCR_VERSION } from "./version.js";
 
 const VALID_FORMATS = new Set<ReportFormat>([
@@ -52,7 +57,7 @@ Usage:
   evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--max-score-drop <0..1>] [--max-cost-increase-usd <num>] [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
   evalvcr scrub <cassette.json> [--write]
   evalvcr scrub <path...> [--check] [--format pretty|json]
-  evalvcr verify [paths...] [--format pretty|json] [--json]
+  evalvcr verify [paths...] [--format pretty|json|sarif] [--json] [--output <file>]
   evalvcr export <report.json> --format sarif|markdown|json|junit [--json] [--output <file>]
 
 Options:
@@ -172,7 +177,7 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
     "output",
   ]),
   scrub: new Set(["help", "version", "write", "format", "check"]),
-  verify: new Set(["help", "version", "format"]),
+  verify: new Set(["help", "version", "format", "output"]),
   export: new Set(["help", "version", "format", "output"]),
 };
 
@@ -999,17 +1004,21 @@ function handleVerify(
   flags: Map<string, string | boolean>
 ): number {
   const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
-  if (fmtRaw !== "pretty" && fmtRaw !== "json") {
+  if (fmtRaw !== "pretty" && fmtRaw !== "json" && fmtRaw !== "sarif") {
     throw new EvalVCRInputError(
-      `Invalid --format "${fmtRaw}" for verify. Expected pretty|json.`
+      `Invalid --format "${fmtRaw}" for verify. Expected pretty|json|sarif.`
     );
   }
-  const summary = verifyArtifacts(positionals);
+  const outputPath = getStringFlag(flags, "output");
+  const targets = discoverVerifyTargets(positionals);
+  const summary = verifyArtifacts(positionals, process.cwd(), targets);
   const out =
     fmtRaw === "json"
       ? `${JSON.stringify(summary, null, 2)}\n`
-      : formatVerifyPretty(summary);
-  process.stdout.write(out);
+      : fmtRaw === "sarif"
+        ? `${JSON.stringify(verifySummaryToSarif(summary), null, 2)}\n`
+        : formatVerifyPretty(summary);
+  writeOutput(out, outputPath, targets);
   return summary.ok ? 0 : 1;
 }
 

@@ -160,4 +160,93 @@ describe("reporters", () => {
     expect(escalated.runs[0]!.tool.driver.rules[0]!.help.text).toBe("error fix");
   });
 
+  it("emits cassette-drift and cassette-miss SARIF results and respects includeDrift=false", () => {
+    const rawSecret = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2";
+    const driftReport: ReportV1 = {
+      ...sampleReport,
+      findings: [],
+      suites: [
+        {
+          id: "s1",
+          name: "MCP Suite",
+          file: "evals/mcp.eval.ts",
+          threshold: 0.7,
+          averageScore: 0,
+          passed: false,
+          durationMs: 10,
+          cases: [
+            {
+              id: "c1",
+              name: "drift-case",
+              input: "q1",
+              averageScore: 0,
+              passed: false,
+              durationMs: 5,
+              cassettePath: ".evalvcr/cassettes/drift.evalvcr.json",
+              trials: [
+                {
+                  trialIndex: 0,
+                  score: 0,
+                  passed: false,
+                  durationMs: 5,
+                  output: null,
+                  error: `Cassette strict drift at seq=1 token=${rawSecret}`,
+                  drift: {
+                    cassette: "drift.evalvcr.json",
+                    seq: 1,
+                    firstDiffPath: "request.body.query",
+                  },
+                  scores: [],
+                  traces: [],
+                },
+              ],
+            },
+            {
+              id: "c2",
+              name: "miss-case",
+              input: "q2",
+              averageScore: 0,
+              passed: false,
+              durationMs: 5,
+              cassettePath: "../outside/unsafe.evalvcr.json",
+              trials: [
+                {
+                  trialIndex: 0,
+                  score: 0,
+                  passed: false,
+                  durationMs: 5,
+                  output: null,
+                  error: "Cassette replay miss for tool call",
+                  drift: {
+                    cassette: "miss.evalvcr.json",
+                  },
+                  scores: [],
+                  traces: [],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const sarif = toSarif(driftReport);
+    expect(JSON.stringify(sarif)).not.toContain(rawSecret);
+    expect(sarif.runs[0]!.tool.driver.rules.map((r) => r.id)).toEqual([
+      "evalvcr/cassette-drift",
+      "evalvcr/cassette-miss",
+    ]);
+    expect(sarif.runs[0]!.results).toHaveLength(2);
+    expect(
+      sarif.runs[0]!.results[0]!.locations[0]!.physicalLocation.artifactLocation.uri
+    ).toBe(".evalvcr/cassettes/drift.evalvcr.json");
+    expect(sarif.runs[0]!.results[0]!.message.text).toContain("First diff: request.body.query");
+    expect(
+      sarif.runs[0]!.results[1]!.locations[0]!.physicalLocation.artifactLocation.uri
+    ).toBe("evals/mcp.eval.ts");
+
+    const findingsOnly = toSarif(driftReport, undefined, { includeDrift: false });
+    expect(findingsOnly.runs[0]!.results).toHaveLength(0);
+    expect(findingsOnly.runs[0]!.tool.driver.rules).toHaveLength(0);
+  });
 });

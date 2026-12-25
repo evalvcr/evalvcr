@@ -3,9 +3,23 @@
 // action/lib.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | shared GitHub Action helpers for evalvcr
 
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, isAbsolute, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+
+function resolveRealpathOrParent(targetPath) {
+  const abs = resolve(targetPath);
+  if (existsSync(abs)) {
+    try {
+      return realpathSync(abs);
+    } catch {
+      return abs;
+    }
+  }
+  const parent = dirname(abs);
+  if (parent === abs) return abs;
+  return join(resolveRealpathOrParent(parent), basename(abs));
+}
 
 export const ACTION_EVALVCR_VERSION = "0.6.0";
 export const PR_COMMENT_MAX_CHARS = 65000;
@@ -88,47 +102,60 @@ function trimTrailingSpacesAndNewlines(text) {
   return end === text.length ? text : text.slice(0, end);
 }
 
-export function normalizeSarifUri(rawFile) {
+export function tryNormalizeSarifUri(rawFile) {
   if (typeof rawFile !== "string" || /[\x00-\x1f\x7f-\x9f]/.test(rawFile)) {
-    return SARIF_URI_DEFAULT;
+    return null;
   }
   const trimmed = rawFile.trim();
-  if (!trimmed || /^(?:\\\\|\/\/)/.test(trimmed)) return SARIF_URI_DEFAULT;
-  if (process.platform === "win32" && /^[\\/]/.test(trimmed)) return SARIF_URI_DEFAULT;
+  if (!trimmed || /^(?:\\\\|\/\/)/.test(trimmed)) return null;
+  if (process.platform === "win32" && /^[\\/]/.test(trimmed)) return null;
 
   // Drive-relative paths are ambiguous even on Windows. A foreign drive or a
   // Windows-rooted path is not a native absolute path on POSIX runners.
   const drive = /^[a-zA-Z]:/.test(trimmed);
-  if (drive && !/^[a-zA-Z]:[\\/]/.test(trimmed)) return SARIF_URI_DEFAULT;
+  if (drive && !/^[a-zA-Z]:[\\/]/.test(trimmed)) return null;
   if (process.platform !== "win32" && (drive || trimmed.startsWith("\\"))) {
-    return SARIF_URI_DEFAULT;
+    return null;
   }
   if (!drive && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
-    return SARIF_URI_DEFAULT;
+    return null;
   }
-  if (trimmed.split(/[\\/]/).includes("..")) return SARIF_URI_DEFAULT;
+  if (trimmed.split(/[\\/]/).includes("..")) return null;
 
   let target = trimmed;
   if (isAbsolute(trimmed)) {
-    target = relative(process.cwd(), trimmed);
-    if (!target || isAbsolute(target)) return SARIF_URI_DEFAULT;
+    const cwdReal = resolveRealpathOrParent(process.cwd());
+    const targetReal = resolveRealpathOrParent(trimmed);
+    target = relative(cwdReal, targetReal);
+    if (!target || isAbsolute(target)) return null;
   }
   target = target.replace(/\\/g, "/");
   if (/^[a-zA-Z]:/.test(target) || target.startsWith("/") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)) {
-    return SARIF_URI_DEFAULT;
+    return null;
   }
   const segments = target.split("/");
-  if (segments.includes("..")) return SARIF_URI_DEFAULT;
+  if (segments.includes("..")) return null;
   const cleanSegments = segments.filter((part) => part !== "" && part !== ".");
   const rawResult = cleanSegments.join("/");
   if (!rawResult || /^[a-zA-Z]:/.test(rawResult) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawResult)) {
-    return SARIF_URI_DEFAULT;
+    return null;
   }
   try {
-    return cleanSegments.map((segment) => encodeURIComponent(segment)).join("/");
+    return cleanSegments
+      .map((segment) =>
+        encodeURIComponent(segment).replace(
+          /[!'()*]/g,
+          (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+        )
+      )
+      .join("/");
   } catch {
-    return SARIF_URI_DEFAULT;
+    return null;
   }
+}
+
+export function normalizeSarifUri(rawFile) {
+  return tryNormalizeSarifUri(rawFile) ?? SARIF_URI_DEFAULT;
 }
 
 function severityRank(level) {
@@ -275,7 +302,145 @@ function primaryLocationLineHash(ruleId, uri, suite, caseName, message) {
     .slice(0, 32);
 }
 
-export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
+function passesLuhnDigits(digits) {
+  let sum = 0;
+  let alt = false;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let n = digits.charCodeAt(i) - 48;
+    if (alt) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    alt = !alt;
+  }
+  return sum % 10 === 0;
+}
+
+function redactUrlCredsLinear(text) {
+  if (!text.includes("://") || !text.includes("@")) return text;
+  let out = "";
+  let cursor = 0;
+  while (cursor < text.length) {
+    const sep = text.indexOf("://", cursor);
+    if (sep === -1) break;
+    let s = sep - 1;
+    while (s >= cursor && /[A-Za-z0-9+.-]/.test(text[s])) s -= 1;
+    const schemeStart = s + 1;
+    if (schemeStart === sep) {
+      out += text.slice(cursor, sep + 3);
+      cursor = sep + 3;
+      continue;
+    }
+    const authStart = sep + 3;
+    let authEnd = authStart;
+    while (authEnd < text.length && !/[\s/?#"<>()}\\']/.test(text[authEnd])) {
+      authEnd += 1;
+    }
+    const atIdx = text.lastIndexOf("@", authEnd - 1);
+    if (atIdx > authStart) {
+      const colonIdx = text.indexOf(":", authStart);
+      if (colonIdx !== -1 && colonIdx < atIdx) {
+        out += text.slice(cursor, colonIdx + 1) + "[REDACTED:SECRET]" + text.slice(atIdx, authEnd);
+        cursor = authEnd;
+        continue;
+      }
+    }
+    out += text.slice(cursor, authEnd);
+    cursor = authEnd;
+  }
+  return out + text.slice(cursor);
+}
+
+function redactPemLinear(text) {
+  const lower = text.toLowerCase();
+  if (!lower.includes("-----begin ")) return text;
+  let out = "";
+  let cursor = 0;
+  while (cursor < text.length) {
+    const start = lower.indexOf("-----begin ", cursor);
+    if (start === -1) break;
+    const endMarker = lower.indexOf("private key", start + 11);
+    if (endMarker === -1) break;
+    const closeIdx = lower.indexOf("-----end ", endMarker);
+    if (closeIdx !== -1) {
+      const lineEnd = text.indexOf("-----", closeIdx + 9);
+      if (lineEnd !== -1) {
+        out += text.slice(cursor, start) + "[REDACTED:SECRET]";
+        cursor = lineEnd + 5;
+        continue;
+      }
+    }
+    out += text.slice(cursor, start + 11);
+    cursor = start + 11;
+  }
+  return out + text.slice(cursor);
+}
+
+function redactEmailsLinear(text) {
+  if (!text.includes("@")) return text;
+  const isLocal = (ch) => /[A-Za-z0-9._%+-]/.test(ch);
+  const isDom = (ch) => /[A-Za-z0-9.-]/.test(ch);
+  let out = "";
+  let cursor = 0;
+  let pos = 0;
+  while (pos < text.length) {
+    const at = text.indexOf("@", pos);
+    if (at === -1) break;
+    let l = at - 1;
+    while (l >= cursor && isLocal(text[l]) && at - l <= 64) l -= 1;
+    const localStart = l + 1;
+    let r = at + 1;
+    while (r < text.length && isDom(text[r]) && r - at <= 253) r += 1;
+    const dom = text.slice(at + 1, r);
+    const dot = dom.lastIndexOf(".");
+    if (
+      localStart < at &&
+      dot > 0 &&
+      dom.length - dot - 1 >= 2 &&
+      /^[A-Za-z]{2,}$/.test(dom.slice(dot + 1))
+    ) {
+      out += text.slice(cursor, localStart) + "[REDACTED:PII]";
+      cursor = r;
+      pos = r;
+    } else {
+      pos = at + 1;
+    }
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+function scrubSarifText(text) {
+  let out = String(text ?? "");
+  out = redactPemLinear(out);
+  out = redactUrlCredsLinear(out);
+  out = out.replace(/\bBearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED:SECRET]");
+  out = out.replace(/\bBasic[ \t]{1,8}[A-Za-z0-9+/=]{8,}/gi, "Basic [REDACTED:SECRET]");
+  out = out.replace(
+    /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}={0,2}/g,
+    "[REDACTED:SECRET]"
+  );
+  out = out.replace(
+    /(?<![A-Za-z0-9])(?:sk-(?:proj-|ant-[A-Za-z0-9-]+)?[A-Za-z0-9_-]{12,}|sk_(?:live|test)_[A-Za-z0-9]{12,}|whsec_[A-Za-z0-9]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|lin_api_[A-Za-z0-9]{16,}|sbp_[A-Za-z0-9]{16,}|npg_[A-Za-z0-9]{12,}|hf_[A-Za-z0-9]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_.-]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|xox[baprs]-[0-9A-Za-z-]{10,})/g,
+    "[REDACTED:SECRET]"
+  );
+  out = out.replace(
+    /([?&](?:api_key|apikey|access_token|auth_token|token|secret|password|key)=)([^&#\s"']+)/gi,
+    "$1[REDACTED:SECRET]"
+  );
+  out = out.replace(/\b\d{3}-\d{2}-\d{4}\b/g, "[REDACTED:PII]");
+  out = out.replace(/\b\d(?:[ -]?\d){12,18}\b/g, (m) => {
+    const digits = m.replace(/[ -]/g, "");
+    return digits.length >= 13 && digits.length <= 19 && passesLuhnDigits(digits)
+      ? "[REDACTED:PII]"
+      : m;
+  });
+  out = redactEmailsLinear(out);
+  return out;
+}
+
+export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION, options = {}) {
+  const includeDrift = options?.includeDrift !== false;
   const findings = Array.isArray(report?.findings)
     ? report.findings.filter(isPlainObject)
     : [];
@@ -355,6 +520,127 @@ export function reportToSarif(report, toolVersion = ACTION_EVALVCR_VERSION) {
         : {}),
     };
   });
+
+  if (includeDrift && Array.isArray(report?.suites)) {
+    for (const suite of report.suites) {
+      if (!isPlainObject(suite)) continue;
+      const suiteName = typeof suite.name === "string" ? scrubSarifText(suite.name) : "";
+      const cases = Array.isArray(suite.cases) ? suite.cases : [];
+      for (const evalCase of cases) {
+        if (!isPlainObject(evalCase)) continue;
+        const caseName = typeof evalCase.name === "string" ? scrubSarifText(evalCase.name) : "";
+        const trials = Array.isArray(evalCase.trials) ? evalCase.trials : [];
+        for (let tIdx = 0; tIdx < trials.length; tIdx += 1) {
+          const trial = trials[tIdx];
+          if (!isPlainObject(trial)) continue;
+          const hasDriftObj = isPlainObject(trial.drift);
+          const rawError = typeof trial.error === "string" ? trial.error.trim() : "";
+          const isDriftErr = /Cassette strict drift/i.test(rawError);
+          const isMissErr = /Cassette (?:replay )?miss/i.test(rawError);
+          if (!hasDriftObj && !isDriftErr && !isMissErr) {
+            continue;
+          }
+
+          const drift = hasDriftObj ? trial.drift : undefined;
+          const seqVal =
+            typeof drift?.seq === "number" &&
+            Number.isInteger(drift.seq) &&
+            drift.seq >= 0 &&
+            drift.seq <= Number.MAX_SAFE_INTEGER
+              ? drift.seq
+              : undefined;
+          const isStrictDrift = seqVal !== undefined || isDriftErr;
+          const ruleId = isStrictDrift ? "evalvcr/cassette-drift" : "evalvcr/cassette-miss";
+
+          if (!rulesMap.has(ruleId)) {
+            rulesMap.set(ruleId, {
+              id: ruleId,
+              name: ruleId,
+              shortDescription: { text: stableRuleText(ruleId) },
+              help: {
+                text: isStrictDrift
+                  ? "Inspect request differences with 'evalvcr diff' or refresh the cassette with '--mode record' if the change is intentional."
+                  : "No matching recorded interaction was found during replay. Inspect the cassette with 'evalvcr inspect' or re-record with '--mode record'.",
+              },
+              defaultConfiguration: { level: "error" },
+              properties: {
+                tags: ["reliability", "vcr-drift"],
+                "security-severity": "5.0",
+              },
+            });
+          }
+
+          const rawCassettePath =
+            typeof evalCase.cassettePath === "string"
+              ? scrubSarifText(evalCase.cassettePath)
+              : undefined;
+          const rawSuiteFile =
+            typeof suite.file === "string" ? scrubSarifText(suite.file) : undefined;
+          const uri =
+            tryNormalizeSarifUri(rawCassettePath) ??
+            tryNormalizeSarifUri(rawSuiteFile) ??
+            SARIF_URI_DEFAULT;
+
+          const baseMsg =
+            rawError.length > 0
+              ? scrubSarifText(rawError)
+              : isStrictDrift
+                ? "Strict VCR cassette drift detected"
+                : "VCR cassette replay miss detected";
+          const cleanFirstDiffPath =
+            typeof drift?.firstDiffPath === "string" && drift.firstDiffPath.trim().length > 0
+              ? scrubSarifText(drift.firstDiffPath.trim())
+              : undefined;
+          const cleanCassette =
+            typeof drift?.cassette === "string" && drift.cassette.trim().length > 0
+              ? scrubSarifText(drift.cassette.trim())
+              : undefined;
+          const msgText =
+            cleanFirstDiffPath && !baseMsg.includes(cleanFirstDiffPath)
+              ? `${baseMsg} | First diff: ${cleanFirstDiffPath}`
+              : baseMsg;
+
+          const trialIdx =
+            typeof trial.trialIndex === "number" &&
+            Number.isInteger(trial.trialIndex) &&
+            trial.trialIndex >= 0 &&
+            trial.trialIndex <= Number.MAX_SAFE_INTEGER
+              ? trial.trialIndex
+              : tIdx;
+
+          results.push({
+            ruleId,
+            level: "error",
+            message: { text: msgText },
+            locations: [
+              {
+                physicalLocation: {
+                  artifactLocation: { uri },
+                  region: { startLine: 1 },
+                },
+              },
+            ],
+            partialFingerprints: {
+              primaryLocationLineHash: primaryLocationLineHash(
+                ruleId,
+                uri,
+                suiteName,
+                caseName,
+                `${trialIdx}:${msgText}`
+              ),
+            },
+            properties: {
+              suite: suiteName,
+              caseName,
+              ...(cleanCassette ? { cassette: cleanCassette } : {}),
+              ...(seqVal !== undefined ? { seq: seqVal } : {}),
+              ...(cleanFirstDiffPath ? { firstDiffPath: cleanFirstDiffPath } : {}),
+            },
+          });
+        }
+      }
+    }
+  }
 
   return {
     $schema: SARIF_SCHEMA_URL,

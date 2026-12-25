@@ -1224,3 +1224,140 @@ test("reusable workflow and Dockerfile stay synchronized with v0.6.0 and schema 
   assert.match(dockerfile, /COPY packages\/core\/schemas packages\/core\/schemas\//);
   assert.match(dockerfile, /COPY --from=builder \/build\/packages\/core\/schemas \.\/packages\/core\/schemas/);
 });
+
+test("reportToSarif emits cassette-drift and cassette-miss results and scrubs secrets", () => {
+  const rawSecret = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2";
+  const report = makeSampleReport({
+    status: "failed",
+    exitCode: 1,
+    suites: [
+      {
+        id: "s1",
+        name: "mcp-suite",
+        file: "evals/mcp.eval.ts",
+        threshold: 0.7,
+        averageScore: 0,
+        passed: false,
+        durationMs: 10,
+        cases: [
+          {
+            id: "c1",
+            name: "drift-case",
+            input: "q",
+            averageScore: 0,
+            passed: false,
+            durationMs: 5,
+            cassettePath: ".evalvcr/cassettes/drift.evalvcr.json",
+            trials: [
+              {
+                trialIndex: 0,
+                score: 0,
+                passed: false,
+                durationMs: 5,
+                output: null,
+                error: `Cassette strict drift token=${rawSecret}`,
+                drift: { cassette: "drift.evalvcr.json", seq: 2, firstDiffPath: "request.body.q" },
+                scores: [],
+                traces: [],
+              },
+            ],
+          },
+          {
+            id: "c2",
+            name: "miss-case",
+            input: "q2",
+            averageScore: 0,
+            passed: false,
+            durationMs: 5,
+            trials: [
+              {
+                trialIndex: 0,
+                score: 0,
+                passed: false,
+                durationMs: 5,
+                output: null,
+                error: "Cassette replay miss",
+                drift: { cassette: "miss.evalvcr.json" },
+                scores: [],
+                traces: [],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const sarif = reportToSarif(report);
+  assert.equal(JSON.stringify(sarif).includes(rawSecret), false);
+  assert.deepEqual(
+    sarif.runs[0].tool.driver.rules.map((r) => r.id),
+    ["evalvcr/cassette-drift", "evalvcr/cassette-miss"]
+  );
+  assert.equal(sarif.runs[0].results.length, 2);
+  assert.equal(
+    sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri,
+    ".evalvcr/cassettes/drift.evalvcr.json"
+  );
+  assert.equal(
+    sarif.runs[0].results[1].locations[0].physicalLocation.artifactLocation.uri,
+    "evals/mcp.eval.ts"
+  );
+
+  const actionYml = readFileSync(join(ACTION_DIR, "../action.yml"), "utf8");
+  assert.match(actionYml, /verify-sarif-file:/);
+
+  const bashBin = findBashWithNode();
+  if (bashBin) {
+    const script = actionYml.replace(/\r\n/g, "\n").split("      run: |\n")[1].split("\n    - name:")[0];
+    const cwd = mkdtempSync(join(tmpdir(), "evalvcr-vsarif-"));
+    try {
+      const dist = join(cwd, "node_modules/evalvcr/dist");
+      mkdirSync(dist, { recursive: true });
+      mkdirSync(join(cwd, "action"), { recursive: true });
+      writeFileSync(join(cwd, "action/lib.mjs"), readFileSync(join(ACTION_DIR, "lib.mjs"), "utf8"));
+      writeFileSync(join(dist, "cli.js"), `
+        const fs = require("node:fs");
+        const [command, ...args] = process.argv.slice(2);
+        if (command === "verify") {
+          const outIdx = args.indexOf("--output");
+          const rc = Number(process.env.VERIFY_EXIT || "0");
+          if (outIdx !== -1 && rc !== 2) {
+            fs.writeFileSync(args[outIdx + 1], '{"version":"2.1.0","runs":[]}');
+          }
+          process.exit(rc);
+        }
+        fs.writeFileSync(process.env.REPORT_JSON, "{}");
+      `);
+      for (const [rc, expectOutput] of [[0, true], [1, true], [2, false]]) {
+        const outFile = join(cwd, `out-${rc}.txt`);
+        const sarifPath = join(cwd, `v-${rc}.sarif`);
+        writeFileSync(outFile, "");
+        if (rc === 2) writeFileSync(sarifPath, "stale");
+        const res = spawnSync(bashBin, ["-c", script], {
+          cwd, encoding: "utf8",
+          env: {
+            ...process.env,
+            GITHUB_ACTION_PATH: cwd,
+            INPUT_VERIFY_CASSETTES: "true",
+            INPUT_VERIFY_SARIF_FILE: `v-${rc}.sarif`,
+            VERIFY_EXIT: String(rc),
+            INPUT_REPORT_FILE: "",
+            INPUT_CASSETTE_DIR: "cassettes",
+            INPUT_PATHS: "evals",
+            INPUT_THRESHOLD: "",
+            INPUT_MODE: "strict",
+            STORAGE_DIR: "storage",
+            REPORT_JSON: join(cwd, "rep.json"),
+            GITHUB_OUTPUT: outFile,
+          },
+        });
+        assert.equal(res.status, rc, res.stderr);
+        const ghOut = readFileSync(outFile, "utf8");
+        assert.equal(ghOut.includes("verify-sarif-file="), expectOutput);
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }
+});

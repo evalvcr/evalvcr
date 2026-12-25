@@ -207,51 +207,59 @@ def _primary_location_line_hash(
     return hashlib.sha256(payload).hexdigest()[:32]
 
 
-def _sarif_artifact_uri(raw: Any) -> str:
-    fallback = "evalvcr.report.json"
+def _try_sarif_artifact_uri(raw: Any) -> str | None:
     if not isinstance(raw, str):
-        return fallback
+        return None
     if any(ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in raw):
-        return fallback
+        return None
     text = raw.strip()
     if not text or text.startswith(("\\\\", "//")):
-        return fallback
+        return None
     is_windows = platform.system() == "Windows"
     if is_windows and text[:1] in ("/", "\\"):
-        return fallback
+        return None
     drive, tail = ntpath.splitdrive(text)
     if drive:
         if not tail.startswith(("/", "\\")) or not is_windows or not Path(text).is_absolute():
-            return fallback
+            return None
     else:
         if not is_windows and text.startswith("\\"):
-            return fallback
+            return None
         if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", text):
-            return fallback
+            return None
     normalized = text.replace("\\", "/")
     if ".." in normalized.split("/"):
-        return fallback
+        return None
     path = Path(text)
     if path.is_absolute():
         try:
             normalized = path.resolve().relative_to(Path.cwd().resolve()).as_posix()
         except (ValueError, OSError, RuntimeError):
-            return fallback
+            return None
     if normalized.startswith("/") or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", normalized):
-        return fallback
+        return None
     if ".." in normalized.split("/"):
-        return fallback
+        return None
     parts = [part for part in normalized.split("/") if part and part != "."]
     result = "/".join(parts)
     if not result or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", result):
-        return fallback
+        return None
     try:
         return "/".join(quote(part, safe="-._~") for part in parts)
     except UnicodeEncodeError:
-        return fallback
+        return None
 
 
-def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
+def _sarif_artifact_uri(raw: Any) -> str:
+    return _try_sarif_artifact_uri(raw) or "evalvcr.report.json"
+
+
+def to_sarif(
+    report: dict[str, Any],
+    *,
+    version: str | None = None,
+    include_drift: bool = True,
+) -> dict[str, Any]:
     rules_by_id: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
 
@@ -322,6 +330,157 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
         if props:
             results[-1]["properties"] = props
 
+    if include_drift and isinstance(report.get("suites"), list):
+        for suite in report["suites"]:
+            if not isinstance(suite, dict):
+                continue
+            suite_name = scrub_text(suite["name"]) if isinstance(suite.get("name"), str) else ""
+            cases = suite.get("cases")
+            if not isinstance(cases, list):
+                continue
+            for eval_case in cases:
+                if not isinstance(eval_case, dict):
+                    continue
+                case_name = (
+                    scrub_text(eval_case["name"])
+                    if isinstance(eval_case.get("name"), str)
+                    else ""
+                )
+                trials = eval_case.get("trials")
+                if not isinstance(trials, list):
+                    continue
+                for t_idx, trial in enumerate(trials):
+                    if not isinstance(trial, dict):
+                        continue
+                    raw_drift = trial.get("drift")
+                    has_drift_obj = isinstance(raw_drift, dict)
+                    raw_error = (
+                        trial["error"].strip()
+                        if isinstance(trial.get("error"), str)
+                        else ""
+                    )
+                    is_drift_err = bool(re.search(r"Cassette strict drift", raw_error, re.IGNORECASE))
+                    is_miss_err = bool(re.search(r"Cassette (?:replay )?miss", raw_error, re.IGNORECASE))
+                    if not has_drift_obj and not is_drift_err and not is_miss_err:
+                        continue
+
+                    drift = raw_drift if has_drift_obj else {}
+                    raw_seq = drift.get("seq")
+                    seq_val: int | None = None
+                    if (
+                        isinstance(raw_seq, int)
+                        and not isinstance(raw_seq, bool)
+                        and 0 <= raw_seq <= 9007199254740991
+                    ):
+                        seq_val = raw_seq
+
+                    is_strict_drift = seq_val is not None or is_drift_err
+                    rule_id = "evalvcr/cassette-drift" if is_strict_drift else "evalvcr/cassette-miss"
+
+                    if rule_id not in rules_by_id:
+                        help_text = (
+                            "Inspect request differences with 'evalvcr diff' or refresh the cassette with '--mode record' if the change is intentional."
+                            if is_strict_drift
+                            else "No matching recorded interaction was found during replay. Inspect the cassette with 'evalvcr inspect' or re-record with '--mode record'."
+                        )
+                        rules_by_id[rule_id] = {
+                            "id": rule_id,
+                            "name": rule_id,
+                            "shortDescription": {"text": _stable_rule_text(rule_id)},
+                            "help": {"text": help_text},
+                            "defaultConfiguration": {"level": "error"},
+                            "properties": {
+                                "tags": ["reliability", "vcr-drift"],
+                                "security-severity": "5.0",
+                            },
+                        }
+
+                    raw_cassette_path = (
+                        scrub_text(eval_case["cassettePath"])
+                        if isinstance(eval_case.get("cassettePath"), str)
+                        else None
+                    )
+                    raw_suite_file = (
+                        scrub_text(suite["file"])
+                        if isinstance(suite.get("file"), str)
+                        else None
+                    )
+                    uri = (
+                        _try_sarif_artifact_uri(raw_cassette_path)
+                        or _try_sarif_artifact_uri(raw_suite_file)
+                        or "evalvcr.report.json"
+                    )
+                    base_msg = (
+                        scrub_text(raw_error)
+                        if raw_error
+                        else (
+                            "Strict VCR cassette drift detected"
+                            if is_strict_drift
+                            else "VCR cassette replay miss detected"
+                        )
+                    )
+                    raw_first_diff = drift.get("firstDiffPath")
+                    clean_first_diff = (
+                        scrub_text(raw_first_diff.strip())
+                        if isinstance(raw_first_diff, str) and raw_first_diff.strip()
+                        else None
+                    )
+                    raw_cassette = drift.get("cassette")
+                    clean_cassette = (
+                        scrub_text(raw_cassette.strip())
+                        if isinstance(raw_cassette, str) and raw_cassette.strip()
+                        else None
+                    )
+                    msg_text = (
+                        f"{base_msg} | First diff: {clean_first_diff}"
+                        if clean_first_diff and clean_first_diff not in base_msg
+                        else base_msg
+                    )
+                    raw_trial_idx = trial.get("trialIndex")
+                    trial_idx = (
+                        raw_trial_idx
+                        if isinstance(raw_trial_idx, int)
+                        and not isinstance(raw_trial_idx, bool)
+                        and 0 <= raw_trial_idx <= 9007199254740991
+                        else t_idx
+                    )
+                    drift_props: dict[str, Any] = {
+                        "suite": suite_name,
+                        "caseName": case_name,
+                    }
+                    if clean_cassette is not None:
+                        drift_props["cassette"] = clean_cassette
+                    if seq_val is not None:
+                        drift_props["seq"] = seq_val
+                    if clean_first_diff is not None:
+                        drift_props["firstDiffPath"] = clean_first_diff
+
+                    results.append(
+                        {
+                            "ruleId": rule_id,
+                            "level": "error",
+                            "message": {"text": msg_text},
+                            "locations": [
+                                {
+                                    "physicalLocation": {
+                                        "artifactLocation": {"uri": uri},
+                                        "region": {"startLine": 1},
+                                    }
+                                }
+                            ],
+                            "partialFingerprints": {
+                                "primaryLocationLineHash": _primary_location_line_hash(
+                                    rule_id,
+                                    uri,
+                                    suite_name,
+                                    case_name,
+                                    f"{trial_idx}:{msg_text}",
+                                )
+                            },
+                            "properties": drift_props,
+                        }
+                    )
+
     return {
         "$schema": SARIF_SCHEMA_URL,
         "version": "2.1.0",
@@ -330,7 +489,7 @@ def to_sarif(report: dict[str, Any]) -> dict[str, Any]:
                 "tool": {
                     "driver": {
                         "name": "evalvcr",
-                        "version": __version__,
+                        "version": version or __version__,
                         "informationUri": "https://github.com/evalvcr/evalvcr",
                         "rules": list(rules_by_id.values()),
                     }

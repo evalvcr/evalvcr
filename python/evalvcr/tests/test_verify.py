@@ -140,6 +140,70 @@ class VerifyCommandTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             verify_artifacts(["./definitely-missing-verify-target.json"])
 
+    def test_verify_sarif_output_and_refuses_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            raw_secret = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+            dirty_path = tmp_path / "dirty.evalvcr.json"
+            dirty_path.write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": "evalvcr.cassette.v1",
+                        "id": "cas-dirty-py",
+                        "name": "dirty-py",
+                        "createdAt": "2026-12-14T00:00:00.000Z",
+                        "updatedAt": "2026-12-14T00:00:00.000Z",
+                        "runtime": {"language": "python", "sdkVersion": "0.6.0"},
+                        "scrubbing": {"enabled": True, "redactedCount": 0, "rulesApplied": []},
+                        "interactions": [
+                            {
+                                "seq": 0,
+                                "kind": "http.fetch",
+                                "provider": "example.test",
+                                "fingerprint": "0" * 64,
+                                "timestamp": "2026-12-14T00:00:00.000Z",
+                                "durationMs": 1,
+                                "request": {
+                                    "method": "POST",
+                                    "target": "https://api.example.test/v1/chat",
+                                    "body": {"token": raw_secret},
+                                },
+                                "response": {"status": 200, "body": {"ok": True}},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out_sarif = tmp_path / "verify.sarif"
+            res = self._run_cli(
+                "verify",
+                str(dirty_path),
+                "--format",
+                "sarif",
+                "--output",
+                str(out_sarif),
+            )
+            self.assertEqual(res.returncode, 1)
+            text = out_sarif.read_text(encoding="utf-8")
+            self.assertNotIn(raw_secret, text)
+            sarif = json.loads(text)
+            self.assertEqual(sarif["version"], "2.1.0")
+            rule_ids = [r["ruleId"] for r in sarif["runs"][0]["results"]]
+            self.assertIn("evalvcr/verify-unscrubbed-secret", rule_ids)
+            self.assertIn("evalvcr/verify-fingerprint-mismatch", rule_ids)
+
+            overwrite = self._run_cli(
+                "verify",
+                str(dirty_path),
+                "--format",
+                "sarif",
+                "--output",
+                str(dirty_path),
+            )
+            self.assertEqual(overwrite.returncode, 2)
+            self.assertIn("Refusing to overwrite", overwrite.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

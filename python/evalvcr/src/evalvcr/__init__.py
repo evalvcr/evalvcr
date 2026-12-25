@@ -150,6 +150,7 @@ from evalvcr.verify import (
     format_verify_pretty,
     verify_artifact_file,
     verify_artifacts,
+    verify_summary_to_sarif,
 )
 
 __all__ = [
@@ -167,6 +168,7 @@ __all__ = [
     "discover_verify_targets",
     "verify_artifact_file",
     "verify_artifacts",
+    "verify_summary_to_sarif",
     "format_verify_pretty",
     "diff_cassettes",
     "format_cassette_diff",

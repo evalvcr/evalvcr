@@ -5,18 +5,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, NoReturn, Sequence
 
+from evalvcr._version import __version__
 from evalvcr.cassette import (
     _HEX64_RE,
     compute_cassette_integrity_digest,
     validate_cassette_v1,
     validate_report_v1,
 )
+from evalvcr.report import SARIF_SCHEMA_URL, _primary_location_line_hash, _sarif_artifact_uri
 from evalvcr.scrub import scrub_cassette_detailed, scrub_text, scrub_value_detailed
 
 
@@ -384,9 +388,10 @@ def verify_artifact_file(
 def verify_artifacts(
     paths: Sequence[str | Path],
     cwd: str | Path | None = None,
+    pre_discovered_targets: Sequence[Path] | None = None,
 ) -> dict[str, Any]:
     base_cwd = Path(cwd) if cwd is not None else Path.cwd()
-    targets = discover_verify_targets(paths)
+    targets = list(pre_discovered_targets) if pre_discovered_targets is not None else discover_verify_targets(paths)
     files = [verify_artifact_file(target, base_cwd) for target in targets]
     passed = sum(1 for f in files if f["ok"])
     failed = len(files) - passed
@@ -417,3 +422,106 @@ def format_verify_pretty(summary: dict[str, Any]) -> str:
         f"evalvcr verify: {summary.get('passed', 0)}/{summary.get('checked', 0)} passed, {summary.get('failed', 0)} failed"
     )
     return "\n".join(lines) + "\n"
+
+
+def _classify_verify_issue(issue: str) -> tuple[str, str, list[str], str]:
+    if re.search(r"unscrubbed secret or pii|scrubbing is disabled", issue, re.IGNORECASE):
+        return (
+            "evalvcr/verify-unscrubbed-secret",
+            "8.5",
+            ["security", "secrets"],
+            "Run 'evalvcr scrub <path> --write' to redact sensitive values before committing cassettes or reports.",
+        )
+    if re.search(r"fingerprint does not match|integrity digest mismatch", issue, re.IGNORECASE):
+        return (
+            "evalvcr/verify-fingerprint-mismatch",
+            "6.5",
+            ["security", "integrity"],
+            "Run 'evalvcr scrub <path> --write' to recompute canonical SHA-256 request fingerprints or inspect the cassette diff.",
+        )
+    if re.match(r"^Failed to read file:", issue, re.IGNORECASE):
+        return (
+            "evalvcr/verify-read-error",
+            "4.0",
+            ["correctness"],
+            "Ensure the target artifact path exists, is readable UTF-8, and has valid filesystem permissions.",
+        )
+    return (
+        "evalvcr/verify-schema-invalid",
+        "5.0",
+        ["correctness", "schema"],
+        "Fix or re-record the artifact so it conforms to evalvcr.cassette.v1 or evalvcr.report.v1.",
+    )
+
+
+def verify_summary_to_sarif(
+    summary: dict[str, Any],
+    version: str | None = None,
+) -> dict[str, Any]:
+    rules_by_id: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+
+    for entry in summary.get("files", []):
+        if not isinstance(entry, dict):
+            continue
+        raw_file = scrub_text(entry["file"]) if isinstance(entry.get("file"), str) else None
+        uri = _sarif_artifact_uri(raw_file)
+        raw_kind = entry.get("kind")
+        kind = scrub_text(raw_kind) if isinstance(raw_kind, str) else "unknown"
+        for raw_issue in entry.get("issues", []):
+            clean_msg = scrub_text(str(raw_issue))
+            rule_id, sec_sev, tags, help_text = _classify_verify_issue(clean_msg)
+            if rule_id not in rules_by_id:
+                rules_by_id[rule_id] = {
+                    "id": rule_id,
+                    "name": rule_id,
+                    "shortDescription": {"text": f"evalvcr: {rule_id.removeprefix('evalvcr/')}"},
+                    "help": {"text": help_text},
+                    "defaultConfiguration": {"level": "error"},
+                    "properties": {
+                        "tags": tags,
+                        "security-severity": sec_sev,
+                    },
+                }
+            line_hash = _primary_location_line_hash(
+                rule_id,
+                uri,
+                "verify",
+                kind,
+                clean_msg,
+            )
+            results.append(
+                {
+                    "ruleId": rule_id,
+                    "level": "error",
+                    "message": {"text": clean_msg},
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": uri},
+                                "region": {"startLine": 1},
+                            }
+                        }
+                    ],
+                    "partialFingerprints": {"primaryLocationLineHash": line_hash},
+                    "properties": {"kind": kind},
+                }
+            )
+
+    return {
+        "$schema": SARIF_SCHEMA_URL,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "evalvcr",
+                        "version": version or __version__,
+                        "informationUri": "https://github.com/evalvcr/evalvcr",
+                        "rules": list(rules_by_id.values()),
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
