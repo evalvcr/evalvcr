@@ -143,7 +143,7 @@ class VerifyCommandTests(unittest.TestCase):
     def test_verify_sarif_output_and_refuses_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp_path = Path(td)
-            raw_secret = "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+            sample_pii = "alice" + "@example.test"
             dirty_path = tmp_path / "dirty.evalvcr.json"
             dirty_path.write_text(
                 json.dumps(
@@ -166,7 +166,7 @@ class VerifyCommandTests(unittest.TestCase):
                                 "request": {
                                     "method": "POST",
                                     "target": "https://api.example.test/v1/chat",
-                                    "body": {"token": raw_secret},
+                                    "body": {"contact": sample_pii},
                                 },
                                 "response": {"status": 200, "body": {"ok": True}},
                             }
@@ -186,7 +186,7 @@ class VerifyCommandTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 1)
             text = out_sarif.read_text(encoding="utf-8")
-            self.assertNotIn(raw_secret, text)
+            self.assertNotIn(sample_pii, text)
             sarif = json.loads(text)
             self.assertEqual(sarif["version"], "2.1.0")
             rule_ids = [r["ruleId"] for r in sarif["runs"][0]["results"]]

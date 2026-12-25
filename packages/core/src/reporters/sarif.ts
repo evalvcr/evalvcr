@@ -148,23 +148,105 @@ export interface ToSarifOptions {
   includeDrift?: boolean;
 }
 
+type SarifRule = SarifLog["runs"][0]["tool"]["driver"]["rules"][0];
+type SarifResult = SarifLog["runs"][0]["results"][0];
+
+const DRIFT_HELP_TEXT =
+  "Inspect request differences with 'evalvcr diff' or refresh the cassette with '--mode record' if the change is intentional.";
+const MISS_HELP_TEXT =
+  "No matching recorded interaction was found during replay. Inspect the cassette with 'evalvcr inspect' or re-record with '--mode record'.";
+
+function safeNonNegInt(value: unknown): number | undefined {
+  return typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= Number.MAX_SAFE_INTEGER
+    ? value
+    : undefined;
+}
+
+function ensureDriftRule(rulesMap: Map<string, SarifRule>, isStrictDrift: boolean): string {
+  const ruleId = isStrictDrift ? "evalvcr/cassette-drift" : "evalvcr/cassette-miss";
+  if (!rulesMap.has(ruleId)) {
+    rulesMap.set(ruleId, {
+      id: ruleId,
+      name: ruleId,
+      shortDescription: { text: stableRuleText(ruleId) },
+      help: { text: isStrictDrift ? DRIFT_HELP_TEXT : MISS_HELP_TEXT },
+      defaultConfiguration: { level: "error" },
+      properties: { tags: ["reliability", "vcr-drift"], "security-severity": "5.0" },
+    });
+  }
+  return ruleId;
+}
+
+function buildDriftSarifResult(
+  suite: ReportV1["suites"][number],
+  evalCase: ReportV1["suites"][number]["cases"][number],
+  trial: ReportV1["suites"][number]["cases"][number]["trials"][number],
+  tIdx: number,
+  rulesMap: Map<string, SarifRule>
+): SarifResult | null {
+  if (!trial || typeof trial !== "object") return null;
+  const drift = trial.drift && typeof trial.drift === "object" ? trial.drift : undefined;
+  const rawError = typeof trial.error === "string" ? trial.error.trim() : "";
+  const isDriftErr = /Cassette strict drift/i.test(rawError);
+  if (!drift && !isDriftErr && !/Cassette (?:replay )?miss/i.test(rawError)) return null;
+
+  const seqVal = safeNonNegInt(drift?.seq);
+  const isStrictDrift = seqVal !== undefined || isDriftErr;
+  const ruleId = ensureDriftRule(rulesMap, isStrictDrift);
+  const suiteName = typeof suite?.name === "string" ? scrubText(suite.name) : "";
+  const caseName = typeof evalCase?.name === "string" ? scrubText(evalCase.name) : "";
+  const uri =
+    tryNormalizeSarifUri(typeof evalCase.cassettePath === "string" ? scrubText(evalCase.cassettePath) : undefined) ??
+    tryNormalizeSarifUri(typeof suite?.file === "string" ? scrubText(suite.file) : undefined) ??
+    "evalvcr.report.json";
+
+  const baseMsg = rawError
+    ? scrubText(rawError)
+    : isStrictDrift
+      ? "Strict VCR cassette drift detected"
+      : "VCR cassette replay miss detected";
+  const cleanFirstDiffPath =
+    typeof drift?.firstDiffPath === "string" && drift.firstDiffPath.trim()
+      ? scrubText(drift.firstDiffPath.trim())
+      : undefined;
+  const cleanCassette =
+    typeof drift?.cassette === "string" && drift.cassette.trim()
+      ? scrubText(drift.cassette.trim())
+      : undefined;
+  const msgText =
+    cleanFirstDiffPath && !baseMsg.includes(cleanFirstDiffPath)
+      ? `${baseMsg} | First diff: ${cleanFirstDiffPath}`
+      : baseMsg;
+  const trialIdx = safeNonNegInt(trial.trialIndex) ?? tIdx;
+
+  return {
+    ruleId,
+    level: "error",
+    message: { text: msgText },
+    locations: [{ physicalLocation: { artifactLocation: { uri }, region: { startLine: 1 } } }],
+    partialFingerprints: {
+      primaryLocationLineHash: primaryLocationLineHash(ruleId, uri, suiteName, caseName, `${trialIdx}:${msgText}`),
+    },
+    properties: {
+      suite: suiteName,
+      caseName,
+      ...(cleanCassette ? { cassette: cleanCassette } : {}),
+      ...(seqVal !== undefined ? { seq: seqVal } : {}),
+      ...(cleanFirstDiffPath ? { firstDiffPath: cleanFirstDiffPath } : {}),
+    },
+  };
+}
+
 export function toSarif(
   report: ReportV1,
   version = EVALVCR_VERSION,
   options: ToSarifOptions = {}
 ): SarifLog {
   const includeDrift = options.includeDrift !== false;
-  const rulesMap = new Map<
-    string,
-    {
-      id: string;
-      name?: string;
-      shortDescription: { text: string };
-      help: { text: string };
-      defaultConfiguration: { level: "error" | "warning" | "note" };
-      properties?: { tags: string[]; "security-severity": string };
-    }
-  >();
+  const rulesMap = new Map<string, SarifRule>();
 
   for (const finding of report.findings) {
     const level = mapSeverityToSarifLevel(finding.severity);
@@ -189,7 +271,7 @@ export function toSarif(
     }
   }
 
-  const results = report.findings.map((finding) => {
+  const results: SarifResult[] = report.findings.map((finding) => {
     const level = mapSeverityToSarifLevel(finding.severity);
     const uri = normalizeSarifUri(finding.file);
     const textParts = [finding.message];
@@ -236,116 +318,11 @@ export function toSarif(
 
   if (includeDrift && Array.isArray(report.suites)) {
     for (const suite of report.suites) {
-      const suiteName = typeof suite?.name === "string" ? scrubText(suite.name) : "";
-      const cases = Array.isArray(suite?.cases) ? suite.cases : [];
-      for (const evalCase of cases) {
-        const caseName = typeof evalCase?.name === "string" ? scrubText(evalCase.name) : "";
-        const trials = Array.isArray(evalCase?.trials) ? evalCase.trials : [];
+      for (const evalCase of suite?.cases ?? []) {
+        const trials = evalCase?.trials ?? [];
         for (let tIdx = 0; tIdx < trials.length; tIdx += 1) {
-          const trial = trials[tIdx];
-          if (!trial || typeof trial !== "object") continue;
-          const hasDriftObj = Boolean(trial.drift && typeof trial.drift === "object");
-          const rawError = typeof trial.error === "string" ? trial.error.trim() : "";
-          const isDriftErr = /Cassette strict drift/i.test(rawError);
-          const isMissErr = /Cassette (?:replay )?miss/i.test(rawError);
-          if (!hasDriftObj && !isDriftErr && !isMissErr) {
-            continue;
-          }
-
-          const drift = hasDriftObj ? trial.drift : undefined;
-          const seqVal =
-            typeof drift?.seq === "number" &&
-            Number.isInteger(drift.seq) &&
-            drift.seq >= 0 &&
-            drift.seq <= Number.MAX_SAFE_INTEGER
-              ? drift.seq
-              : undefined;
-          const isStrictDrift = seqVal !== undefined || isDriftErr;
-          const ruleId = isStrictDrift ? "evalvcr/cassette-drift" : "evalvcr/cassette-miss";
-
-          if (!rulesMap.has(ruleId)) {
-            rulesMap.set(ruleId, {
-              id: ruleId,
-              name: ruleId,
-              shortDescription: { text: stableRuleText(ruleId) },
-              help: {
-                text: isStrictDrift
-                  ? "Inspect request differences with 'evalvcr diff' or refresh the cassette with '--mode record' if the change is intentional."
-                  : "No matching recorded interaction was found during replay. Inspect the cassette with 'evalvcr inspect' or re-record with '--mode record'.",
-              },
-              defaultConfiguration: { level: "error" },
-              properties: {
-                tags: ["reliability", "vcr-drift"],
-                "security-severity": "5.0",
-              },
-            });
-          }
-
-          const rawCassettePath =
-            typeof evalCase.cassettePath === "string" ? scrubText(evalCase.cassettePath) : undefined;
-          const rawSuiteFile =
-            typeof suite?.file === "string" ? scrubText(suite.file) : undefined;
-          const uri =
-            tryNormalizeSarifUri(rawCassettePath) ??
-            tryNormalizeSarifUri(rawSuiteFile) ??
-            "evalvcr.report.json";
-
-          const baseMsg =
-            rawError.length > 0
-              ? scrubText(rawError)
-              : isStrictDrift
-                ? "Strict VCR cassette drift detected"
-                : "VCR cassette replay miss detected";
-          const cleanFirstDiffPath =
-            typeof drift?.firstDiffPath === "string" && drift.firstDiffPath.trim().length > 0
-              ? scrubText(drift.firstDiffPath.trim())
-              : undefined;
-          const cleanCassette =
-            typeof drift?.cassette === "string" && drift.cassette.trim().length > 0
-              ? scrubText(drift.cassette.trim())
-              : undefined;
-          const msgText =
-            cleanFirstDiffPath && !baseMsg.includes(cleanFirstDiffPath)
-              ? `${baseMsg} | First diff: ${cleanFirstDiffPath}`
-              : baseMsg;
-
-          const trialIdx =
-            typeof trial.trialIndex === "number" &&
-            Number.isInteger(trial.trialIndex) &&
-            trial.trialIndex >= 0 &&
-            trial.trialIndex <= Number.MAX_SAFE_INTEGER
-              ? trial.trialIndex
-              : tIdx;
-
-          results.push({
-            ruleId,
-            level: "error",
-            message: { text: msgText },
-            locations: [
-              {
-                physicalLocation: {
-                  artifactLocation: { uri },
-                  region: { startLine: 1 },
-                },
-              },
-            ],
-            partialFingerprints: {
-              primaryLocationLineHash: primaryLocationLineHash(
-                ruleId,
-                uri,
-                suiteName,
-                caseName,
-                `${trialIdx}:${msgText}`
-              ),
-            },
-            properties: {
-              suite: suiteName,
-              caseName,
-              ...(cleanCassette ? { cassette: cleanCassette } : {}),
-              ...(seqVal !== undefined ? { seq: seqVal } : {}),
-              ...(cleanFirstDiffPath ? { firstDiffPath: cleanFirstDiffPath } : {}),
-            },
-          });
+          const entry = buildDriftSarifResult(suite, evalCase, trials[tIdx]!, tIdx, rulesMap);
+          if (entry) results.push(entry);
         }
       }
     }
