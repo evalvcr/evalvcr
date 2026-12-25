@@ -152,7 +152,7 @@ export function discoverVerifyTargets(paths: readonly string[]): string[] {
   return out;
 }
 
-function displayVerifyPath(filePath: string, cwd: string): string {
+export function displayVerifyPath(filePath: string, cwd: string): string {
   const rel = relative(cwd, filePath);
   if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
     return scrubText(rel.replace(/\\/g, "/"));

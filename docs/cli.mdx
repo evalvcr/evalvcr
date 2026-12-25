@@ -137,6 +137,28 @@ evalvcr verify [paths...] [--format pretty|json|sarif] [--json] [--output <file>
 
 Use `--format sarif` (optionally with `--output evalvcr-verify.sarif`) to emit SARIF 2.1.0 diagnostics pinned to each failing artifact path for GitHub Code Scanning. `--output` refuses to overwrite any verified input file. Exit `0` when all checked files pass, `1` when any artifact fails validation, scrubbing, or fingerprint parity, and `2` on invalid usage or missing paths.
 
+## `evalvcr doctor`
+
+Read-only cassette hygiene and volatility linter (`evalvcr.doctor.v1`) across TypeScript and Python. Checks schema validity, scrubbing state, canonical SHA-256 fingerprints, unnormalized volatile request fields (UUIDs, ISO-8601 timestamps, Unix timestamps, and `id`/`created`/`request_id`/`timestamp` keys), oversized payloads/interaction counts, duplicate fingerprints, non-monotonic `seq`, and optional cassette age.
+
+```bash
+evalvcr doctor [paths...] \
+  [--format pretty|json|sarif] [--json] \
+  [--fail-on error|warning|off] \
+  [--max-bytes <n>] [--max-interactions <n>] [--max-age-days <n>] \
+  [--output <file>]
+```
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--format <pretty\|json\|sarif>` | `pretty` | Output format (`evalvcr.doctor.v1` JSON or SARIF 2.1.0) |
+| `--json` | `false` | Alias for `--format json` |
+| `--fail-on <error\|warning\|off>` | `error` | Minimum severity that causes exit code `1` |
+| `--max-bytes <n>` | `524288` | Maximum cassette file size in bytes (512 KiB) |
+| `--max-interactions <n>` | `100` | Maximum interactions allowed per cassette |
+| `--max-age-days <n>` | unset | Opt-in maximum age in days based on `updatedAt` |
+| `--output <file>` | stdout | Write formatted output to a file (refuses overwriting inputs) |
+
 ## `evalvcr export`
 
 Convert a saved `evalvcr.report.v1` JSON file into SARIF 2.1.0, Markdown, JSON, or JUnit XML.

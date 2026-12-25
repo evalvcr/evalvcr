@@ -22,6 +22,11 @@ import { REDACTED_SECRET, scrubValue } from "../src/scrub.js";
 import { toSarif } from "../src/reporters/sarif.js";
 import { verifyArtifacts, verifySummaryToSarif } from "../src/verify.js";
 import { EVALVCR_VERSION } from "../src/version.js";
+import {
+  doctorCassettes,
+  doctorSummaryToSarif,
+  formatDoctorPretty,
+} from "../src/doctor.js";
 import { reportToSarif } from "../../../action/lib.mjs";
 import { wrapMCPClient } from "../src/interceptors/mcp.js";
 import {
@@ -1324,5 +1329,101 @@ print("PY_RECORD_NORM_OK")`,
     };
     expect(pyOut.verify_sarif).toBe(tsVerifySarif);
     expect(pyOut.report_sarif).toBe(tsReportSarif);
+  });
+
+  it("matches evalvcr doctor JSON, pretty, and SARIF outputs across TypeScript and Python", () => {
+    const examplesTs = doctorCassettes([join(repoRoot, "examples")], { cwd: repoRoot });
+    const pyExamplesRes = runPython(["-m", "evalvcr", "doctor", "examples", "--json"]);
+    expect(pyExamplesRes.status, pyExamplesRes.stderr).toBe(0);
+    expect(JSON.parse(pyExamplesRes.stdout)).toEqual(examplesTs);
+
+    const dir = makeTempDir();
+    const sharedPath = join(dir, "doctor-interop.evalvcr.json");
+    const rawUuid = "11111111-2222-4333-8444-555555555555";
+    const rawIso = "2026-12-14T10:20:30.123Z";
+    const req = {
+      method: "POST",
+      target: `https://api.example.test/v1/runs/${rawUuid}`,
+      body: {
+        request_id: "req-xyz",
+        sessionUuid: rawUuid,
+        sentAt: rawIso,
+        unixSec: 1797243330,
+        token: "sk-proj-" + "A1b2C3d4E5f6G7h8I9j0K1l2",
+      },
+    };
+    const fp = computeFingerprint("http.fetch", "api.example.test", req);
+    writeFileSync(
+      sharedPath,
+      JSON.stringify(
+        {
+          schemaVersion: "evalvcr.cassette.v1",
+          id: "cas-doc-interop",
+          name: "doc-interop",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          runtime: { language: "typescript", sdkVersion: EVALVCR_VERSION },
+          scrubbing: { enabled: false, redactedCount: 0, rulesApplied: [] },
+          interactions: [
+            {
+              seq: 2,
+              kind: "http.fetch",
+              provider: "api.example.test",
+              fingerprint: "0".repeat(64),
+              timestamp: "2026-12-01T00:00:00.000Z",
+              durationMs: 1,
+              request: req,
+              response: { status: 200 },
+            },
+            {
+              seq: 1,
+              kind: "http.fetch",
+              provider: "api.example.test",
+              fingerprint: fp,
+              timestamp: "2026-12-01T00:00:01.000Z",
+              durationMs: 1,
+              request: req,
+              response: { status: 200 },
+            },
+          ],
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    const tsSummary = doctorCassettes([sharedPath], {
+      failOn: "warning",
+      maxBytes: 100,
+      maxInteractions: 1,
+      maxAgeDays: 10,
+      now: "2026-12-25T00:00:00.000Z",
+      cwd: repoRoot,
+    });
+    const tsJson = JSON.stringify(tsSummary, null, 2);
+    const tsPretty = formatDoctorPretty(tsSummary);
+    const tsSarif = JSON.stringify(doctorSummaryToSarif(tsSummary, EVALVCR_VERSION), null, 2);
+
+    const pyScript = [
+      "import json, sys",
+      "from evalvcr import doctor_cassettes, format_doctor_pretty, doctor_summary_to_sarif",
+      "summary = doctor_cassettes([sys.argv[1]], fail_on='warning', max_bytes=100, max_interactions=1, max_age_days=10, now='2026-12-25T00:00:00.000Z', cwd=sys.argv[2])",
+      "print(json.dumps({",
+      "  'json': json.dumps(summary, indent=2, ensure_ascii=False),",
+      "  'pretty': format_doctor_pretty(summary),",
+      "  'sarif': json.dumps(doctor_summary_to_sarif(summary, sys.argv[3]), indent=2, ensure_ascii=False),",
+      "}))",
+    ].join("\n");
+    const pyRes = runPython(["-c", pyScript, sharedPath, repoRoot, EVALVCR_VERSION]);
+    expect(pyRes.status, pyRes.stderr).toBe(0);
+    const pyOut = JSON.parse(pyRes.stdout.trim()) as {
+      json: string;
+      pretty: string;
+      sarif: string;
+    };
+    expect(pyOut.json).toBe(tsJson);
+    expect(pyOut.pretty).toBe(tsPretty);
+    expect(pyOut.sarif).toBe(tsSarif);
   });
 });

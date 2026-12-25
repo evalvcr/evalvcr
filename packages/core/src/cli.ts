@@ -33,6 +33,11 @@ import {
   verifyArtifacts,
   verifySummaryToSarif,
 } from "./verify.js";
+import {
+  doctorCassettes,
+  doctorSummaryToSarif,
+  formatDoctorPretty,
+} from "./doctor.js";
 import { EVALVCR_VERSION } from "./version.js";
 
 const VALID_FORMATS = new Set<ReportFormat>([
@@ -58,6 +63,7 @@ Usage:
   evalvcr scrub <cassette.json> [--write]
   evalvcr scrub <path...> [--check] [--format pretty|json]
   evalvcr verify [paths...] [--format pretty|json|sarif] [--json] [--output <file>]
+  evalvcr doctor [paths...] [--format pretty|json|sarif] [--json] [--fail-on error|warning|off] [--max-bytes <n>] [--max-interactions <n>] [--max-age-days <n>] [--output <file>]
   evalvcr export <report.json> --format sarif|markdown|json|junit [--json] [--output <file>]
 
 Options:
@@ -79,6 +85,9 @@ Options:
   --max-score-drop <num>        Max allowed averageScore drop 0..1 before failing (diff reports)
   --max-cost-increase-usd <num> Max allowed totalCostUsd increase >= 0 before failing (diff reports)
   --fail-on-new-finding <lvl>   New finding gate: error | warning | info | off (diff reports)
+  --max-bytes <n>               Max cassette file size in bytes (doctor, default: 524288)
+  --max-interactions <n>        Max interactions per cassette (doctor, default: 100)
+  --max-age-days <n>            Max cassette age in days based on updatedAt (doctor)
   --write               Apply modifications in-place (migrate-evalite, scrub)
   --dry-run             Preview migration changes without writing (default)
   --root <dir>          Workspace root directory for MCP stdio server (default: cwd)
@@ -128,6 +137,9 @@ const ALL_VALUE_FLAGS = new Set([
   "max-score-drop",
   "max-cost-increase-usd",
   "fail-on-new-finding",
+  "max-bytes",
+  "max-interactions",
+  "max-age-days",
 ]);
 
 const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
@@ -178,6 +190,16 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
   ]),
   scrub: new Set(["help", "version", "write", "format", "check"]),
   verify: new Set(["help", "version", "format", "output"]),
+  doctor: new Set([
+    "help",
+    "version",
+    "format",
+    "fail-on",
+    "max-bytes",
+    "max-interactions",
+    "max-age-days",
+    "output",
+  ]),
   export: new Set(["help", "version", "format", "output"]),
 };
 
@@ -233,7 +255,14 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       if (
         next === undefined ||
         (next.startsWith("-") &&
-          !(isNegativeNumber && (key === "threshold" || key === "port")))
+          !(
+            isNegativeNumber &&
+            (key === "threshold" ||
+              key === "port" ||
+              key === "max-bytes" ||
+              key === "max-interactions" ||
+              key === "max-age-days")
+          ))
       ) {
         throw new EvalVCRInputError(`Missing value for --${key}`);
       }
@@ -1022,6 +1051,78 @@ function handleVerify(
   return summary.ok ? 0 : 1;
 }
 
+function parsePositiveIntFlag(
+  raw: string | undefined,
+  flag: string
+): number | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!/^[0-9]+$/.test(raw)) {
+    throw new EvalVCRInputError(
+      `Invalid ${flag} "${raw}". Expected a positive finite integer.`
+    );
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new EvalVCRInputError(
+      `Invalid ${flag} "${raw}". Expected a positive finite integer.`
+    );
+  }
+  return value;
+}
+
+function handleDoctor(
+  positionals: string[],
+  flags: Map<string, string | boolean>
+): number {
+  const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
+  if (fmtRaw !== "pretty" && fmtRaw !== "json" && fmtRaw !== "sarif") {
+    throw new EvalVCRInputError(
+      `Invalid --format "${fmtRaw}" for doctor. Expected pretty|json|sarif.`
+    );
+  }
+  const failOnRaw = getStringFlag(flags, "fail-on") ?? "error";
+  if (!VALID_FAIL_ON.has(failOnRaw as FailOnLevel)) {
+    throw new EvalVCRInputError(
+      `Invalid --fail-on "${failOnRaw}" for doctor. Expected error|warning|off.`
+    );
+  }
+  const maxBytes = parsePositiveIntFlag(
+    getStringFlag(flags, "max-bytes"),
+    "--max-bytes"
+  );
+  const maxInteractions = parsePositiveIntFlag(
+    getStringFlag(flags, "max-interactions"),
+    "--max-interactions"
+  );
+  const maxAgeDays = parsePositiveIntFlag(
+    getStringFlag(flags, "max-age-days"),
+    "--max-age-days"
+  );
+  const outputPath = getStringFlag(flags, "output");
+  const targets = discoverVerifyTargets(positionals);
+  const summary = doctorCassettes(
+    positionals,
+    {
+      failOn: failOnRaw as FailOnLevel,
+      ...(maxBytes !== undefined ? { maxBytes } : {}),
+      ...(maxInteractions !== undefined ? { maxInteractions } : {}),
+      ...(maxAgeDays !== undefined ? { maxAgeDays } : {}),
+      cwd: process.cwd(),
+    },
+    targets
+  );
+  const out =
+    fmtRaw === "json"
+      ? `${JSON.stringify(summary, null, 2)}\n`
+      : fmtRaw === "sarif"
+        ? `${JSON.stringify(doctorSummaryToSarif(summary), null, 2)}\n`
+        : formatDoctorPretty(summary);
+  writeOutput(out, outputPath, targets);
+  return summary.ok ? 0 : 1;
+}
+
 function handleExport(
   positionals: string[],
   flags: Map<string, string | boolean>
@@ -1096,6 +1197,8 @@ export async function runCli(argv: string[]): Promise<number> {
         return handleScrub(positionals, flags);
       case "verify":
         return handleVerify(positionals, flags);
+      case "doctor":
+        return handleDoctor(positionals, flags);
       case "export":
         return handleExport(positionals, flags);
       default:

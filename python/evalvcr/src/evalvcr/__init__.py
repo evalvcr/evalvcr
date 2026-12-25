@@ -152,6 +152,15 @@ from evalvcr.verify import (
     verify_artifacts,
     verify_summary_to_sarif,
 )
+from evalvcr.doctor import (
+    DEFAULT_MAX_CASSETTE_BYTES,
+    DEFAULT_MAX_CASSETTE_INTERACTIONS,
+    doctor_cassette,
+    doctor_cassettes,
+    doctor_file,
+    doctor_summary_to_sarif,
+    format_doctor_pretty,
+)
 
 __all__ = [
     "__version__",
@@ -170,6 +179,13 @@ __all__ = [
     "verify_artifacts",
     "verify_summary_to_sarif",
     "format_verify_pretty",
+    "DEFAULT_MAX_CASSETTE_BYTES",
+    "DEFAULT_MAX_CASSETTE_INTERACTIONS",
+    "doctor_cassette",
+    "doctor_file",
+    "doctor_cassettes",
+    "format_doctor_pretty",
+    "doctor_summary_to_sarif",
     "diff_cassettes",
     "format_cassette_diff",
     "format_cassette_diff_pretty",

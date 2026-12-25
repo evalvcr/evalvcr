@@ -1,0 +1,15 @@
+- id: evalvcr-verify
+  name: evalvcr verify
+  description: Verify evalvcr cassette schema, scrubbing, and canonical fingerprints offline.
+  entry: evalvcr verify
+  language: python
+  types: [file]
+  files: \.evalvcr\.json$
+
+- id: evalvcr-doctor
+  name: evalvcr doctor
+  description: Lint evalvcr cassettes for unnormalized volatile fields, bloat, and hygiene issues.
+  entry: evalvcr doctor --fail-on error
+  language: python
+  types: [file]
+  files: \.evalvcr\.json$

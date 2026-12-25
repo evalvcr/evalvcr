@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -491,6 +492,31 @@ class TestInterop(unittest.TestCase):
             self.assertEqual(py_statuses, ts_out["statuses"])
             self.assertEqual(py_history, ts_out["history"])
             self.assertEqual(cpath.read_bytes(), before_bytes)
+
+    def test_doctor_examples_cli_parity_with_typescript(self) -> None:
+        self.assertTrue(TS_CLI_JS.exists(), "Run pnpm build before interop tests")
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "Node.js is required for doctor interop tests")
+        ts_proc = subprocess.run(
+            [node_bin, str(TS_CLI_JS), "doctor", "examples", "--json"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(ts_proc.returncode, 0, ts_proc.stderr)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(SRC_DIR)
+        py_proc = subprocess.run(
+            [sys.executable, "-m", "evalvcr", "doctor", "examples", "--json"],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(py_proc.returncode, 0, py_proc.stderr)
+        self.assertEqual(json.loads(py_proc.stdout), json.loads(ts_proc.stdout))
 
 
 if __name__ == "__main__":

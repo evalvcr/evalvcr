@@ -52,7 +52,7 @@ export const DEFAULT_VOLATILE_KEYS: readonly string[] = [
   "timestamp",
 ];
 
-const MAX_WALK_DEPTH = 64;
+export const MAX_WALK_DEPTH = 64;
 
 const UUID_EXACT_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -296,6 +296,55 @@ function isValidIsoParts(match: RegExpExecArray | RegExpMatchArray): boolean {
     }
   }
   return true;
+}
+
+export function isExactUuid(value: string): boolean {
+  return UUID_EXACT_RE.test(value);
+}
+
+export function hasInlineUuid(value: string): boolean {
+  UUID_INLINE_RE.lastIndex = 0;
+  try {
+    return UUID_INLINE_RE.test(value);
+  } finally {
+    UUID_INLINE_RE.lastIndex = 0;
+  }
+}
+
+export function isExactIso8601(value: string): boolean {
+  const match = ISO8601_EXACT_RE.exec(value);
+  return match !== null && isValidIsoParts(match);
+}
+
+export function hasInlineIso8601(value: string): boolean {
+  ISO8601_INLINE_RE.lastIndex = 0;
+  try {
+    let match: RegExpExecArray | null;
+    while ((match = ISO8601_INLINE_RE.exec(value)) !== null) {
+      const exact = ISO8601_EXACT_RE.exec(match[0]);
+      if (exact !== null && isValidIsoParts(exact)) {
+        return true;
+      }
+    }
+    return false;
+  } finally {
+    ISO8601_INLINE_RE.lastIndex = 0;
+  }
+}
+
+export function classifyUnixTimestamp(
+  value: unknown
+): "seconds" | "milliseconds" | null {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    return null;
+  }
+  if (value >= UNIX_SECONDS_MIN && value <= UNIX_SECONDS_MAX) {
+    return "seconds";
+  }
+  if (value >= UNIX_MILLIS_MIN && value <= UNIX_MILLIS_MAX) {
+    return "milliseconds";
+  }
+  return null;
 }
 
 export function uuidNormalizer(

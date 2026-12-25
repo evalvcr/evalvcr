@@ -214,6 +214,37 @@ def _is_valid_iso_parts(match: re.Match[str]) -> bool:
     return True
 
 
+def is_exact_uuid(value: str) -> bool:
+    return _UUID_EXACT_RE.fullmatch(value) is not None
+
+
+def has_inline_uuid(value: str) -> bool:
+    return _UUID_INLINE_RE.search(value) is not None
+
+
+def is_exact_iso8601(value: str) -> bool:
+    match = _ISO8601_EXACT_RE.fullmatch(value)
+    return match is not None and _is_valid_iso_parts(match)
+
+
+def has_inline_iso8601(value: str) -> bool:
+    for match in _ISO8601_INLINE_RE.finditer(value):
+        exact = _ISO8601_EXACT_RE.fullmatch(match.group(0))
+        if exact is not None and _is_valid_iso_parts(exact):
+            return True
+    return False
+
+
+def classify_unix_timestamp(value: Any) -> str | None:
+    if not _is_safe_integral_number(value):
+        return None
+    if _UNIX_SECONDS_MIN <= value <= _UNIX_SECONDS_MAX:
+        return "seconds"
+    if _UNIX_MILLIS_MIN <= value <= _UNIX_MILLIS_MAX:
+        return "milliseconds"
+    return None
+
+
 def uuid_normalizer(
     *,
     paths: Sequence[str] | None = None,

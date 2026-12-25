@@ -9,6 +9,7 @@ import argparse
 import json
 import math
 import os
+import re
 import signal
 import sys
 import threading
@@ -42,6 +43,11 @@ from evalvcr.verify import (
     format_verify_pretty,
     verify_artifacts,
     verify_summary_to_sarif,
+)
+from evalvcr.doctor import (
+    doctor_cassettes,
+    doctor_summary_to_sarif,
+    format_doctor_pretty,
 )
 
 
@@ -574,6 +580,50 @@ def _handle_verify(args: argparse.Namespace) -> int:
     return 0 if summary["ok"] else 1
 
 
+def _parse_positive_int(raw: str | None, *, flag: str) -> int | None:
+    if raw is None:
+        return None
+    if not re.fullmatch(r"[0-9]+", raw):
+        raise EvalVCRCLIError(
+            f'Invalid {flag} "{raw}". Expected a positive finite integer.'
+        )
+    val = int(raw)
+    if val < 1 or val > 2**53 - 1:
+        raise EvalVCRCLIError(
+            f'Invalid {flag} "{raw}". Expected a positive finite integer.'
+        )
+    return val
+
+
+def _handle_doctor(args: argparse.Namespace) -> int:
+    fmt = "json" if args.json else args.format
+    max_bytes = _parse_positive_int(args.max_bytes, flag="--max-bytes")
+    max_interactions = _parse_positive_int(
+        args.max_interactions, flag="--max-interactions"
+    )
+    max_age_days = _parse_positive_int(args.max_age_days, flag="--max-age-days")
+    try:
+        targets = discover_verify_targets(args.paths)
+        summary = doctor_cassettes(
+            args.paths,
+            fail_on=args.fail_on,
+            max_bytes=max_bytes,
+            max_interactions=max_interactions,
+            max_age_days=max_age_days,
+            pre_discovered_targets=targets,
+        )
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        raise EvalVCRCLIError(str(exc)) from exc
+    if fmt == "json":
+        rendered = json.dumps(summary, indent=2, ensure_ascii=False) + "\n"
+    elif fmt == "sarif":
+        rendered = json.dumps(doctor_summary_to_sarif(summary), indent=2, ensure_ascii=False) + "\n"
+    else:
+        rendered = format_doctor_pretty(summary)
+    _write_or_print(rendered, args.output, forbid_paths=targets)
+    return 0 if summary["ok"] else 1
+
+
 def _handle_export(args: argparse.Namespace) -> int:
     fmt = "json" if args.json else args.format
     _, data = _read_json_file(args.file)
@@ -741,6 +791,23 @@ def build_parser() -> _StrictArgumentParser:
     verify_p.add_argument("--json", action="store_true", help="Alias for --format json")
     verify_p.add_argument("--output", default=None, help="Write formatted output to file")
 
+    doctor_p = sub.add_parser(
+        "doctor",
+        help="Read-only cassette hygiene and volatility linter",
+    )
+    doctor_p.add_argument("paths", nargs="*", help="Cassette files or directories")
+    doctor_p.add_argument("--format", choices=("pretty", "json", "sarif"), default="pretty")
+    doctor_p.add_argument("--json", action="store_true", help="Alias for --format json")
+    doctor_p.add_argument(
+        "--fail-on",
+        choices=("error", "warning", "off"),
+        default="error",
+    )
+    doctor_p.add_argument("--max-bytes", default=None)
+    doctor_p.add_argument("--max-interactions", default=None)
+    doctor_p.add_argument("--max-age-days", default=None)
+    doctor_p.add_argument("--output", default=None, help="Write formatted output to file")
+
     export_p = sub.add_parser("export", help="Export a Report v1 JSON file to SARIF/Markdown/JSON/JUnit")
     export_p.add_argument("file", help="Path to report JSON file")
     export_p.add_argument(
@@ -791,6 +858,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _handle_scrub(args)
         if args.command == "verify":
             return _handle_verify(args)
+        if args.command == "doctor":
+            return _handle_doctor(args)
         if args.command == "export":
             return _handle_export(args)
         if args.command == "mcp":

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "evalvcr"
+dynamic = ["version"]
+description = "Local-first AI-agent & MCP evaluation and deterministic VCR cassette testing suite"
+readme = "python/evalvcr/README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+evalvcr = "evalvcr.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "python/evalvcr/src" }
+
+[tool.setuptools.packages.find]
+where = ["python/evalvcr/src"]
+
+[tool.setuptools.package-data]
+evalvcr = ["py.typed"]
+
+[tool.setuptools.dynamic]
+version = { attr = "evalvcr._version.__version__" }

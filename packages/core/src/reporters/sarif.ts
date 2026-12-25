@@ -10,6 +10,9 @@ import { scrubText } from "../scrub.js";
 import type { FindingSeverity, ReportV1 } from "../types.js";
 import { EVALVCR_VERSION } from "../version.js";
 
+export const SARIF_SCHEMA_URL =
+  "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json";
+
 function resolveRealpathOrParent(targetPath: string): string {
   const abs = resolve(targetPath);
   if (existsSync(abs)) {
@@ -109,7 +112,7 @@ export interface SarifLog {
   }>;
 }
 
-function mapSeverityToSarifLevel(
+export function mapSeverityToSarifLevel(
   severity: FindingSeverity
 ): "error" | "warning" | "note" {
   if (severity === "error") {
@@ -127,11 +130,11 @@ function sarifSecuritySeverity(severity: FindingSeverity): string {
   return "2.0";
 }
 
-function stableRuleText(ruleId: string): string {
+export function stableRuleText(ruleId: string): string {
   return `evalvcr: ${ruleId.replace(/^evalvcr\//, "")}`;
 }
 
-function primaryLocationLineHash(
+export function primaryLocationLineHash(
   ruleId: string,
   uri: string,
   suite: string,
@@ -329,8 +332,7 @@ export function toSarif(
   }
 
   return {
-    $schema:
-      "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+    $schema: SARIF_SCHEMA_URL,
     version: "2.1.0",
     runs: [
       {

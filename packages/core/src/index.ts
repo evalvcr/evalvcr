@@ -20,3 +20,4 @@ export * from "./migrate-evalite.js";
 export * from "./init.js";
 export * from "./diff.js";
 export * from "./verify.js";
+export * from "./doctor.js";
