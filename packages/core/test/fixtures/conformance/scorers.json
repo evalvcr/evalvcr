@@ -1,0 +1,63 @@
+{
+  "schemaVersion": "evalvcr.conformance.v1",
+  "vectors": [
+    {
+      "id": "allow-empty", "scorer": "allowedToolsOnly", "args": [[]],
+      "input": { "output": {} },
+      "expected": { "score": 1, "passed": true }
+    },
+    {
+      "id": "require-call", "scorer": "allowedToolsOnly", "args": [["echo"], { "requireAtLeastOne": true }],
+      "input": { "traces": [
+        { "kind": "mcp", "name": "init", "attributes": { "mcpMethod": "initialize" } },
+        { "kind": "mcp", "name": "list", "attributes": { "mcpMethod": "tools/list" } }
+      ] },
+      "expected": { "score": 0, "passed": false }
+    },
+    {
+      "id": "allow-mcp", "scorer": "allowedToolsOnly", "args": [["echo", "", 1, null], { "caseInsensitive": true }],
+      "input": { "traces": [
+        { "kind": "mcp", "name": "list", "attributes": { "mcpMethod": "tools/list" } },
+        { "kind": "mcp", "attributes": { "mcpMethod": "tools/call", "toolName": "ECHO" } }
+      ] },
+      "expected": { "score": 1, "passed": true }
+    },
+    {
+      "id": "repeated-disallowed", "scorer": "allowedToolsOnly", "args": [["echo"]],
+      "input": { "output": { "toolCalls": ["write", "echo", "write", "send"] } },
+      "expected": {
+        "score": 0, "passed": false,
+        "metadata": {
+          "allowedTools": ["echo"], "invokedTools": ["write", "echo", "write", "send"],
+          "disallowedTools": ["write", "send"], "disallowedCallCount": 3, "totalCalls": 4,
+          "reason": "Disallowed tool(s) invoked: write, send"
+        }
+      }
+    },
+    {
+      "id": "forbidden", "scorer": "forbiddenTools", "args": [["send"]],
+      "input": { "output": { "content": [{ "type": "tool_use", "name": "send" }] } },
+      "expected": { "score": 0, "passed": false }
+    },
+    {
+      "id": "ordered-tools", "scorer": "toolCallOrder", "args": [["lookup", "echo"]],
+      "input": { "output": { "toolCalls": [{ "name": "lookup" }, { "name": "echo" }] } },
+      "expected": { "score": 1, "passed": true }
+    },
+    {
+      "id": "call-count", "scorer": "toolCallCountBudget", "args": [1],
+      "input": { "output": { "toolCalls": [{ "name": "echo" }, { "name": "echo" }] } },
+      "expected": { "score": 0.5, "passed": false }
+    },
+    {
+      "id": "latency", "scorer": "latencyBudget", "args": [100],
+      "input": { "durationMs": 125 },
+      "expected": { "score": 0.75, "passed": false }
+    },
+    {
+      "id": "usage", "scorer": "tokenCostBudget", "args": [{ "maxTokens": 20, "maxCostUsd": 1 }],
+      "input": { "usage": { "inputTokens": 15, "outputTokens": 5, "costUsd": 1 } },
+      "expected": { "score": 1, "passed": true }
+    }
+  ]
+}

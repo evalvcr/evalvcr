@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "current",
+  "name": "current",
+  "createdAt": "2026-01-01T00:00:00Z",
+  "updatedAt": "2026-01-01T00:00:00Z",
+  "runtime": { "language": "typescript", "sdkVersion": "0.6.0" },
+  "scrubbing": { "enabled": true, "redactedCount": 0, "rulesApplied": [] },
+  "interactions": [
+    {
+      "seq": 0, "kind": "agent.turn", "provider": "demo",
+      "fingerprint": "32321702132e0a57d816a1dc9624d2db4747b699f2c89694b1489152b592da96",
+      "timestamp": "2026-01-01T00:00:00Z", "durationMs": 1,
+      "request": { "target": "echo" },
+      "response": { "body": "hello" }
+    },
+    {
+      "seq": 1, "kind": "mcp.stdio", "provider": "demo",
+      "fingerprint": "f212a9ed066fc437175e605fb019887da5602d74009d9814e7b5b5b8d7502bc2",
+      "timestamp": "2026-01-01T00:00:01Z", "durationMs": 1,
+      "request": {
+        "target": "stdio://demo",
+        "mcp": { "jsonrpc": "2.0", "id": 42, "method": "tools/list", "transport": "stdio" }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0", "id": 42,
+          "result": {
+            "tools": [
+              { "name": "lookup", "inputSchema": { "type": "object", "required": ["q"] } },
+              { "name": "new", "inputSchema": { "type": "object" } }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

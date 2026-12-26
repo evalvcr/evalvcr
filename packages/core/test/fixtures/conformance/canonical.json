@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "evalvcr.conformance.v1",
+  "vectors": [
+    {
+      "id": "utf16-key-order",
+      "input": { "\ue000": 1, "\ud801\udc37": 2, "é": 3 },
+      "expected": "{\"é\":3,\"\ud801\udc37\":2,\"\ue000\":1}"
+    },
+    {
+      "id": "ecmascript-numbers",
+      "input": [-0.0, 1e-7, 1e-6, 333333333.33333329, 1e21, 4.50],
+      "expected": "[0,1e-7,0.000001,333333333.3333333,1e+21,4.5]"
+    },
+    {
+      "id": "mcp-fingerprint",
+      "kind": "mcp.stdio",
+      "provider": "demo",
+      "input": {
+        "target": "stdio://demo",
+        "mcp": { "jsonrpc": "2.0", "id": 42, "method": "tools/list", "transport": "stdio" }
+      },
+      "expected": "f212a9ed066fc437175e605fb019887da5602d74009d9814e7b5b5b8d7502bc2"
+    },
+    {
+      "id": "ignore-headers-and-id",
+      "kind": "mcp.stdio",
+      "provider": "demo",
+      "input": {
+        "target": "stdio://demo",
+        "headers": { "x-request-id": "ignored" },
+        "mcp": { "jsonrpc": "2.0", "id": "different", "method": "tools/list", "transport": "stdio" }
+      },
+      "expected": "f212a9ed066fc437175e605fb019887da5602d74009d9814e7b5b5b8d7502bc2"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "evalvcr.conformance.v1",
+  "vectors": [
+    { "id": "junit-pass", "report": "baseline", "format": "junit", "contains": "<testsuite" },
+    { "id": "junit-fail", "report": "current", "format": "junit", "contains": "<failure" },
+    { "id": "sarif-pass", "report": "baseline", "format": "sarif", "contains": "2.1.0" },
+    { "id": "sarif-fail", "report": "current", "format": "sarif", "contains": "Unexpected tool" }
+  ]
+}

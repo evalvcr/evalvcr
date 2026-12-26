@@ -114,6 +114,8 @@ python -m evalvcr mcp --root .
 
 Because Python and TypeScript share UTF-16 code-unit JCS canonical JSON sorting, ASCII scrubbing order, and camelCase JSON fields, cassettes recorded in TypeScript replay strictly in Python and vice versa. See [`examples/python-pytest/test_support_agent.py`](https://github.com/evalvcr/evalvcr/blob/main/examples/python-pytest/test_support_agent.py) for a live cross-language replay test.
 
+From the repository root, run `pnpm build` and `pnpm run verify:conformance` to compare both SDKs on shared offline inputs. The runner checks fingerprints, scrubbing, request normalizers, verification and diffs, report formatting, and deterministic scorers. Set `PYTHON` to select the interpreter. Use `node scripts/run-conformance.mjs --json` for a machine-readable summary.
+
 ## Shape-Preserving Request Normalizers
 
 Pass `request_normalizers` to `define_eval(...)` or `CassetteVCR(...)` to normalize locally generated IDs and timestamps with the same placeholders and SHA-256 fingerprints as TypeScript:

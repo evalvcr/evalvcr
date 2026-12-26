@@ -1,12 +1,19 @@
 // Copyright (c) 2026 evalvcr contributors
 // SPDX-License-Identifier: MIT
 
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { jsonSchema, type JsonSchemaNode } from "../../scorers/src/scorers/json-schema.js";
+import { diffCassettes } from "../src/diff.js";
+import { diffReports } from "../src/mcp-server.js";
+import { clearRegisteredSuites, defineEval, runEvals } from "../src/runner.js";
+import { verifyArtifacts } from "../src/verify.js";
+import { findPython } from "./python-bin.js";
 import { validateCassetteV1, validateReportV1 } from "../src/schemas.js";
 import type { CassetteV1, ReportV1 } from "../src/types.js";
 
@@ -18,6 +25,10 @@ interface SchemaFile extends JsonSchemaNode {
 const require = createRequire(import.meta.url);
 const cassetteSchema = require("evalvcr/schemas/cassette.v1.json") as SchemaFile;
 const reportSchema = require("evalvcr/schemas/report.v1.json") as SchemaFile;
+const diffSchema = require("evalvcr/schemas/diff.v1.json") as SchemaFile;
+const verifySchema = require("evalvcr/schemas/verify.v1.json") as SchemaFile;
+const reportDiffSchema = require("evalvcr/schemas/report-diff.v1.json") as SchemaFile;
+const schemas = [cassetteSchema, reportSchema, diffSchema, verifySchema, reportDiffSchema];
 const examples = fileURLToPath(new URL("../../../examples/", import.meta.url));
 const junit = fileURLToPath(new URL("./fixtures/junit/", import.meta.url));
 const cassettes = readdirSync(examples, { recursive: true, encoding: "utf8" })
@@ -41,9 +52,9 @@ async function check(schema: JsonSchemaNode, output: unknown, expected = true) {
 }
 
 describe("published Draft 2020-12 schemas", () => {
-  it("ships both schemas with the required v1 fields and enums", () => {
+  it("ships all five schemas with the required v1 fields and enums", () => {
     expect(require("evalvcr/package.json").files).toContain("schemas");
-    for (const schema of [cassetteSchema, reportSchema]) {
+    for (const schema of schemas) {
       expect(schema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
       expect(schema.type).toBe("object");
       for (const key of schema.required!) expect(schema.properties).toHaveProperty(key);
@@ -60,6 +71,68 @@ describe("published Draft 2020-12 schemas", () => {
     ]);
     expect(reportSchema.properties?.mode.enum).toEqual(["record", "replay", "auto", "strict"]);
     expect(reportSchema.properties?.status.enum).toEqual(["passed", "failed", "error"]);
+  });
+
+  it("validates artifacts produced by both SDKs during an offline recording", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "evalvcr-schemas-"));
+    try {
+      const suite = defineEval("echo", {
+        data: [{ input: "hello", cassette: "ts" }],
+        async task(input, { vcr }) {
+          await vcr.interact({
+            kind: "agent.turn", provider: "demo", request: { target: "echo" },
+            execute: () => ({ response: { body: input } }),
+          });
+          return input;
+        },
+      });
+      const report = await runEvals({ suites: [suite], mode: "record", cassetteDir: dir, noPersist: true });
+      const path = join(dir, "ts.evalvcr.json");
+      const cassette = readJson(path) as CassetteV1;
+      const diff = diffCassettes(cassette, cassette);
+      const verification = verifyArtifacts([path]);
+      const comparison = diffReports(report, report, { maxScoreDrop: 0 });
+      const python = spawnSync(findPython()!, ["-c", `
+import json, sys, evalvcr
+from pathlib import Path
+
+def echo(value, ctx):
+    ctx.vcr.interact("agent.turn", "demo", {"target": "echo"},
+                     lambda: {"response": {"body": value}})
+    return value
+
+suite = evalvcr.define_eval("echo", data=[{"input": "hello", "cassette": "py"}], task=echo)
+report = evalvcr.run_evals([suite], mode="record", cassette_dir=sys.argv[1])
+path = Path(sys.argv[1]) / "py.evalvcr.json"
+cassette = json.loads(path.read_text(encoding="utf-8"))
+print(json.dumps([cassette, report, evalvcr.diff_cassettes(cassette, cassette),
+                  evalvcr.verify_artifacts([str(path)]),
+                  evalvcr.diff_reports(report, report, max_score_drop=0)]))
+`, dir], {
+        encoding: "utf8",
+        env: { ...process.env, PYTHONPATH: fileURLToPath(new URL("../../../python/evalvcr/src/", import.meta.url)) },
+      });
+      expect(python.status, python.stderr).toBe(0);
+      const ts = [cassette, report, diff, verification, comparison];
+      const py = JSON.parse(python.stdout);
+      for (const [i, schema] of schemas.entries()) {
+        await check(schema, ts[i]);
+        await check(schema, py[i]);
+        await check(schema, { ...py[i], futureField: true });
+        await check(schema, { ...py[i], schemaVersion: "v2" }, false);
+      }
+
+      await check(diffSchema, { ...diff, entries: [{ ...diff.entries[0], status: "changed" }] }, false);
+      await check(diffSchema, { ...diff, entries: [{ ...diff.entries[0], diffs: [{ path: "body" }] }] }, false);
+      await check(verifySchema, { ...verification, checked: -1 }, false);
+      await check(verifySchema, { ...verification, files: [{ ...verification.files[0], kind: "other" }] }, false);
+      await check(reportDiffSchema, { ...comparison, budget: { passed: true } }, false);
+      await check(reportDiffSchema, { ...comparison, deltas: { ...comparison.deltas, totalTokens: "1" } }, false);
+      await check(reportDiffSchema, { ...comparison, newFindings: [{ severity: "high" }] }, false);
+    } finally {
+      clearRegisteredSuites();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it.each(cassettes)("accepts example %s", async (file) => {

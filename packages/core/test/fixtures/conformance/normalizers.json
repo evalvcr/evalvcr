@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "evalvcr.conformance.v1",
+  "vectors": [
+    {
+      "id": "uuid",
+      "input": { "target": "echo", "body": ["12345678-1234-4000-8000-123456789abc", "keep"] },
+      "expected": { "target": "echo", "body": ["<uuid>", "keep"] }
+    },
+    {
+      "id": "iso8601",
+      "input": { "target": "echo", "body": ["2024-02-29T00:00:00Z", "2025-02-29T00:00:00Z"] },
+      "expected": { "target": "echo", "body": ["<iso8601>", "2025-02-29T00:00:00Z"] }
+    },
+    {
+      "id": "unixTimestamp",
+      "input": { "target": "echo", "body": [1700000000, 1700000000000, 42] },
+      "expected": { "target": "echo", "body": ["<unix-s>", "<unix-ms>", 42] }
+    },
+    {
+      "id": "pattern",
+      "options": { "pattern": "ref-[0-9]+", "placeholder": "<ref>", "inline": true },
+      "input": { "target": "echo", "body": "ref-12 and ref-42" },
+      "expected": { "target": "echo", "body": "<ref> and <ref>" }
+    },
+    {
+      "id": "field",
+      "options": { "paths": ["body.nonce"], "placeholder": "<nonce>" },
+      "input": { "target": "echo", "body": { "nonce": "random", "other": "random" } },
+      "expected": { "target": "echo", "body": { "nonce": "<nonce>", "other": "random" } }
+    },
+    {
+      "id": "volatileFieldsPreset",
+      "input": { "target": "echo", "body": { "id": "random", "created": 1700000000, "count": 7 } },
+      "expected": { "target": "echo", "body": { "id": "<string>", "created": "<unix-s>", "count": 7 } }
+    }
+  ]
+}

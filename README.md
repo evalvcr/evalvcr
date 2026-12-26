@@ -363,6 +363,12 @@ Full guides are live at **[evalvcr.mintlify.site](https://evalvcr.mintlify.site)
 
 ---
 
+## JSON Schemas and SDK conformance
+
+The `evalvcr` npm package exports [Draft 2020-12 schemas](packages/core/schemas) for the five v1 artifact formats. Use `evalvcr/schemas/cassette.v1.json`, `evalvcr/schemas/report.v1.json`, `evalvcr/schemas/diff.v1.json`, `evalvcr/schemas/verify.v1.json`, or `evalvcr/schemas/report-diff.v1.json` with a JSON Schema validator.
+
+From a built checkout, run `pnpm run verify:conformance` to compare the TypeScript and Python SDKs offline. See [the conformance vectors](ARCHITECTURE.md#conformance-vectors) for the fixture format and JSON output.
+
 ## Contributing
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, coding standards, testing policy, writing new scorers, and maintaining TS/Python schema parity. Project direction is tracked in [ROADMAP.md](ROADMAP.md), maintainer roles and decision-making in [GOVERNANCE.md](GOVERNANCE.md), privacy guarantees in [PRIVACY.md](PRIVACY.md), security disclosures and release verification in [SECURITY.md](SECURITY.md), threat modeling in [ASSURANCE_CASE.md](ASSURANCE_CASE.md), and releases in [CHANGELOG.md](CHANGELOG.md).

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "evalvcr Verification Summary v1",
+  "type": "object",
+  "required": ["schemaVersion", "ok", "checked", "passed", "failed", "files"],
+  "properties": {
+    "schemaVersion": { "const": "evalvcr.verify.v1" },
+    "ok": { "type": "boolean" },
+    "checked": { "type": "integer", "minimum": 0 },
+    "passed": { "type": "integer", "minimum": 0 },
+    "failed": { "type": "integer", "minimum": 0 },
+    "files": { "type": "array", "items": {"$ref": "#/$defs/file"} }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "required": ["file", "kind", "ok", "issues"],
+      "properties": {
+        "file": { "type": "string" },
+        "kind": { "enum": ["cassette", "report", "unknown"] },
+        "ok": { "type": "boolean" },
+        "issues": { "type": "array", "items": {"type": "string"} },
+        "interactions": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

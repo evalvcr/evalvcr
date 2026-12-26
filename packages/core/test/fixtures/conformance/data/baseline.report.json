@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "evalvcr.report.v1",
+  "runId": "baseline",
+  "createdAt": "2026-01-01T00:00:00Z",
+  "durationMs": 12,
+  "mode": "strict",
+  "runtime": { "language": "python", "version": "3.12" },
+  "threshold": 1, "status": "passed", "exitCode": 0,
+  "summary": {
+    "suitesTotal": 1, "suitesPassed": 1, "casesTotal": 1, "casesPassed": 1, "casesFailed": 0,
+    "trialsTotal": 1, "averageScore": 1, "passRate": 1, "totalDurationMs": 12,
+    "totalTokens": 0, "totalCostUsd": 0, "findingsCount": 0,
+    "findingsBySeverity": { "error": 0, "warning": 0, "info": 0 }
+  },
+  "suites": [{
+    "id": "agent", "name": "Agent & tools", "file": "agent.eval.ts",
+    "threshold": 1, "averageScore": 1, "passed": true, "durationMs": 12,
+    "cases": [{
+      "id": "lookup", "name": "lookup <café>", "input": "demo",
+      "averageScore": 1, "passed": true, "durationMs": 12,
+      "trials": [{
+        "trialIndex": 0, "score": 1, "passed": true, "durationMs": 12,
+        "output": "demo", "scores": [{ "name": "allowedToolsOnly", "score": 1 }], "traces": []
+      }]
+    }]
+  }],
+  "findings": []
+}

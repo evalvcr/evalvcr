@@ -1,0 +1,22 @@
+{
+  "schemaVersion": "evalvcr.conformance.v1",
+  "vectors": [
+    {
+      "id": "verify",
+      "expected": {
+        "schemaVersion": "evalvcr.verify.v1", "ok": true, "checked": 4, "passed": 4, "failed": 0,
+        "files": [
+          { "file": "baseline.evalvcr.json", "kind": "cassette", "ok": true, "issues": [], "interactions": 2 },
+          { "file": "baseline.report.json", "kind": "report", "ok": true, "issues": [] },
+          { "file": "current.evalvcr.json", "kind": "cassette", "ok": true, "issues": [], "interactions": 2 },
+          { "file": "current.report.json", "kind": "report", "ok": true, "issues": [] }
+        ]
+      }
+    },
+    { "id": "diff", "contains": "Tools added: new; removed: old; inputSchema changed: lookup" },
+    { "id": "compact-json", "format": "json", "contains": "\"toolSummary\"" },
+    { "id": "compact-pretty", "format": "pretty", "contains": "inputSchema changed: lookup" },
+    { "id": "compact-markdown", "format": "markdown", "contains": "inputSchema changed: lookup" },
+    { "id": "report-diff", "contains": "\"regressedCases\":1" }
+  ]
+}

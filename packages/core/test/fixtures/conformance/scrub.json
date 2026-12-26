@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "evalvcr.conformance.v1",
+  "vectors": [
+    {
+      "id": "headers",
+      "headers": true,
+      "input": { "Authorization": "dummy", "x-api-key": "dummy", "accept": "text/plain" },
+      "expected": { "Authorization": "[REDACTED:SECRET]", "x-api-key": "[REDACTED:SECRET]", "accept": "text/plain" }
+    },
+    {
+      "id": "pem",
+      "input": "-----BEGIN PRIVATE KEY-----\nSYNTHETIC\n-----END PRIVATE KEY-----",
+      "expected": "[REDACTED:SECRET]"
+    },
+    {
+      "id": "credentials",
+      "input": ["postgresql://demo:fake@invalid.test/db", "https://demo:fake@invalid.test/path"],
+      "expected": ["postgresql://demo:[REDACTED:SECRET]@invalid.test/db", "https://demo:[REDACTED:SECRET]@invalid.test/path"]
+    },
+    {
+      "id": "token-and-sensitive-key",
+      "input": { "text": "sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxx", "password": "fake" },
+      "expected": { "text": "[REDACTED:SECRET]", "password": "[REDACTED:SECRET]" }
+    },
+    {
+      "id": "ssn-card-email",
+      "input": "123-45-6789, 4111 1111 1111 1111, demo@example.invalid",
+      "expected": "[REDACTED:PII], [REDACTED:PII], [REDACTED:PII]"
+    }
+  ]
+}

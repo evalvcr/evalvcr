@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "evalvcr.report.v1",
+  "runId": "current",
+  "createdAt": "2026-01-01T00:00:00Z",
+  "durationMs": 12,
+  "mode": "strict",
+  "runtime": { "language": "python", "version": "3.12" },
+  "threshold": 1, "status": "failed", "exitCode": 1,
+  "summary": {
+    "suitesTotal": 1, "suitesPassed": 0, "casesTotal": 1, "casesPassed": 0, "casesFailed": 1,
+    "trialsTotal": 1, "averageScore": 0, "passRate": 0, "totalDurationMs": 12,
+    "totalTokens": 0, "totalCostUsd": 0, "findingsCount": 1,
+    "findingsBySeverity": { "error": 1, "warning": 0, "info": 0 }
+  },
+  "suites": [{
+    "id": "agent", "name": "Agent & tools", "file": "agent.eval.ts",
+    "threshold": 1, "averageScore": 0, "passed": false, "durationMs": 12,
+    "cases": [{
+      "id": "lookup", "name": "lookup <café>", "input": "demo",
+      "averageScore": 0, "passed": false, "durationMs": 12,
+      "trials": [{
+        "trialIndex": 0, "score": 0, "passed": false, "durationMs": 12,
+        "output": "demo", "scores": [{ "name": "allowedToolsOnly", "score": 0 }], "traces": []
+      }]
+    }]
+  }],
+  "findings": [{
+    "ruleId": "demo/tool", "severity": "error", "file": "agent.eval.ts",
+    "message": "Unexpected tool", "remediation": "Restrict tool calls to lookup."
+  }]
+}

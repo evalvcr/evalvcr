@@ -29,6 +29,8 @@ npm install -D @evalvcr/scorers
 | `levenshteinSimilarity` | Normalized edit-distance similarity (`0..1`) |
 | `llmJudge` | SHA-256 cached wrapper around a caller-supplied `judgeFn` |
 
+The [shared scorer vectors](https://github.com/evalvcr/evalvcr/blob/main/packages/core/test/fixtures/conformance/scorers.json) check tool policies and budgets in both SDKs. For example, repeated calls to the same disallowed tool count separately in `disallowedCallCount` but appear once in `disallowedTools`. MCP discovery calls such as `tools/list` do not satisfy `requireAtLeastOne`.
+
 ### Check for forbidden tool calls
 
 Use `forbiddenTools` or its Python equivalent `forbidden_tools` to flag specific

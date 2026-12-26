@@ -157,10 +157,13 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Build TS core for interop tests
+      - name: Build TS core and scorers for interop tests
         run: |
           pnpm install --frozen-lockfile
-          pnpm --filter evalvcr build
+          pnpm --filter @evalvcr/scorers... build
+
+      - name: Check TypeScript and Python conformance
+        run: pnpm run verify:conformance
 
       - name: Install Python package and pytest
         run: |

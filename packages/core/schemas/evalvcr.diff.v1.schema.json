@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "evalvcr Cassette Diff v1",
+  "type": "object",
+  "required": [
+    "schemaVersion", "hasDrift", "ignoreResponse", "baseline", "actual", "summary", "entries"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "evalvcr.diff.v1" },
+    "hasDrift": { "type": "boolean" },
+    "ignoreResponse": { "type": "boolean" },
+    "baseline": { "$ref": "#/$defs/metadata" },
+    "actual": { "$ref": "#/$defs/metadata" },
+    "summary": { "$ref": "#/$defs/summary" },
+    "entries": { "type": "array", "items": {"$ref": "#/$defs/entry"} }
+  },
+  "$defs": {
+    "metadata": {
+      "type": "object",
+      "required": ["name", "language", "sdkVersion", "interactions"],
+      "properties": {
+        "name": { "type": "string" },
+        "language": { "type": "string" },
+        "sdkVersion": { "type": "string" },
+        "interactions": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "baselineInteractions", "actualInteractions", "matchedCount", "driftedCount",
+        "missingCount", "extraCount", "totalDiffs"
+      ],
+      "properties": {
+        "baselineInteractions": { "type": "integer", "minimum": 0 },
+        "actualInteractions": { "type": "integer", "minimum": 0 },
+        "matchedCount": { "type": "integer", "minimum": 0 },
+        "driftedCount": { "type": "integer", "minimum": 0 },
+        "missingCount": { "type": "integer", "minimum": 0 },
+        "extraCount": { "type": "integer", "minimum": 0 },
+        "totalDiffs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": ["seq", "status", "diffs"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "status": { "enum": ["match", "drifted", "missing", "extra"] },
+        "diffs": { "type": "array", "items": {"$ref": "#/$defs/field"} },
+        "expectedFingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
+        "actualFingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
+        "expectedKind": { "type": "string" },
+        "actualKind": { "type": "string" },
+        "expectedTarget": { "type": "string" },
+        "actualTarget": { "type": "string" },
+        "toolSummary": { "type": "string" }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["path", "expected", "actual"],
+      "properties": { "path": {"type": "string"}, "expected": {}, "actual": {} }
+    }
+  }
+}

@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "evalvcr Report Diff v1",
+  "type": "object",
+  "required": [
+    "schemaVersion", "hasRegression", "baseline", "current", "deltas", "counts", "regressions",
+    "improvements", "addedCases", "removedCases", "newFindings", "resolvedFindings"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "evalvcr.report-diff.v1" },
+    "hasRegression": { "type": "boolean" },
+    "baseline": { "$ref": "#/$defs/side" },
+    "current": { "$ref": "#/$defs/side" },
+    "deltas": { "$ref": "#/$defs/deltas" },
+    "counts": { "$ref": "#/$defs/counts" },
+    "regressions": { "type": "array", "items": {"$ref": "#/$defs/change"} },
+    "improvements": { "type": "array", "items": {"$ref": "#/$defs/change"} },
+    "addedCases": { "type": "array", "items": {"$ref": "#/$defs/presence"} },
+    "removedCases": { "type": "array", "items": {"$ref": "#/$defs/presence"} },
+    "newFindings": { "type": "array", "items": {"$ref": "#/$defs/finding"} },
+    "resolvedFindings": { "type": "array", "items": {"$ref": "#/$defs/finding"} },
+    "budget": { "$ref": "#/$defs/budget" }
+  },
+  "$defs": {
+    "side": {
+      "type": "object",
+      "required": [
+        "runId", "createdAt", "mode", "status", "averageScore", "passRate", "casesTotal",
+        "casesPassed", "casesFailed", "findingsCount"
+      ],
+      "properties": {
+        "runId": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "mode": { "enum": ["record", "replay", "auto", "strict"] },
+        "status": { "enum": ["passed", "failed", "error"] },
+        "averageScore": { "type": "number" },
+        "passRate": { "type": "number" },
+        "casesTotal": { "type": "number" },
+        "casesPassed": { "type": "number" },
+        "casesFailed": { "type": "number" },
+        "findingsCount": { "type": "number" }
+      }
+    },
+    "deltas": {
+      "type": "object",
+      "required": [
+        "averageScore", "passRate", "casesPassed", "casesFailed", "findingsCount",
+        "totalDurationMs", "totalTokens", "totalCostUsd", "findingsBySeverity"
+      ],
+      "properties": {
+        "averageScore": { "type": "number" },
+        "passRate": { "type": "number" },
+        "casesPassed": { "type": "number" },
+        "casesFailed": { "type": "number" },
+        "findingsCount": { "type": "number" },
+        "totalDurationMs": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "totalCostUsd": { "type": "number" },
+        "findingsBySeverity": {
+          "type": "object",
+          "required": ["error", "warning", "info"],
+          "properties": {
+            "error": { "type": "number" },
+            "warning": { "type": "number" },
+            "info": { "type": "number" }
+          }
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "required": [
+        "regressedCases", "improvedCases", "unchangedCases", "addedCases", "removedCases",
+        "newFindings", "resolvedFindings"
+      ],
+      "properties": {
+        "regressedCases": { "type": "integer", "minimum": 0 },
+        "improvedCases": { "type": "integer", "minimum": 0 },
+        "unchangedCases": { "type": "integer", "minimum": 0 },
+        "addedCases": { "type": "integer", "minimum": 0 },
+        "removedCases": { "type": "integer", "minimum": 0 },
+        "newFindings": { "type": "integer", "minimum": 0 },
+        "resolvedFindings": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "change": {
+      "type": "object",
+      "required": [
+        "suite", "caseName", "baselinePassed", "currentPassed", "baselineScore", "currentScore",
+        "scoreDelta", "statusChanged"
+      ],
+      "properties": {
+        "suite": { "type": "string" },
+        "caseName": { "type": "string" },
+        "baselinePassed": { "type": "boolean" },
+        "currentPassed": { "type": "boolean" },
+        "baselineScore": { "type": "number" },
+        "currentScore": { "type": "number" },
+        "scoreDelta": { "type": "number" },
+        "statusChanged": { "type": "boolean" }
+      }
+    },
+    "presence": {
+      "type": "object",
+      "required": ["suite", "caseName", "passed", "score"],
+      "properties": {
+        "suite": { "type": "string" },
+        "caseName": { "type": "string" },
+        "passed": { "type": "boolean" },
+        "score": { "type": "number" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["ruleId", "severity", "message", "remediation"],
+      "properties": {
+        "ruleId": { "type": "string" },
+        "severity": { "enum": ["error", "warning", "info"] },
+        "message": { "type": "string" },
+        "remediation": { "type": "string" },
+        "file": { "type": "string" },
+        "evidence": { "type": "string" },
+        "suite": { "type": "string" },
+        "caseName": { "type": "string" }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "required": ["passed", "breaches"],
+      "properties": {
+        "passed": { "type": "boolean" },
+        "breaches": { "type": "array", "items": {"type": "string"} },
+        "maxScoreDrop": { "type": "number", "minimum": 0, "maximum": 1 },
+        "maxCostIncreaseUsd": { "type": "number", "minimum": 0 },
+        "failOnNewFinding": { "enum": ["error", "warning", "info", "off"] }
+      }
+    }
+  }
+}

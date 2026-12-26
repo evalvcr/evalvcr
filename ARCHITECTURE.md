@@ -51,11 +51,19 @@ Key pipeline invariants:
 
 ## 3. RFC 8785 JCS & Cross-Language Parity Contract
 
-TypeScript (`packages/core/src/schemas.ts`, `packages/core/src/scrub.ts`) and Python (`python/evalvcr/src/evalvcr/cassette.py`, `python/evalvcr/src/evalvcr/scrub.py`) enforce byte-level parity across all versioned schemas (`evalvcr.cassette.v1`, `evalvcr.report.v1`, `evalvcr.diff.v1`, `evalvcr.verify.v1`):
+TypeScript (`packages/core/src/schemas.ts`, `packages/core/src/scrub.ts`) and Python (`python/evalvcr/src/evalvcr/cassette.py`, `python/evalvcr/src/evalvcr/scrub.py`) enforce byte-level parity across all versioned schemas (`evalvcr.cassette.v1`, `evalvcr.report.v1`, `evalvcr.diff.v1`, `evalvcr.verify.v1`, `evalvcr.report-diff.v1`):
 
 - **Canonical Fingerprint Envelope:** Interaction hashes are computed over `SHA-256(JCS({ kind, provider, request }))`. Volatile authentication headers (`request.headers`) and auto-incrementing JSON-RPC IDs (`request.mcp.id`) are excluded so rotated API keys and dynamic request IDs replay cleanly without drift.
 - **RFC 8785 JCS Rules:** Object keys are sorted by UTF-16 code-unit order (matching JavaScript `Array.prototype.sort` and explicit UTF-16 comparison in Python), numbers follow IEEE-754 ES6 serialization (`-0` normalized to `0`, non-finite numbers rejected by validators), and own `"__proto__"` keys are preserved safely without prototype pollution.
 - **CamelCase Wire Format:** Both TypeScript and Python serialize identical camelCase field names so a cassette recorded in TypeScript replays strictly in Python and vice versa, verified continuously in `packages/core/test/interop.test.ts` and `python/evalvcr/tests/test_interop.py`.
+
+### Conformance vectors
+
+After `pnpm install` and `pnpm build`, run `pnpm run verify:conformance` or `node scripts/run-conformance.mjs --json`. The runner loads the built TypeScript packages and starts a single Python process against `python/evalvcr/src`. Set `PYTHON` to select a Python 3.10+ interpreter. The default search order is `python3`, then `python`.
+
+Each [fixture group](packages/core/test/fixtures/conformance) declares `schemaVersion: "evalvcr.conformance.v1"` and an ordered `vectors` array. A vector specifies an exact `expected` value or a required `contains` substring for larger outputs. The latter still requires the SDKs to agree on the entire output. The `data/` directory contains the baseline and current cassettes and reports for the artifact and formatter groups.
+
+The runner compares structured results in canonical JSON. It compares formatted text, including JUnit XML and indented SARIF 2.1.0 JSON, as UTF-8 bytes after converting CRLF to LF. On a mismatch it exits with code 1 and reports the category, one-based vector number and first differing byte offset without printing fixture values. A clean run exits with code 0.
 
 ## 4. Trust Boundaries & Security Controls
 
