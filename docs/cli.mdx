@@ -52,7 +52,7 @@ Compare two `evalvcr.cassette.v1` files or two `evalvcr.report.v1` files in both
 ```bash
 evalvcr diff <baseline.json> <actual.json> \
   [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] \
-  [--max-score-drop <0..1>] [--max-cost-increase-usd <num>] \
+  [--max-score-drop <0..1>] [--max-latency-increase-pct <num>] [--max-token-increase-pct <num>] [--max-cost-increase-usd <num>] \
   [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
 ```
 
@@ -63,11 +63,17 @@ evalvcr diff <baseline.json> <actual.json> \
 | `--compact` | Cassettes & Reports | Keep totals and show only drifted, missing, extra, regressed, newly failing, or changed entries |
 | `--ignore-response` | Cassettes only | Compare request envelopes and fingerprints only (exits `2` on report diffs) |
 | `--max-score-drop <0..1>` | Reports only | Maximum allowed `averageScore` drop before failing (exits `2` on cassette diffs) |
+| `--max-latency-increase-pct <num>` | Reports only | Maximum percentage increase in `summary.totalDurationMs` |
+| `--max-token-increase-pct <num>` | Reports only | Maximum percentage increase in `summary.totalTokens` |
 | `--max-cost-increase-usd <num>` | Reports only | Maximum allowed `totalCostUsd` increase (`>= 0`) before failing (exits `2` on cassette diffs) |
 | `--fail-on-new-finding <error\|warning\|info\|off>` | Reports only | Fail when new security/integrity findings meet or exceed the given severity (exits `2` on cassette diffs) |
 | `--output <file>` | Cassettes & Reports | Write formatted diff output to a file |
 
-When no budget gate flag is supplied, report diffs use default regression detection. When any budget flag (`--max-score-drop`, `--max-cost-increase-usd`, or `--fail-on-new-finding`) is passed, the diff evaluates each configured gate, attaches a `budget` summary (`passed`, `breaches`, and configured thresholds), and exits `1` when `breaches` is non-empty.
+Without a policy, `diff` keeps its default regression detection. With any budget flag, `hasRegression` is the inverse of `budgetPassed` and the CLI exits `1` on any breach. JSON includes `budget` (`passed`, `breaches` and configured limits) and `budgetChecks` with individual measurements and verdicts. The TypeScript API exports `diffReports` and `evaluateReportRegressionBudgets` for the same checks.
+
+- By default, a worse status, a lower score or pass rate, a regressed case, or new warning or error findings fail the comparison. Use `--fail-on-new-finding` to change the minimum severity or disable this check.
+- `--max-score-drop` replaces the default score and pass-rate checks and allows individual scores to fall. A new run error or newly failing case (including an added failure) still fails the comparison.
+- Cost, latency and tokens only gate the run when their limits are set. All limits are inclusive, finite and non-negative. Deltas and percentage changes are rounded to six decimal places. A limit of `10` allows 10% growth. Zero to zero is 0%. An increase from zero fails every finite percentage limit and produces `"pctChange": null`.
 
 `--compact` summarizes changed fields in `pretty` and `markdown` while preserving full field diffs in `json`. `evalvcr diff` is an offline file diff; strict replay drift during `evalvcr run` raises `CassetteDriftError` and also exits `1`.
 

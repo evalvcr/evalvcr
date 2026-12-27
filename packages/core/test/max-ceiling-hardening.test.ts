@@ -395,6 +395,14 @@ describe("max-ceiling security, parity, chaos, and M8ven hardening", () => {
       const pCurr = join(dir, "curr.json");
       writeFileSync(pBase, JSON.stringify(base), "utf8");
       writeFileSync(pCurr, JSON.stringify(curr), "utf8");
+      const cassette = join(dir, "cassette.json");
+      writeFileSync(cassette, JSON.stringify(makeCleanCassette()));
+      for (const flag of ["--max-latency-increase-pct", "--max-token-increase-pct"]) {
+        for (const value of ["-1", "NaN", "Infinity", "0x10"]) {
+          expect(await runCli(["diff", pBase, pCurr, flag, value])).toBe(2);
+        }
+        expect(await runCli(["diff", cassette, cassette, flag, "10"])).toBe(2);
+      }
       expect(
         await runCli(["diff", pBase, pCurr, "--max-score-drop", "0.05", "--max-cost-increase-usd", "0.10", "--json"])
       ).toBe(0);

@@ -30,7 +30,7 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 - **Zero External Runtime Dependencies:** `evalvcr`, `@evalvcr/scorers`, `@evalvcr/storage-neon`, `@evalvcr/playground`, and Python `evalvcr` run on Node `>= 20` and Python `>= 3.10` standard libraries alone.
 - **Pre-Disk Secret & PII Scrubbing:** A deterministic 7-step ASCII scrubber redacts sensitive headers, PEM keys, database/URL passwords (including `@` in passwords), API/Bearer/JWT tokens (including `\u00xx` escapes and secret object keys), SSNs, Luhn-validated payment cards, and email addresses *before* writing cassettes and *before* hashing fingerprints.
 - **Strict Drift Detection & Chaos Replay:** `strict` mode enforces exact `seq` ordering and canonical JSON (JCS-aligned) SHA-256 fingerprints with field-level diffs. Built-in chaos replay (`rateLimitFault`, `serviceUnavailableFault`, `timeoutFault`, `truncatedStreamFault`, `mcpToolErrorFault`, `malformedJsonFault`) injects repeatable offline faults using an identical Mulberry32 PRNG across TypeScript and Python without mutating cassettes on disk.
-- **Read-Only Artifact Verification, Report Budget Gates & MCP Server:** `evalvcr verify` validates Cassette v1 and Report v1 artifacts read-only, `evalvcr diff` compares cassettes or reports with `--max-score-drop`, `--max-cost-increase-usd`, and `--fail-on-new-finding` gates in both TypeScript and Python, and `evalvcr mcp [--root <dir>]` exposes read-only cassette/report inspection over local MCP `stdio`.
+- **Read-Only Artifact Verification, Report Budget Gates & MCP Server:** `evalvcr verify` validates Cassette v1 and Report v1 artifacts read-only, `evalvcr diff` compares cassettes or reports with `--max-score-drop`, `--max-latency-increase-pct`, `--max-token-increase-pct`, `--max-cost-increase-usd`, and `--fail-on-new-finding` gates in both TypeScript and Python, and `evalvcr mcp [--root <dir>]` exposes read-only cassette/report inspection over local MCP `stdio`.
 - **MCP + Multi-SDK Native:** Intercepts MCP Client & Server (`stdio` and Streamable HTTP JSON-RPC 2.0), Vercel AI SDK (`wrapAISDKModel`), Anthropic / Claude Agent SDK (`wrapAnthropic`, `wrapClaudeAgent`), OpenAI (`wrapOpenAI`), Google Gemini (`wrapGoogleGenAI`), and `fetch` (`createVCRFetch`), including streaming replay.
 - **24 Atomic Scorers (24/24 TS & Python Parity):** 14 quality, tool, and budget scorers (including `allowedToolsOnly` / `allowed_tools_only`), 9 SARIF-compatible security/integrity guards, and SHA-256 cached `llmJudge`.
 - **Smooth `evalite` Migration:** Ships `evalvcr/evalite-compat` and `evalvcr migrate-evalite` (`--dry-run` / `--write`) for teams migrating off the archived `evalite` package.
@@ -112,7 +112,7 @@ npx evalvcr run ./evals --mode auto
 npx evalvcr run ./evals --mode strict --threshold 0.9 --fail-on error
 
 # Compare two Report v1 runs with explicit regression budget gates
-npx evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-cost-increase-usd 0.05 --fail-on-new-finding warning
+npx evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-latency-increase-pct 15 --max-token-increase-pct 5 --max-cost-increase-usd 0.05 --fail-on-new-finding warning
 
 # Open the built-in local Web UI (SQLite on Node 22.5+, JSON fallback on Node 20)
 npx evalvcr serve --host 127.0.0.1 --port 4310
@@ -156,7 +156,7 @@ evalvcr run [paths...] [options]
   --output <file>                         Write formatted output to a file
 
 evalvcr init [dir] [--ci] [--force] [--format pretty|json] [--json]
-evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--max-score-drop <0..1>] [--max-cost-increase-usd <num>] [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
+evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--max-score-drop <0..1>] [--max-latency-increase-pct <num>] [--max-token-increase-pct <num>] [--max-cost-increase-usd <num>] [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
 evalvcr migrate-evalite [dir] [--dry-run|--write] [--native] [--format json|--json]
 evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--cassette-dir <dir>]
 evalvcr mcp [--root <dir>]
@@ -168,7 +168,7 @@ evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--ou
 evalvcr --version
 ```
 
-`evalvcr diff` compares either two `evalvcr.cassette.v1` files or two `evalvcr.report.v1` files in both TypeScript and Python (`--compact` prints totals plus drifted or regressed entries only; `--max-score-drop`, `--max-cost-increase-usd`, and `--fail-on-new-finding` enforce Report v1 CI regression gates). `evalvcr mcp [--root <dir>]` runs the read-only local MCP `stdio` server (`evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, `evalvcr_diff_reports`).
+`evalvcr diff` compares either two `evalvcr.cassette.v1` files or two `evalvcr.report.v1` files in both TypeScript and Python (`--compact` prints totals plus drifted or regressed entries only; `--max-score-drop`, `--max-latency-increase-pct`, `--max-token-increase-pct`, `--max-cost-increase-usd`, and `--fail-on-new-finding` enforce Report v1 CI regression gates). `evalvcr mcp [--root <dir>]` runs the read-only local MCP `stdio` server (`evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, `evalvcr_diff_reports`).
 
 Exit codes: `0` = passed, `1` = threshold / drift / regression / budget gate / verify / `--fail-on` failure, `2` = invalid CLI usage, missing file, or malformed schema.
 

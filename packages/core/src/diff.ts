@@ -1,10 +1,9 @@
 // Copyright (c) 2026 evalvcr contributors
 // SPDX-License-Identifier: MIT
 // packages/core/src/diff.ts
-// language: TypeScript | runtime: Node >= 20 (ESM) | deterministic Cassette v1 diff & formatters
+// language: TypeScript | runtime: Node >= 20 (ESM) | deterministic Cassette v1 and Report v1 diff & formatters
 
 import { diffValues } from "./cassette.js";
-import type { ReportDiffV1 } from "./mcp-server.js";
 import { buildFingerprintEnvelope, canonicalJson } from "./schemas.js";
 import { scrubText, scrubValue } from "./scrub.js";
 import type {
@@ -12,6 +11,10 @@ import type {
   CassetteInteractionV1,
   CassetteV1,
   DriftDiffItem,
+  ReportStatus,
+  ReportV1,
+  SecurityFindingV1,
+  VCRMode,
 } from "./types.js";
 
 export type CassetteDiffStatus = "match" | "drifted" | "missing" | "extra";
@@ -493,6 +496,551 @@ export function formatCassetteDiff(
   return formatCassetteDiffPretty(report, options);
 }
 
+export interface ReportCaseDiffItem {
+  suite: string;
+  caseName: string;
+  baselinePassed: boolean;
+  currentPassed: boolean;
+  baselineScore: number;
+  currentScore: number;
+  scoreDelta: number;
+  statusChanged: boolean;
+}
+
+export interface ReportCasePresenceItem {
+  suite: string;
+  caseName: string;
+  passed: boolean;
+  score: number;
+}
+
+export interface ReportFindingDiffItem {
+  ruleId: string;
+  severity: "error" | "warning" | "info";
+  message: string;
+  file?: string;
+  suite?: string;
+  caseName?: string;
+  evidence?: string;
+  remediation: string;
+}
+
+export interface ReportDiffSideSummary {
+  runId: string;
+  createdAt: string;
+  mode: VCRMode;
+  status: ReportStatus;
+  averageScore: number;
+  passRate: number;
+  casesTotal: number;
+  casesPassed: number;
+  casesFailed: number;
+  findingsCount: number;
+}
+
+export type ReportDiffFindingGate = "error" | "warning" | "info" | "off";
+
+export interface ReportDiffBudgetOptions {
+  maxScoreDrop?: number;
+  maxLatencyIncreasePct?: number;
+  maxTokenIncreasePct?: number;
+  maxCostIncreaseUsd?: number;
+  failOnNewFinding?: ReportDiffFindingGate;
+}
+
+export type RegressionBudgetPolicy = ReportDiffBudgetOptions;
+
+export interface ReportDiffBudgetResult extends ReportDiffBudgetOptions {
+  passed: boolean;
+  breaches: string[];
+}
+
+export interface ReportBudgetCheck {
+  metric: "scoreDrop" | "latencyIncreasePct" | "tokenIncreasePct" | "costIncreaseUsd" | "newFindings";
+  passed: boolean;
+  baseline: number;
+  current: number;
+  delta: number;
+  pctChange?: number | null;
+  limit: number | ReportDiffFindingGate;
+  message: string;
+}
+
+export interface ReportDiffV1 {
+  schemaVersion: "evalvcr.report-diff.v1";
+  hasRegression: boolean;
+  budget?: ReportDiffBudgetResult;
+  budgetPassed?: boolean;
+  budgetChecks?: ReportBudgetCheck[];
+  baseline: ReportDiffSideSummary;
+  current: ReportDiffSideSummary;
+  deltas: {
+    averageScore: number;
+    passRate: number;
+    casesPassed: number;
+    casesFailed: number;
+    findingsCount: number;
+    findingsBySeverity: {
+      error: number;
+      warning: number;
+      info: number;
+    };
+    totalDurationMs: number;
+    totalTokens: number;
+    totalCostUsd: number;
+  };
+  counts: {
+    regressedCases: number;
+    improvedCases: number;
+    unchangedCases: number;
+    addedCases: number;
+    removedCases: number;
+    newFindings: number;
+    resolvedFindings: number;
+  };
+  regressions: ReportCaseDiffItem[];
+  improvements: ReportCaseDiffItem[];
+  addedCases: ReportCasePresenceItem[];
+  removedCases: ReportCasePresenceItem[];
+  newFindings: ReportFindingDiffItem[];
+  resolvedFindings: ReportFindingDiffItem[];
+}
+
+function compareOrdinal(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+function roundDelta(value: number): number {
+  if (Math.abs(value) >= Number.MAX_SAFE_INTEGER / 1_000_000) return value;
+  const rounded = Math.round(value * 1_000_000) / 1_000_000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function statusSeverityRank(status: ReportStatus): number {
+  if (status === "passed") return 0;
+  if (status === "failed") return 1;
+  return 2;
+}
+
+function severityCount(report: ReportV1, sev: "error" | "warning" | "info"): number {
+  const bySev = report.summary.findingsBySeverity;
+  if (bySev && typeof bySev[sev] === "number" && Number.isFinite(bySev[sev])) {
+    return bySev[sev];
+  }
+  return report.findings.filter((f) => f.severity === sev).length;
+}
+
+interface NormalizedCaseRecord {
+  key: string;
+  suite: string;
+  caseName: string;
+  passed: boolean;
+  score: number;
+}
+
+function indexReportCases(report: ReportV1): Map<string, NormalizedCaseRecord> {
+  const out = new Map<string, NormalizedCaseRecord>();
+  const suites = Array.isArray(report.suites) ? report.suites : [];
+  for (let sIdx = 0; sIdx < suites.length; sIdx += 1) {
+    const suite = suites[sIdx];
+    if (!suite || typeof suite !== "object") continue;
+    const suiteId =
+      typeof suite.id === "string" && suite.id.length > 0
+        ? suite.id
+        : typeof suite.name === "string" && suite.name.length > 0
+          ? suite.name
+          : `suite-${sIdx}`;
+    const suiteDisplay = scrubText(
+      typeof suite.name === "string" && suite.name.length > 0 ? suite.name : suiteId
+    );
+    const cases = Array.isArray(suite.cases) ? suite.cases : [];
+    for (let cIdx = 0; cIdx < cases.length; cIdx += 1) {
+      const tc = cases[cIdx];
+      if (!tc || typeof tc !== "object") continue;
+      const caseId =
+        typeof tc.id === "string" && tc.id.length > 0
+          ? tc.id
+          : typeof tc.name === "string" && tc.name.length > 0
+            ? tc.name
+            : `case-${cIdx}`;
+      const caseDisplay = scrubText(
+        typeof tc.name === "string" && tc.name.length > 0 ? tc.name : caseId
+      );
+      const baseKey = `${suiteId}\0${caseId}`;
+      let uniqueKey = baseKey;
+      let dup = 1;
+      while (out.has(uniqueKey)) {
+        uniqueKey = `${baseKey}#${dup}`;
+        dup += 1;
+      }
+      out.set(uniqueKey, {
+        key: uniqueKey,
+        suite: suiteDisplay,
+        caseName: caseDisplay,
+        passed: Boolean(tc.passed),
+        score:
+          typeof tc.averageScore === "number" && Number.isFinite(tc.averageScore)
+            ? tc.averageScore
+            : 0,
+      });
+    }
+  }
+  return out;
+}
+
+function normalizeFinding(finding: SecurityFindingV1): ReportFindingDiffItem {
+  const severity: "error" | "warning" | "info" =
+    finding.severity === "error" ||
+    finding.severity === "warning" ||
+    finding.severity === "info"
+      ? finding.severity
+      : "info";
+  return {
+    ruleId: scrubText(String(finding.ruleId ?? "evalvcr/finding")),
+    severity,
+    message: scrubText(String(finding.message ?? "")),
+    ...(typeof finding.file === "string" ? { file: scrubText(finding.file) } : {}),
+    ...(typeof finding.suite === "string" ? { suite: scrubText(finding.suite) } : {}),
+    ...(typeof finding.caseName === "string"
+      ? { caseName: scrubText(finding.caseName) }
+      : {}),
+    ...(typeof finding.evidence === "string"
+      ? { evidence: scrubText(finding.evidence) }
+      : {}),
+    remediation: scrubText(String(finding.remediation ?? "")),
+  };
+}
+
+function findingIdentityKey(item: ReportFindingDiffItem): string {
+  return [
+    item.ruleId,
+    item.severity,
+    item.file ?? "",
+    item.suite ?? "",
+    item.caseName ?? "",
+    item.message,
+  ].join("\0");
+}
+
+function compareFindingItems(
+  a: ReportFindingDiffItem,
+  b: ReportFindingDiffItem
+): number {
+  return compareOrdinal(findingIdentityKey(a), findingIdentityKey(b));
+}
+
+function summarizeReportSide(report: ReportV1): ReportDiffSideSummary {
+  return {
+    runId: scrubText(report.runId),
+    createdAt: scrubText(report.createdAt),
+    mode: report.mode,
+    status: report.status,
+    averageScore: report.summary.averageScore,
+    passRate: report.summary.passRate,
+    casesTotal: report.summary.casesTotal,
+    casesPassed: report.summary.casesPassed,
+    casesFailed: report.summary.casesFailed,
+    findingsCount: report.summary.findingsCount,
+  };
+}
+
+export function diffReports(
+  baseline: ReportV1,
+  current: ReportV1,
+  budgetOptions?: ReportDiffBudgetOptions
+): ReportDiffV1 {
+  const baseCases = indexReportCases(baseline);
+  const currCases = indexReportCases(current);
+
+  const allCaseKeys = Array.from(
+    new Set([...baseCases.keys(), ...currCases.keys()])
+  ).sort(compareOrdinal);
+
+  const regressions: ReportCaseDiffItem[] = [];
+  const improvements: ReportCaseDiffItem[] = [];
+  const addedCases: ReportCasePresenceItem[] = [];
+  const removedCases: ReportCasePresenceItem[] = [];
+  let unchangedCases = 0;
+
+  for (const key of allCaseKeys) {
+    const base = baseCases.get(key);
+    const curr = currCases.get(key);
+
+    if (base && !curr) {
+      removedCases.push({
+        suite: base.suite,
+        caseName: base.caseName,
+        passed: base.passed,
+        score: base.score,
+      });
+      continue;
+    }
+
+    if (!base && curr) {
+      addedCases.push({
+        suite: curr.suite,
+        caseName: curr.caseName,
+        passed: curr.passed,
+        score: curr.score,
+      });
+      continue;
+    }
+
+    if (base && curr) {
+      const scoreDelta = roundDelta(curr.score - base.score);
+      const statusChanged = base.passed !== curr.passed;
+      const item: ReportCaseDiffItem = {
+        suite: curr.suite,
+        caseName: curr.caseName,
+        baselinePassed: base.passed,
+        currentPassed: curr.passed,
+        baselineScore: base.score,
+        currentScore: curr.score,
+        scoreDelta,
+        statusChanged,
+      };
+      if ((base.passed && !curr.passed) || scoreDelta < 0) {
+        regressions.push(item);
+      } else if ((!base.passed && curr.passed) || scoreDelta > 0) {
+        improvements.push(item);
+      } else {
+        unchangedCases += 1;
+      }
+    }
+  }
+
+  const baseFindings = (Array.isArray(baseline.findings) ? baseline.findings : []).map(
+    normalizeFinding
+  );
+  const currFindings = (Array.isArray(current.findings) ? current.findings : []).map(
+    normalizeFinding
+  );
+
+  const baseFindingCounts = new Map<string, number>();
+  for (const item of baseFindings) {
+    const key = findingIdentityKey(item);
+    baseFindingCounts.set(key, (baseFindingCounts.get(key) ?? 0) + 1);
+  }
+  const currFindingCounts = new Map<string, number>();
+  for (const item of currFindings) {
+    const key = findingIdentityKey(item);
+    currFindingCounts.set(key, (currFindingCounts.get(key) ?? 0) + 1);
+  }
+
+  const newFindings: ReportFindingDiffItem[] = [];
+  const remainingBase = new Map(baseFindingCounts);
+  for (const item of currFindings) {
+    const key = findingIdentityKey(item);
+    const left = remainingBase.get(key) ?? 0;
+    if (left > 0) {
+      remainingBase.set(key, left - 1);
+    } else {
+      newFindings.push(item);
+    }
+  }
+
+  const resolvedFindings: ReportFindingDiffItem[] = [];
+  const remainingCurr = new Map(currFindingCounts);
+  for (const item of baseFindings) {
+    const key = findingIdentityKey(item);
+    const left = remainingCurr.get(key) ?? 0;
+    if (left > 0) {
+      remainingCurr.set(key, left - 1);
+    } else {
+      resolvedFindings.push(item);
+    }
+  }
+
+  newFindings.sort(compareFindingItems);
+  resolvedFindings.sort(compareFindingItems);
+
+  const averageScoreDelta = roundDelta(
+    current.summary.averageScore - baseline.summary.averageScore
+  );
+  const passRateDelta = roundDelta(
+    current.summary.passRate - baseline.summary.passRate
+  );
+  const casesPassedDelta =
+    current.summary.casesPassed - baseline.summary.casesPassed;
+  const casesFailedDelta =
+    current.summary.casesFailed - baseline.summary.casesFailed;
+  const findingsCountDelta =
+    current.summary.findingsCount - baseline.summary.findingsCount;
+  const findingsBySeverityDelta = {
+    error: severityCount(current, "error") - severityCount(baseline, "error"),
+    warning: severityCount(current, "warning") - severityCount(baseline, "warning"),
+    info: severityCount(current, "info") - severityCount(baseline, "info"),
+  };
+  const totalDurationMsDelta = roundDelta(
+    current.summary.totalDurationMs - baseline.summary.totalDurationMs
+  );
+  const totalTokensDelta =
+    current.summary.totalTokens - baseline.summary.totalTokens;
+  const totalCostUsdDelta = roundDelta(
+    current.summary.totalCostUsd - baseline.summary.totalCostUsd
+  );
+
+  const hasRegression =
+    statusSeverityRank(current.status) > statusSeverityRank(baseline.status) ||
+    averageScoreDelta < 0 ||
+    passRateDelta < 0 ||
+    regressions.length > 0 ||
+    findingsBySeverityDelta.error > 0 ||
+    newFindings.some(
+      (f) => f.severity === "error" || f.severity === "warning"
+    );
+
+  const report: ReportDiffV1 = {
+    schemaVersion: "evalvcr.report-diff.v1",
+    hasRegression,
+    baseline: summarizeReportSide(baseline),
+    current: summarizeReportSide(current),
+    deltas: {
+      averageScore: averageScoreDelta,
+      passRate: passRateDelta,
+      casesPassed: casesPassedDelta,
+      casesFailed: casesFailedDelta,
+      findingsCount: findingsCountDelta,
+      findingsBySeverity: findingsBySeverityDelta,
+      totalDurationMs: totalDurationMsDelta,
+      totalTokens: totalTokensDelta,
+      totalCostUsd: totalCostUsdDelta,
+    },
+    counts: {
+      regressedCases: regressions.length,
+      improvedCases: improvements.length,
+      unchangedCases,
+      addedCases: addedCases.length,
+      removedCases: removedCases.length,
+      newFindings: newFindings.length,
+      resolvedFindings: resolvedFindings.length,
+    },
+    regressions,
+    improvements,
+    addedCases,
+    removedCases,
+    newFindings,
+    resolvedFindings,
+  };
+  if (!budgetOptions || !Object.values(budgetOptions).some((value) => value !== undefined)) {
+    return report;
+  }
+  const result = evaluateReportRegressionBudgets(baseline, current, budgetOptions, report);
+  return { ...report, hasRegression: !result.budgetPassed, ...result };
+}
+
+export function evaluateReportRegressionBudgets(
+  baseline: ReportV1,
+  current: ReportV1,
+  policy: RegressionBudgetPolicy,
+  diff: ReportDiffV1 = diffReports(baseline, current)
+): { budget: ReportDiffBudgetResult; budgetPassed: boolean; budgetChecks: ReportBudgetCheck[] } {
+  const { maxScoreDrop, maxLatencyIncreasePct, maxTokenIncreasePct, maxCostIncreaseUsd } = policy;
+  for (const [key, value] of Object.entries({
+    maxScoreDrop, maxLatencyIncreasePct, maxTokenIncreasePct, maxCostIncreaseUsd,
+  })) {
+    if (value !== undefined && (!Number.isFinite(value) || value < 0 || (key === "maxScoreDrop" && value > 1))) {
+      throw new RangeError(`Invalid ${key}: expected finite number ${key === "maxScoreDrop" ? "in 0..1" : ">= 0"}`);
+    }
+  }
+  const gate = policy.failOnNewFinding === undefined
+    ? "warning"
+    : typeof policy.failOnNewFinding === "string" ? policy.failOnNewFinding.toLowerCase() : "";
+  if (gate !== "off" && gate !== "info" && gate !== "warning" && gate !== "error") {
+    throw new RangeError("Invalid failOnNewFinding: expected error|warning|info|off");
+  }
+
+  const breaches: string[] = [];
+  const budgetChecks: ReportBudgetCheck[] = [];
+  function check(item: ReportBudgetCheck): void {
+    budgetChecks.push(item);
+    if (!item.passed) breaches.push(item.message);
+  }
+
+  const base = baseline.summary;
+  const curr = current.summary;
+  const { deltas, counts } = diff;
+  if (maxScoreDrop !== undefined) {
+    const drop = roundDelta(base.averageScore - curr.averageScore);
+    check({
+      metric: "scoreDrop", passed: drop <= maxScoreDrop,
+      baseline: base.averageScore, current: curr.averageScore, delta: deltas.averageScore,
+      limit: maxScoreDrop,
+      message: `Average score dropped by ${drop.toFixed(4)} (max allowed: ${maxScoreDrop.toFixed(4)})`,
+    });
+    if (current.status === "error" && baseline.status !== "error") {
+      breaches.push(`Run status degraded from ${baseline.status} to error`);
+    }
+    const newlyFailed = diff.regressions.filter((item) => item.baselinePassed && !item.currentPassed);
+    if (newlyFailed.length) breaches.push(`${newlyFailed.length} newly failing case(s) detected`);
+  } else {
+    if (statusSeverityRank(current.status) > statusSeverityRank(baseline.status)) {
+      breaches.push(`Run status degraded from ${baseline.status} to ${current.status}`);
+    }
+    if (deltas.averageScore < 0) {
+      breaches.push(`Average score regressed by ${Math.abs(deltas.averageScore).toFixed(4)}`);
+    }
+    if (deltas.passRate < 0) {
+      breaches.push(`Pass rate regressed by ${(Math.abs(deltas.passRate) * 100).toFixed(1)}%`);
+    }
+    if (counts.regressedCases) breaches.push(`${counts.regressedCases} regressed case(s) detected`);
+  }
+  const addedFailures = diff.addedCases.filter((item) => !item.passed);
+  if (addedFailures.length) breaches.push(`${addedFailures.length} added failing case(s) detected`);
+
+  for (const [metric, label, key, limit] of [
+    ["latencyIncreasePct", "Latency", "totalDurationMs", maxLatencyIncreasePct],
+    ["tokenIncreasePct", "Tokens", "totalTokens", maxTokenIncreasePct],
+  ] as const) {
+    if (limit === undefined) continue;
+    const before = base[key];
+    const after = curr[key];
+    const pct = before === 0 ? (after === 0 ? 0 : null) : ((after - before) / before) * 100;
+    const pctChange = pct !== null && Number.isFinite(pct) ? roundDelta(pct) : null;
+    check({
+      metric, passed: pctChange !== null && pctChange <= limit,
+      baseline: before, current: after, delta: deltas[key], pctChange, limit,
+      message: pctChange === null
+        ? `${label} increase is unbounded (${before === 0 ? "zero baseline" : "percentage overflow"})`
+        : `${label} change: ${pctChange}% (max increase: ${limit}%)`,
+    });
+  }
+  if (maxCostIncreaseUsd !== undefined) {
+    check({
+      metric: "costIncreaseUsd", passed: deltas.totalCostUsd <= maxCostIncreaseUsd,
+      baseline: base.totalCostUsd, current: curr.totalCostUsd, delta: deltas.totalCostUsd,
+      limit: maxCostIncreaseUsd,
+      message: `Total cost increased by $${deltas.totalCostUsd.toFixed(4)} (max allowed: $${maxCostIncreaseUsd.toFixed(4)})`,
+    });
+  }
+
+  const matching = diff.newFindings.filter(({ severity }) =>
+    gate === "info" || (gate === "warning" && severity !== "info") || (gate === "error" && severity === "error")
+  ).length;
+  const errors = deltas.findingsBySeverity.error;
+  const passed = gate === "off" || (!matching && errors <= 0);
+  if (policy.failOnNewFinding !== undefined || !passed) {
+    check({
+      metric: "newFindings", passed, baseline: 0, current: matching, delta: matching, limit: gate,
+      message: !matching && !passed
+        ? `Error finding count increased by ${errors}`
+        : `${matching} new finding(s) at severity >= ${gate}`,
+    });
+  }
+  const budgetPassed = breaches.length === 0;
+  const budget: ReportDiffBudgetResult = {
+    passed: budgetPassed,
+    breaches,
+    ...(maxScoreDrop !== undefined ? { maxScoreDrop } : {}),
+    ...(maxLatencyIncreasePct !== undefined ? { maxLatencyIncreasePct } : {}),
+    ...(maxTokenIncreasePct !== undefined ? { maxTokenIncreasePct } : {}),
+    ...(maxCostIncreaseUsd !== undefined ? { maxCostIncreaseUsd } : {}),
+    ...(policy.failOnNewFinding !== undefined ? { failOnNewFinding: gate } : {}),
+  };
+  return { budget, budgetPassed, budgetChecks };
+}
+
 function formatSignedDelta(value: number, digits = 4): string {
   const fixed = Number.isInteger(value) ? String(value) : value.toFixed(digits);
   return value > 0 ? `+${fixed}` : fixed;
@@ -690,7 +1238,6 @@ export function formatReportDiff(
         ? {
             schemaVersion: report.schemaVersion,
             hasRegression: report.hasRegression,
-            ...(report.budget !== undefined ? { budget: report.budget } : {}),
             baseline: report.baseline,
             current: report.current,
             deltas: report.deltas,
@@ -698,6 +1245,11 @@ export function formatReportDiff(
             regressions: report.regressions,
             newlyFailingCases: report.addedCases.filter((c) => !c.passed),
             newFindings: report.newFindings,
+            ...(report.budget !== undefined ? {
+              budget: report.budget,
+              budgetPassed: report.budgetPassed,
+              budgetChecks: report.budgetChecks,
+            } : {}),
           }
         : report;
     return `${JSON.stringify(payload, null, 2)}\n`;

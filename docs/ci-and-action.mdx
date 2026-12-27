@@ -50,6 +50,26 @@ jobs:
 
 The composite Action is published on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval) (`evalvcr/evalvcr@v0.6.0`).
 
+### Compare with a baseline report
+
+Use an Action revision containing baseline comparison. Download a trusted Report v1 artifact before the Action runs, or check in a baseline. Set these inputs under `with` for either a live run or an existing `report-file`.
+
+```yaml
+baseline-report: .evalvcr/baseline.json
+max-score-drop: "0.02"
+max-latency-increase-pct: "15"
+max-token-increase-pct: "5"
+max-cost-increase-usd: "0.05"
+fail-on-new-finding: warning
+fail-on: error
+```
+
+The comparison follows the [report diff policy](/cli). The example allows a score drop of 0.02, 15% more total duration, 5% more tokens and USD 0.05 more cost. Any increase from zero exceeds a percentage budget. New findings default to `warning` and accept `error`, `warning`, `info` or `off`. This setting is independent of `fail-on`, which still checks the current report for existing findings.
+
+The step summary and optional sticky PR comment show deltas and budget verdicts. `regression-detected` is `true` or `false` regardless of enforcement. `score-delta`, `token-delta` and `cost-delta-usd` are current minus baseline. With `fail-on: off` the Action only reports regressions. With `error` or `warning` a regression also fails the step after reporting.
+
+Leave `baseline-report` and all comparison inputs empty to skip the comparison and leave the four outputs empty. The baseline must be a readable Report v1 file in the workspace or runner temp directory. Invalid files, invalid limits or budgets without a baseline fail with exit code `2` even in report-only mode.
+
 ### Reusable Workflow
 
 For zero-boilerplate strict replay in pull requests with read-only permissions (`contents: read` only, safe on fork PRs), call the reusable workflow directly. By default (`package-manager: auto`), it detects `pnpm-lock.yaml`, `package-lock.json`, or `yarn.lock` and installs your repository's dependencies before running `evalvcr` (set `package-manager: none` to skip installation or when passing `report-file`):

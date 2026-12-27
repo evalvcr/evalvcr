@@ -83,11 +83,11 @@ python -m evalvcr scrub .evalvcr/cassettes/demo.evalvcr.json --write
 python -m evalvcr export report.json --format sarif --output evalvcr.sarif
 python -m evalvcr init ./my-eval --ci
 python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty --compact
-python -m evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-cost-increase-usd 0.05 --fail-on-new-finding warning
+python -m evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-latency-increase-pct 15 --max-token-increase-pct 5 --max-cost-increase-usd 0.05 --fail-on-new-finding warning
 python -m evalvcr mcp --root .
 ```
 
-- `python -m evalvcr diff` compares both `evalvcr.cassette.v1` files (`evalvcr.diff.v1`) and `evalvcr.report.v1` files (`evalvcr.report-diff.v1`) with regression budget gates (`--max-score-drop`, `--max-cost-increase-usd`, `--fail-on-new-finding`), matching TypeScript 1:1.
+- `python -m evalvcr diff` compares both `evalvcr.cassette.v1` files (`evalvcr.diff.v1`) and `evalvcr.report.v1` files (`evalvcr.report-diff.v1`) with regression budget gates (`--max-score-drop`, `--max-latency-increase-pct`, `--max-token-increase-pct`, `--max-cost-increase-usd`, `--fail-on-new-finding`), matching TypeScript 1:1.
 - `python -m evalvcr verify [paths...] [--format pretty|json] [--json]` validates Cassette v1 and Report v1 schemas, scrubbing state, and canonical SHA-256 fingerprints read-only, exiting `1` on any failure.
 - `python -m evalvcr mcp [--root <dir>]` runs the zero-dependency read-only local MCP `stdio` server exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports` confined to `--root`.
 - The package exports all 24/24 scorers (14 quality/tool/budget scorers including `allowed_tools_only` and `forbidden_tools`, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`) plus sync/async interceptors (`wrap_client`, `wrap_google_genai`, `wrap_http_call`, `wrap_async_http_client` for `httpx.AsyncClient` streaming, `wrap_mcp_stdio`, and `wrap_mcp_http`). `--check` exits `1` when secrets or stale fingerprints remain.

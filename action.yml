@@ -35,6 +35,30 @@ inputs:
     description: "Optional path to an existing evalvcr.report.v1 JSON file. If provided, skips running evalvcr CLI."
     required: false
     default: ""
+  baseline-report:
+    description: "Optional path to a baseline evalvcr.report.v1 file in the workspace or runner temp."
+    required: false
+    default: ""
+  max-score-drop:
+    description: "Maximum average score drop from the baseline (0..1)."
+    required: false
+    default: ""
+  max-latency-increase-pct:
+    description: "Maximum percentage increase in total duration from the baseline."
+    required: false
+    default: ""
+  max-token-increase-pct:
+    description: "Maximum percentage increase in total tokens from the baseline."
+    required: false
+    default: ""
+  max-cost-increase-usd:
+    description: "Maximum increase in total cost (USD) from the baseline."
+    required: false
+    default: ""
+  fail-on-new-finding:
+    description: "Minimum severity for new findings against the baseline (error, warning, info, off). Defaults to warning."
+    required: false
+    default: ""
   sarif-file:
     description: "Output path for generated SARIF 2.1.0 file."
     required: false
@@ -70,6 +94,18 @@ outputs:
   findings-count:
     description: "Total number of security and integrity findings reported."
     value: ${{ steps.meta.outputs.findings-count }}
+  regression-detected:
+    description: "Whether the baseline comparison detected a regression. Empty without a baseline."
+    value: ${{ steps.meta.outputs.regression-detected }}
+  score-delta:
+    description: "Current average score minus baseline average score."
+    value: ${{ steps.meta.outputs.score-delta }}
+  token-delta:
+    description: "Current total tokens minus baseline total tokens."
+    value: ${{ steps.meta.outputs.token-delta }}
+  cost-delta-usd:
+    description: "Current total cost in USD minus baseline total cost in USD."
+    value: ${{ steps.meta.outputs.cost-delta-usd }}
   sarif-file:
     description: "Absolute path to the generated SARIF 2.1.0 file."
     value: ${{ steps.meta.outputs.sarif-file }}
@@ -191,6 +227,12 @@ runs:
         SARIF_FILE: ${{ inputs.sarif-file }}
         FAIL_ON: ${{ inputs.fail-on }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
+        INPUT_BASELINE_REPORT: ${{ inputs.baseline-report }}
+        INPUT_MAX_SCORE_DROP: ${{ inputs.max-score-drop }}
+        INPUT_MAX_LATENCY_INCREASE_PCT: ${{ inputs.max-latency-increase-pct }}
+        INPUT_MAX_TOKEN_INCREASE_PCT: ${{ inputs.max-token-increase-pct }}
+        INPUT_MAX_COST_INCREASE_USD: ${{ inputs.max-cost-increase-usd }}
+        INPUT_FAIL_ON_NEW_FINDING: ${{ inputs.fail-on-new-finding }}
       run: node "$GITHUB_ACTION_PATH/action/set-outputs.mjs"
 
     - name: Write GitHub Step Summary
@@ -199,6 +241,12 @@ runs:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         FAIL_ON: ${{ inputs.fail-on }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
+        INPUT_BASELINE_REPORT: ${{ inputs.baseline-report }}
+        INPUT_MAX_SCORE_DROP: ${{ inputs.max-score-drop }}
+        INPUT_MAX_LATENCY_INCREASE_PCT: ${{ inputs.max-latency-increase-pct }}
+        INPUT_MAX_TOKEN_INCREASE_PCT: ${{ inputs.max-token-increase-pct }}
+        INPUT_MAX_COST_INCREASE_USD: ${{ inputs.max-cost-increase-usd }}
+        INPUT_FAIL_ON_NEW_FINDING: ${{ inputs.fail-on-new-finding }}
       run: node "$GITHUB_ACTION_PATH/action/write-summary.mjs"
 
     - name: Post or update sticky PR comment
@@ -209,6 +257,12 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         FAIL_ON: ${{ inputs.fail-on }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
+        INPUT_BASELINE_REPORT: ${{ inputs.baseline-report }}
+        INPUT_MAX_SCORE_DROP: ${{ inputs.max-score-drop }}
+        INPUT_MAX_LATENCY_INCREASE_PCT: ${{ inputs.max-latency-increase-pct }}
+        INPUT_MAX_TOKEN_INCREASE_PCT: ${{ inputs.max-token-increase-pct }}
+        INPUT_MAX_COST_INCREASE_USD: ${{ inputs.max-cost-increase-usd }}
+        INPUT_FAIL_ON_NEW_FINDING: ${{ inputs.fail-on-new-finding }}
       run: node "$GITHUB_ACTION_PATH/action/pr-comment.mjs"
 
     - name: Enforce fail-on threshold
@@ -217,4 +271,10 @@ runs:
         REPORT_JSON: ${{ steps.run.outputs.report-json }}
         FAIL_ON: ${{ inputs.fail-on }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
+        INPUT_BASELINE_REPORT: ${{ inputs.baseline-report }}
+        INPUT_MAX_SCORE_DROP: ${{ inputs.max-score-drop }}
+        INPUT_MAX_LATENCY_INCREASE_PCT: ${{ inputs.max-latency-increase-pct }}
+        INPUT_MAX_TOKEN_INCREASE_PCT: ${{ inputs.max-token-increase-pct }}
+        INPUT_MAX_COST_INCREASE_USD: ${{ inputs.max-cost-increase-usd }}
+        INPUT_FAIL_ON_NEW_FINDING: ${{ inputs.fail-on-new-finding }}
       run: node "$GITHUB_ACTION_PATH/action/enforce-threshold.mjs"

@@ -101,11 +101,12 @@ python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --write
 python -m evalvcr export report.json --format sarif --output evalvcr.sarif
 python -m evalvcr init ./my-eval --ci
 python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty --compact
-python -m evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-cost-increase-usd 0.05 --fail-on-new-finding warning
+python -m evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-latency-increase-pct 15 --max-token-increase-pct 5 --max-cost-increase-usd 0.05 --fail-on-new-finding warning
 python -m evalvcr mcp --root .
 ```
 
-- `python -m evalvcr diff` compares both `evalvcr.cassette.v1` files (`evalvcr.diff.v1`) and `evalvcr.report.v1` files (`evalvcr.report-diff.v1`) with regression budget gates (`--max-score-drop <0..1>`, `--max-cost-increase-usd <num>`, `--fail-on-new-finding <error|warning|info|off>`), matching TypeScript 1:1.
+- `python -m evalvcr diff` compares both `evalvcr.cassette.v1` files (`evalvcr.diff.v1`) and `evalvcr.report.v1` files (`evalvcr.report-diff.v1`) with regression budget gates (`--max-score-drop <0..1>`, `--max-latency-increase-pct <num>`, `--max-token-increase-pct <num>`, `--max-cost-increase-usd <num>`, `--fail-on-new-finding <error|warning|info|off>`), matching TypeScript 1:1.
+- Use `diff_reports(baseline, current, max_latency_increase_pct=15, max_token_increase_pct=5)` or `evaluate_report_regression_budgets` for the same policy in Python. The [CLI reference](/cli) describes how `budgetPassed`, `budgetChecks` and zero baselines work.
 - `python -m evalvcr verify [paths...] [--format pretty|json] [--json]` performs read-only validation of `evalvcr.cassette.v1` and `evalvcr.report.v1` artifacts (schema validity, scrubbing state, canonical SHA-256 fingerprints, and finding evidence), exiting `1` on any failure without modifying disk.
 - `python -m evalvcr mcp [--root <dir>]` starts the zero-dependency read-only MCP stdio server exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports` confined to `--root` (defaults to the current working directory; see the [Privacy Policy](/privacy)).
 - `diff_cassettes` is the same cassette comparison as `evalvcr diff` and returns an `evalvcr.diff.v1` report. The Python package exports all 24/24 scorers (14 quality/tool/budget scorers including `allowed_tools_only` and `forbidden_tools`, 9 security/integrity guards including `ssrf_url_guard`, and cached `llm_judge`) in snake_case. `python -m evalvcr scrub <path> --check` exits `1` when secrets or stale fingerprints remain.

@@ -26,7 +26,9 @@ from evalvcr.cassette import (  # noqa: E402
     validate_cassette_v1,
     validate_report_v1,
 )
-from evalvcr.diff import diff_cassettes, format_cassette_diff  # noqa: E402
+from evalvcr.diff import (  # noqa: E402
+    diff_cassettes, diff_reports, format_cassette_diff, format_report_diff,
+)
 from evalvcr.faults import create_seeded_rng  # noqa: E402
 from evalvcr.normalizers import (  # noqa: E402
     apply_request_normalizers,
@@ -201,6 +203,36 @@ class TestInterop(unittest.TestCase):
                 self.assertTrue(ts_res["vcValid"])
                 self.assertTrue(ts_res["vrValid"])
                 self.assertEqual(ts_res["replayedText"], "pong")
+
+    def test_report_budget_diff_matches_typescript_bytes(self) -> None:
+        baseline = REPO_ROOT / "packages/core/test/fixtures/junit/report.json"
+        before = json.loads(baseline.read_text(encoding="utf-8"))
+        after = copy.deepcopy(before)
+        after["summary"].update(averageScore=0.47, totalDurationMs=1170, totalTokens=1)
+        after["suites"][0]["cases"][0]["averageScore"] = 0.01
+        after["findings"].append(after["findings"][0])
+        report = diff_reports(
+            before, after, max_score_drop=0.02, max_latency_increase_pct=10,
+            max_token_increase_pct=0, fail_on_new_finding="info",
+        )
+        self.assertEqual(len(report["budget"]["breaches"]), 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            actual = Path(tmp) / "actual.json"
+            actual.write_text(json.dumps(after), encoding="utf-8")
+            for fmt in ("pretty", "markdown", "json"):
+                for compact in (True, False):
+                    with self.subTest(fmt=fmt, compact=compact):
+                        args = [
+                            "node", TS_CLI_JS, "diff", baseline, actual, "--format", fmt,
+                            "--max-score-drop", "0.02", "--max-latency-increase-pct", "10",
+                            "--max-token-increase-pct", "0", "--fail-on-new-finding", "info",
+                        ]
+                        if compact:
+                            args.append("--compact")
+                        ts = subprocess.run(args, capture_output=True)
+                        self.assertEqual(ts.returncode, 1, ts.stderr)
+                        rendered = format_report_diff(report, fmt, compact=compact)
+                        self.assertEqual(rendered.encode("utf-8"), ts.stdout)
 
     def test_compact_cassette_diff_matches_typescript_bytes(self) -> None:
         self.assertTrue(TS_CLI_JS.exists(), "Run pnpm build before interop tests")

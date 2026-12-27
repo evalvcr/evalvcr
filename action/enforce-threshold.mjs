@@ -3,7 +3,7 @@
 // action/enforce-threshold.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | enforces fail-on threshold against evalvcr.report.v1
 
-import { readReportFile, shouldFail } from "./lib.mjs";
+import { compareBaseline, readReportFile, shouldFail } from "./lib.mjs";
 
 function main() {
   try {
@@ -17,6 +17,7 @@ function main() {
     const report = readReportFile(reportPath);
     const decision = shouldFail(report, failOn, {
       threshold: process.env.INPUT_THRESHOLD,
+      comparison: compareBaseline(report),
     });
 
     if (decision.fail) {

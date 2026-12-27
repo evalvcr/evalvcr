@@ -423,6 +423,9 @@ test("pr-comment.mjs posts sticky comment against GITHUB_API_URL in subprocess",
       const child = spawn(process.execPath, [join(ACTION_DIR, "pr-comment.mjs")], {
         env: {
           ...process.env,
+          GITHUB_WORKSPACE: dir,
+          INPUT_BASELINE_REPORT: reportPath,
+          INPUT_MAX_LATENCY_INCREASE_PCT: "0",
           REPORT_JSON: reportPath,
           GITHUB_EVENT_NAME: "pull_request",
           GITHUB_EVENT_PATH: eventPath,
@@ -451,6 +454,10 @@ test("pr-comment.mjs posts sticky comment against GITHUB_API_URL in subprocess",
     assert.equal(seen.length, 2);
     assert.equal(seen[0].method, "GET");
     assert.equal(seen[1].method, "POST");
+    const comment = JSON.parse(seen[1].body).body;
+    assert.ok(comment.includes(PR_COMMENT_MARKER));
+    assert.match(comment, /Baseline vs Current Delta/);
+    assert.match(comment, /Latency increase.*PASS/);
     assert.ok(seen[1].url.endsWith("/repos/evalvcr/evalvcr/issues/42/comments"));
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
@@ -1360,4 +1367,85 @@ test("reportToSarif emits cassette-drift and cassette-miss results and scrubs se
       rmSync(cwd, { recursive: true, force: true });
     }
   }
+});
+
+test("baseline deltas, failed gates and report-only enforcement agree across steps", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-baseline-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const base = makeSampleReport();
+  const current = makeSampleReport();
+  base.summary.totalTokens = 0;
+  Object.assign(current.summary, { averageScore: 0.825, totalDurationMs: 63, totalCostUsd: 0.0032 });
+  const issue = { severity: "warning", ruleId: "example", message: "test", remediation: "check" };
+  base.findings = [issue];
+  current.findings = [issue, issue];
+  const env = {
+    ...process.env,
+    REPORT_JSON: join(dir, "report.json"),
+    GITHUB_WORKSPACE: dir,
+    INPUT_BASELINE_REPORT: join(dir, "base file.json"),
+    INPUT_MAX_SCORE_DROP: "0.1",
+    INPUT_MAX_LATENCY_INCREASE_PCT: "50",
+    INPUT_MAX_TOKEN_INCREASE_PCT: "100",
+    INPUT_MAX_COST_INCREASE_USD: "0.002",
+    INPUT_FAIL_ON_NEW_FINDING: "error",
+    FAIL_ON: "error",
+    GITHUB_OUTPUT: join(dir, "output"),
+    GITHUB_STEP_SUMMARY: join(dir, "summary"),
+  };
+  writeFileSync(env.REPORT_JSON, JSON.stringify(current));
+  writeFileSync(env.INPUT_BASELINE_REPORT, JSON.stringify(base));
+  const run = (script) => spawnSync(process.execPath, [join(ACTION_DIR, script)], { env, encoding: "utf8" });
+  assert.equal(run("set-outputs.mjs").status, 0);
+  const outputs = readFileSync(env.GITHUB_OUTPUT, "utf8");
+  for (const line of ["status=failed", "regression-detected=true", "score-delta=-0.1",
+    "token-delta=120", "cost-delta-usd=0.002"]) {
+    assert.ok(outputs.split("\n").includes(line), outputs);
+  }
+  assert.equal(run("write-summary.mjs").status, 0);
+  const summary = readFileSync(env.GITHUB_STEP_SUMMARY, "utf8");
+  assert.match(summary, /Baseline vs Current Delta/);
+  assert.match(summary, /zero baseline/);
+  assert.match(summary, /Latency.*PASS/);
+  assert.match(summary, /Token.*FAIL/);
+  assert.equal(run("enforce-threshold.mjs").status, 1);
+  env.FAIL_ON = "off";
+  assert.equal(run("enforce-threshold.mjs").status, 0);
+  env.FAIL_ON = "error";
+  base.summary.totalTokens = 60;
+  writeFileSync(env.INPUT_BASELINE_REPORT, JSON.stringify(base));
+  assert.equal(run("enforce-threshold.mjs").status, 0);
+  env.INPUT_FAIL_ON_NEW_FINDING = "warning";
+  assert.equal(run("enforce-threshold.mjs").status, 1);
+});
+
+test("invalid baselines and budgets fail closed without echoing untrusted inputs", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "evalvcr-invalid-baseline-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const report = join(dir, "report.json");
+  const path = join(dir, "private-value.json");
+  writeFileSync(report, JSON.stringify(makeSampleReport()));
+  const check = (overrides = {}) => {
+    const result = spawnSync(process.execPath, [join(ACTION_DIR, "set-outputs.mjs")], {
+      env: { ...process.env, GITHUB_WORKSPACE: dir, REPORT_JSON: report, INPUT_BASELINE_REPORT: path, ...overrides },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 2, result.stdout);
+    assert.doesNotMatch(result.stderr, /private-value|at main/);
+    assert.match(result.stderr, /baseline-report|max-|fail-on-new-finding/);
+  };
+  check();
+  writeFileSync(path, "private-value");
+  check();
+  writeFileSync(path, JSON.stringify(makeSampleReport({ summary: {} })));
+  check();
+  writeFileSync(path, JSON.stringify(makeSampleReport()));
+  for (const value of ["-1", "NaN", "Infinity", "0x10", "private-value", " "]) {
+    check({ INPUT_MAX_TOKEN_INCREASE_PCT: value });
+  }
+  check({ INPUT_MAX_LATENCY_INCREASE_PCT: "1e999" });
+  check({ INPUT_MAX_SCORE_DROP: "1.1" });
+  check({ INPUT_MAX_COST_INCREASE_USD: "-1" });
+  check({ INPUT_FAIL_ON_NEW_FINDING: "private-value" });
+  check({ INPUT_BASELINE_REPORT: "", INPUT_MAX_SCORE_DROP: "0" });
 });

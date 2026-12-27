@@ -3,9 +3,9 @@
 // action/lib.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | shared GitHub Action helpers for evalvcr
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 function resolveRealpathOrParent(targetPath) {
   const abs = resolve(targetPath);
@@ -711,10 +711,203 @@ function isThresholdBreached(report, threshold) {
   return avgScore < threshold;
 }
 
+function roundDelta(value) {
+  if (Math.abs(value) >= Number.MAX_SAFE_INTEGER / 1_000_000) return value;
+  return Math.round(value * 1_000_000) / 1_000_000 || 0;
+}
+
+function validateComparisonReport(report) {
+  const metrics = [
+    "suitesTotal", "suitesPassed", "casesTotal", "casesPassed", "casesFailed",
+    "trialsTotal", "averageScore", "passRate", "totalDurationMs", "totalTokens",
+    "totalCostUsd", "findingsCount",
+  ];
+  if (
+    typeof report.runId !== "string" || !report.runId || typeof report.createdAt !== "string" ||
+    !VALID_MODES.has(report.mode) || ![0, 1, 2].includes(report.exitCode) ||
+    !["python", "typescript"].includes(report.runtime?.language) ||
+    typeof report.runtime?.version !== "string" || !Number.isFinite(report.threshold) ||
+    !Number.isFinite(report.durationMs) || report.durationMs < 0 ||
+    !isPlainObject(report.summary.findingsBySeverity) ||
+    metrics.some((key) => !Number.isFinite(report.summary[key]) || report.summary[key] < 0) ||
+    report.summary.averageScore > 1 || report.summary.passRate > 1 ||
+    report.suites.some((suite) => !Array.isArray(suite.cases) || suite.cases.some((item) =>
+      !isPlainObject(item) || typeof item.passed !== "boolean" || !Number.isFinite(item.averageScore)))
+  ) {
+    throw new Error("Invalid Report v1 data for baseline comparison");
+  }
+}
+
+function readBaseline(path, env) {
+  try {
+    if (hasAsciiControlChar(path) || /^(?:\\\\|\/\/)/.test(path)) {
+      throw new Error("Invalid path");
+    }
+    const real = realpathSync(path);
+    const roots = [env.GITHUB_WORKSPACE, env.RUNNER_TEMP].filter(Boolean);
+    if (roots.length && !roots.some((root) => {
+      const rel = relative(realpathSync(root), real);
+      return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
+    })) {
+      throw new Error("Path outside workspace or runner temp");
+    }
+    if (!statSync(real).isFile()) throw new Error("Expected a file");
+    const report = parseReport(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(real)));
+    validateComparisonReport(report);
+    return report;
+  } catch {
+    // Paths, JSON parser errors and invalid values may contain untrusted data.
+    throw new Error("Invalid baseline-report: expected a readable evalvcr.report.v1 file in the workspace or runner temp");
+  }
+}
+
+function indexCases(report) {
+  const cases = new Map();
+  const seen = new Map();
+  report.suites.forEach((suite, s) => {
+    const suiteId = suite.id || suite.name || `suite-${s}`;
+    suite.cases.forEach((item, i) => {
+      const key = JSON.stringify([suiteId, item.id || item.name || `case-${i}`]);
+      const occurrence = seen.get(key) ?? 0;
+      seen.set(key, occurrence + 1);
+      cases.set(`${key}#${occurrence}`, item);
+    });
+  });
+  return cases;
+}
+
+function countNewFindings(base, current, gate) {
+  if (gate === "off") return 0;
+  const counts = new Map();
+  const key = (f) => JSON.stringify([
+    f.ruleId ?? "evalvcr/finding", f.severity ?? "info", f.file ?? "",
+    f.suite ?? "", f.caseName ?? "", f.message ?? "",
+  ].map(scrubSarifText));
+  for (const f of base.findings) {
+    const id = key(f);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  let added = 0;
+  for (const f of current.findings) {
+    if (severityRank(f.severity) < severityRank(gate)) continue;
+    const id = key(f);
+    const remaining = counts.get(id) ?? 0;
+    if (remaining) counts.set(id, remaining - 1);
+    else added++;
+  }
+  return added;
+}
+
+export function compareBaseline(report, env = process.env) {
+  const path = env.INPUT_BASELINE_REPORT;
+  const checks = [];
+  function limit(name) {
+    const raw = env[`INPUT_${name.toUpperCase().replaceAll("-", "_")}`];
+    if (raw === undefined || raw === "") return undefined;
+    const value = Number(raw);
+    if (!DECIMAL_NUMBER_RE.test(raw.trim()) || !Number.isFinite(value) ||
+        value < 0 || (name === "max-score-drop" && value > 1)) {
+      throw new Error(`Invalid ${name}: expected a finite non-negative number${name === "max-score-drop" ? " in 0..1" : ""}`);
+    }
+    return value;
+  }
+  const score = limit("max-score-drop");
+  const latency = limit("max-latency-increase-pct");
+  const tokens = limit("max-token-increase-pct");
+  const cost = limit("max-cost-increase-usd");
+  const gate = env.INPUT_FAIL_ON_NEW_FINDING?.toLowerCase() || "warning";
+  if (!["error", "warning", "info", "off"].includes(gate)) {
+    throw new Error("Invalid fail-on-new-finding: expected error, warning, info or off");
+  }
+  const configured = [score, latency, tokens, cost].some((n) => n !== undefined)
+    || Boolean(env.INPUT_FAIL_ON_NEW_FINDING);
+  if (!path) {
+    if (configured) throw new Error("Regression budgets require baseline-report");
+    return undefined;
+  }
+  const baseline = readBaseline(path, env);
+  validateComparisonReport(report);
+  const base = baseline.summary;
+  const curr = report.summary;
+  const deltas = {};
+  for (const key of ["averageScore", "passRate", "totalDurationMs", "totalTokens", "totalCostUsd"]) {
+    deltas[key] = roundDelta(curr[key] - base[key]);
+  }
+  const before = indexCases(baseline);
+  let regressed = 0;
+  let newlyFailed = 0;
+  for (const [key, item] of indexCases(report)) {
+    const previous = before.get(key);
+    if (!item.passed && (!previous || previous.passed)) newlyFailed++;
+    if (previous && ((previous.passed && !item.passed) ||
+        roundDelta(item.averageScore - previous.averageScore) < 0)) regressed++;
+  }
+
+  if (score !== undefined) {
+    const drop = roundDelta(base.averageScore - curr.averageScore);
+    checks.push(["Score drop", drop, score, drop <= score]);
+  }
+  for (const [label, key, max] of [
+    ["Latency increase", "totalDurationMs", latency],
+    ["Token increase", "totalTokens", tokens],
+  ]) {
+    if (max === undefined) continue;
+    const pct = base[key] === 0
+      ? (curr[key] === 0 ? 0 : null)
+      : roundDelta(((curr[key] - base[key]) / base[key]) * 100);
+    const display = pct === null ? "Unbounded (zero baseline)" : Number.isFinite(pct) ? `${pct}%` : "Unbounded";
+    checks.push([label, display, `${max}%`, pct !== null && pct <= max]);
+  }
+  if (cost !== undefined) {
+    checks.push(["Cost increase (USD)", deltas.totalCostUsd, cost, deltas.totalCostUsd <= cost]);
+  }
+  const findings = countNewFindings(baseline, report, gate);
+  const errorDelta = deriveFindingsBySeverity(report).error - deriveFindingsBySeverity(baseline).error;
+  const findingsFailed = gate !== "off" && (findings > 0 || errorDelta > 0);
+  if (env.INPUT_FAIL_ON_NEW_FINDING || findingsFailed) {
+    checks.push(["New findings", findings, gate, !findingsFailed]);
+  }
+
+  const rank = { passed: 0, failed: 1, error: 2 };
+  const statusWorse = rank[report.status] > rank[baseline.status];
+  const defaultRegression = score === undefined
+    ? statusWorse || deltas.averageScore < 0 || deltas.passRate < 0 || regressed > 0
+    : statusWorse && report.status === "error";
+  const failed = defaultRegression || (configured && newlyFailed > 0) ||
+    checks.some(([, , , passed]) => !passed);
+  return { base, deltas, checks, regressed, newlyFailed, failed };
+}
+
+function renderComparison(summary, comparison) {
+  const { base, deltas, checks, regressed, newlyFailed, failed } = comparison;
+  const row = (cells) => `| ${cells.map(escapeCell).join(" | ")} |`;
+  const lines = [
+    "", "### Baseline vs Current Delta", "",
+    "| Metric | Baseline | Current | Delta |", "| :--- | ---: | ---: | ---: |",
+  ];
+  for (const [label, key] of [
+    ["Average score", "averageScore"], ["Pass rate", "passRate"],
+    ["Duration (ms)", "totalDurationMs"], ["Tokens", "totalTokens"], ["Cost (USD)", "totalCostUsd"],
+  ]) {
+    const delta = deltas[key];
+    lines.push(row([label, base[key], summary[key], delta > 0 ? `+${delta}` : delta]));
+  }
+  lines.push(row(["Regressed cases", "—", regressed, "—"]));
+  lines.push(row(["Newly failing cases", "—", newlyFailed, "—"]));
+  if (checks.length) {
+    lines.push("", "| Budget | Change | Limit | Result |", "| :--- | ---: | ---: | :--- |");
+    for (const [label, value, max, passed] of checks) {
+      lines.push(row([label, value, max, passed ? "PASS" : "FAIL"]));
+    }
+  }
+  lines.push("", failed ? "**Regression detected**" : "**No regression detected**");
+  return lines;
+}
+
 export function computeOutputs(report, sarifFile = "", options = {}) {
   const failOn = options.failOn ?? "off";
   const reportFile = options.reportFile ?? "";
-  const status = effectiveStatus(report, failOn, { threshold: options.threshold });
+  const status = effectiveStatus(report, failOn, options);
   const score = finiteNumber(report?.summary?.averageScore, 0);
   const findingsCount = Array.isArray(report?.findings)
     ? report.findings.filter(isPlainObject).length
@@ -727,6 +920,12 @@ export function computeOutputs(report, sarifFile = "", options = {}) {
     "findings-count": String(findingsCount),
     "sarif-file": String(sarifFile || ""),
     "report-file": String(reportFile || ""),
+    ...(options.comparison && {
+      "regression-detected": String(options.comparison.failed),
+      "score-delta": String(options.comparison.deltas.averageScore),
+      "token-delta": String(options.comparison.deltas.totalTokens),
+      "cost-delta-usd": String(options.comparison.deltas.totalCostUsd),
+    }),
   };
 }
 
@@ -817,6 +1016,7 @@ export function renderMarkdownSummary(report, options = {}) {
   const thresholdOverride = normalizeThreshold(options.threshold);
   const status = effectiveStatus(report, options.failOn ?? "off", {
     threshold: thresholdOverride,
+    comparison: options.comparison,
   });
   const s = isPlainObject(report?.summary) ? report.summary : {};
   const bySev = deriveFindingsBySeverity(report);
@@ -854,6 +1054,8 @@ export function renderMarkdownSummary(report, options = {}) {
   lines.push(
     `| Findings (E / W / I) | ${finiteNumber(bySev.error, 0)} / ${finiteNumber(bySev.warning, 0)} / ${finiteNumber(bySev.info, 0)} |`
   );
+
+  if (options.comparison) lines.push(...renderComparison(s, options.comparison));
 
   const suites = Array.isArray(report?.suites)
     ? report.suites.filter(isPlainObject)
@@ -1051,6 +1253,9 @@ export function shouldFail(report, failOnInput = "off", options = {}) {
     };
   }
 
+  if (options.comparison?.failed) {
+    return { fail: true, reason: "Report regression detected against baseline-report" };
+  }
   return {
     fail: false,
     reason: `All suites passed within fail-on=${failOn}`,
@@ -1064,7 +1269,7 @@ export function effectiveStatus(report, failOnInput = "off", options = {}) {
   if (
     report?.status === "failed" ||
     isThresholdBreached(report, threshold) ||
-    shouldFail(report, failOn, { threshold }).fail
+    shouldFail(report, failOn, options).fail
   ) {
     return "failed";
   }

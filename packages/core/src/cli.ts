@@ -9,17 +9,14 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   diffCassettes,
+  diffReports,
+  type ReportDiffBudgetOptions,
   formatCassetteDiff,
   formatReportDiff,
   type CassetteDiffFormat,
 } from "./diff.js";
 import { initProject } from "./init.js";
-import {
-  diffReports,
-  startMcpStdioServer,
-  type ReportDiffBudgetOptions,
-  type ReportDiffFindingGate,
-} from "./mcp-server.js";
+import { startMcpStdioServer } from "./mcp-server.js";
 import { migrateEvalite } from "./migrate-evalite.js";
 import { formatReport, type ReportFormat } from "./reporters/index.js";
 import { EvalVCRInputError, runEvals, startEvalWatch } from "./runner.js";
@@ -59,7 +56,7 @@ Usage:
   evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr]
   evalvcr mcp [--root <dir>]
   evalvcr inspect <file.json> [--format pretty|json] [--json] [--output <file>]
-  evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--max-score-drop <0..1>] [--max-cost-increase-usd <num>] [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
+  evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--max-score-drop <0..1>] [--max-latency-increase-pct <num>] [--max-token-increase-pct <num>] [--max-cost-increase-usd <num>] [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
   evalvcr scrub <cassette.json> [--write]
   evalvcr scrub <path...> [--check] [--format pretty|json]
   evalvcr verify [paths...] [--format pretty|json|sarif] [--json] [--output <file>]
@@ -83,6 +80,8 @@ Options:
   --compact                     Show only totals and regressed, newly failing, or drifted cases (diff)
   --ignore-response             Compare request envelopes & fingerprints only (diff cassettes)
   --max-score-drop <num>        Max allowed averageScore drop 0..1 before failing (diff reports)
+  --max-latency-increase-pct <num>  Maximum total duration increase (%) for report diffs
+  --max-token-increase-pct <num>    Maximum total token increase (%) for report diffs
   --max-cost-increase-usd <num> Max allowed totalCostUsd increase >= 0 before failing (diff reports)
   --fail-on-new-finding <lvl>   New finding gate: error | warning | info | off (diff reports)
   --max-bytes <n>               Max cassette file size in bytes (doctor, default: 524288)
@@ -135,6 +134,8 @@ const ALL_VALUE_FLAGS = new Set([
   "filter",
   "root",
   "max-score-drop",
+  "max-latency-increase-pct",
+  "max-token-increase-pct",
   "max-cost-increase-usd",
   "fail-on-new-finding",
   "max-bytes",
@@ -184,6 +185,8 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
     "compact",
     "ignore-response",
     "max-score-drop",
+    "max-latency-increase-pct",
+    "max-token-increase-pct",
     "max-cost-increase-usd",
     "fail-on-new-finding",
     "output",
@@ -748,45 +751,31 @@ function handleDiff(
     );
   }
   const compact = flags.get("compact") === true;
-  const maxScoreDropRaw = getStringFlag(flags, "max-score-drop");
-  const maxCostIncreaseRaw = getStringFlag(flags, "max-cost-increase-usd");
-  const failOnNewFindingRaw = getStringFlag(flags, "fail-on-new-finding");
-  const hasBudgetFlags =
-    maxScoreDropRaw !== undefined ||
-    maxCostIncreaseRaw !== undefined ||
-    failOnNewFindingRaw !== undefined;
-
-  let budgetOptions: ReportDiffBudgetOptions | undefined;
-  if (hasBudgetFlags) {
-    budgetOptions = {};
-    if (maxScoreDropRaw !== undefined) {
-      const val = Number(maxScoreDropRaw);
-      if (maxScoreDropRaw.trim().length === 0 || !Number.isFinite(val) || val < 0 || val > 1) {
-        throw new EvalVCRInputError(
-          `Invalid --max-score-drop "${maxScoreDropRaw}". Expected finite number in 0..1.`
-        );
-      }
-      budgetOptions.maxScoreDrop = val;
+  const budgetOptions: ReportDiffBudgetOptions = {};
+  for (const [flag, key] of [
+    ["max-score-drop", "maxScoreDrop"],
+    ["max-latency-increase-pct", "maxLatencyIncreasePct"],
+    ["max-token-increase-pct", "maxTokenIncreasePct"],
+    ["max-cost-increase-usd", "maxCostIncreaseUsd"],
+  ] as const) {
+    const raw = getStringFlag(flags, flag);
+    if (raw === undefined) continue;
+    const value = Number(raw);
+    const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+    if (!decimal.test(raw.trim()) || !Number.isFinite(value) || value < 0 || (key === "maxScoreDrop" && value > 1)) {
+      const bounds = key === "maxScoreDrop" ? "in 0..1" : ">= 0";
+      throw new EvalVCRInputError(`Invalid --${flag}. Expected finite number ${bounds}.`);
     }
-    if (maxCostIncreaseRaw !== undefined) {
-      const val = Number(maxCostIncreaseRaw);
-      if (maxCostIncreaseRaw.trim().length === 0 || !Number.isFinite(val) || val < 0) {
-        throw new EvalVCRInputError(
-          `Invalid --max-cost-increase-usd "${maxCostIncreaseRaw}". Expected finite number >= 0.`
-        );
-      }
-      budgetOptions.maxCostIncreaseUsd = val;
-    }
-    if (failOnNewFindingRaw !== undefined) {
-      const lvl = failOnNewFindingRaw.toLowerCase();
-      if (lvl !== "error" && lvl !== "warning" && lvl !== "info" && lvl !== "off") {
-        throw new EvalVCRInputError(
-          `Invalid --fail-on-new-finding "${failOnNewFindingRaw}". Expected error|warning|info|off.`
-        );
-      }
-      budgetOptions.failOnNewFinding = lvl as ReportDiffFindingGate;
-    }
+    budgetOptions[key] = value;
   }
+  const gate = getStringFlag(flags, "fail-on-new-finding")?.toLowerCase();
+  if (gate !== undefined) {
+    if (gate !== "error" && gate !== "warning" && gate !== "info" && gate !== "off") {
+      throw new EvalVCRInputError("Invalid --fail-on-new-finding. Expected error|warning|info|off.");
+    }
+    budgetOptions.failOnNewFinding = gate;
+  }
+  const hasBudgetFlags = Object.keys(budgetOptions).length > 0;
 
   const baselineParsed = readJsonFileStrict(baselinePath);
   const actualParsed = readJsonFileStrict(actualPath);
@@ -796,7 +785,7 @@ function handleDiff(
   if (baselineCassette.valid && actualCassette.valid) {
     if (hasBudgetFlags) {
       throw new EvalVCRInputError(
-        "Regression budget flags (--max-score-drop, --max-cost-increase-usd, --fail-on-new-finding) apply only to Report v1 diffs."
+        "Regression budget flags apply only to Report v1 diffs."
       );
     }
     const diffReport = diffCassettes(baselineCassette.data, actualCassette.data, {

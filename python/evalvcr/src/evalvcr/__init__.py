@@ -126,6 +126,8 @@ from evalvcr.normalizers import (
 )
 from evalvcr.diff import (
     diff_cassettes,
+    diff_reports,
+    evaluate_report_regression_budgets,
     format_cassette_diff,
     format_cassette_diff_markdown,
     format_cassette_diff_pretty,
@@ -142,7 +144,6 @@ from evalvcr.mcp_server import (
     McpServer,
     McpToolExecutionError,
     create_mcp_server,
-    diff_reports,
     run_mcp_stdio_server,
 )
 from evalvcr.verify import (
@@ -173,6 +174,7 @@ __all__ = [
     "McpServer",
     "create_mcp_server",
     "diff_reports",
+    "evaluate_report_regression_budgets",
     "run_mcp_stdio_server",
     "discover_verify_targets",
     "verify_artifact_file",

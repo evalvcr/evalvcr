@@ -1,7 +1,7 @@
 # Copyright (c) 2026 evalvcr contributors
 # SPDX-License-Identifier: MIT
 # python/evalvcr/src/evalvcr/diff.py
-# language: Python >= 3.10 | zero external deps | deterministic Cassette v1 diff & formatters
+# language: Python >= 3.10 | zero external deps | deterministic Cassette v1 and Report v1 diff & formatters
 
 from __future__ import annotations
 
@@ -418,10 +418,490 @@ def format_cassette_diff(
     return format_cassette_diff_pretty(report, compact=compact)
 
 
+def _ordinal_key(value: str) -> bytes:
+    """Match JavaScript UTF-16 code unit ordering."""
+    return value.encode("utf-16-be", errors="surrogatepass")
+
+
+def _round_delta(value: float) -> int | float:
+    if abs(value) >= (2**53 - 1) / 1_000_000:
+        return value
+    scaled = value * 1_000_000
+    lower = math.floor(scaled)
+    rounded = (lower + (scaled - lower >= 0.5)) / 1_000_000
+    if not rounded:
+        return 0
+    if rounded.is_integer():
+        return int(rounded)
+    return rounded
+
+
+def _status_severity_rank(status: str) -> int:
+    if status == "passed":
+        return 0
+    if status == "failed":
+        return 1
+    return 2
+
+
+def _severity_count(report: dict[str, Any], sev: str) -> int | float:
+    summary = report.get("summary")
+    by_sev = summary.get("findingsBySeverity") if isinstance(summary, dict) else None
+    if isinstance(by_sev, dict):
+        val = by_sev.get(sev)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+            return val
+    findings = report.get("findings")
+    if isinstance(findings, list):
+        return sum(1 for f in findings if isinstance(f, dict) and f.get("severity") == sev)
+    return 0
+
+
+def _index_report_cases(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    suites = report.get("suites")
+    if not isinstance(suites, list):
+        return out
+    for s_idx, suite in enumerate(suites):
+        if not isinstance(suite, dict):
+            continue
+        raw_sid = suite.get("id")
+        raw_sname = suite.get("name")
+        if isinstance(raw_sid, str) and len(raw_sid) > 0:
+            suite_id = raw_sid
+        elif isinstance(raw_sname, str) and len(raw_sname) > 0:
+            suite_id = raw_sname
+        else:
+            suite_id = f"suite-{s_idx}"
+        suite_display = scrub_text(
+            raw_sname if isinstance(raw_sname, str) and len(raw_sname) > 0 else suite_id
+        )
+        cases = suite.get("cases")
+        if not isinstance(cases, list):
+            continue
+        for c_idx, tc in enumerate(cases):
+            if not isinstance(tc, dict):
+                continue
+            raw_cid = tc.get("id")
+            raw_cname = tc.get("name")
+            if isinstance(raw_cid, str) and len(raw_cid) > 0:
+                case_id = raw_cid
+            elif isinstance(raw_cname, str) and len(raw_cname) > 0:
+                case_id = raw_cname
+            else:
+                case_id = f"case-{c_idx}"
+            case_display = scrub_text(
+                raw_cname if isinstance(raw_cname, str) and len(raw_cname) > 0 else case_id
+            )
+            base_key = f"{suite_id}\0{case_id}"
+            unique_key = base_key
+            dup = 1
+            while unique_key in out:
+                unique_key = f"{base_key}#{dup}"
+                dup += 1
+            raw_score = tc.get("averageScore")
+            score: int | float = (
+                raw_score
+                if isinstance(raw_score, (int, float))
+                and not isinstance(raw_score, bool)
+                and math.isfinite(raw_score)
+                else 0
+            )
+            out[unique_key] = {
+                "key": unique_key,
+                "suite": suite_display,
+                "caseName": case_display,
+                "passed": bool(tc.get("passed")),
+                "score": score,
+            }
+    return out
+
+
+def _normalize_finding(finding: dict[str, Any]) -> dict[str, Any]:
+    raw_sev = finding.get("severity")
+    severity = raw_sev if raw_sev in ("error", "warning", "info") else "info"
+    raw_rule = finding.get("ruleId")
+    raw_msg = finding.get("message")
+    raw_rem = finding.get("remediation")
+    item: dict[str, Any] = {
+        "ruleId": scrub_text("evalvcr/finding" if raw_rule is None else str(raw_rule)),
+        "severity": severity,
+        "message": scrub_text("" if raw_msg is None else str(raw_msg)),
+    }
+    if isinstance(finding.get("file"), str):
+        item["file"] = scrub_text(finding["file"])
+    if isinstance(finding.get("suite"), str):
+        item["suite"] = scrub_text(finding["suite"])
+    if isinstance(finding.get("caseName"), str):
+        item["caseName"] = scrub_text(finding["caseName"])
+    if isinstance(finding.get("evidence"), str):
+        item["evidence"] = scrub_text(finding["evidence"])
+    item["remediation"] = scrub_text("" if raw_rem is None else str(raw_rem))
+    return item
+
+
+def _finding_identity_key(item: dict[str, Any]) -> str:
+    return "\0".join(
+        (
+            item["ruleId"],
+            item["severity"],
+            item.get("file", ""),
+            item.get("suite", ""),
+            item.get("caseName", ""),
+            item["message"],
+        )
+    )
+
+
+def _summarize_report_side(report: dict[str, Any]) -> dict[str, Any]:
+    summary = report["summary"]
+    return {
+        "runId": scrub_text(report["runId"]),
+        "createdAt": scrub_text(report["createdAt"]),
+        "mode": report["mode"],
+        "status": report["status"],
+        "averageScore": summary["averageScore"],
+        "passRate": summary["passRate"],
+        "casesTotal": summary["casesTotal"],
+        "casesPassed": summary["casesPassed"],
+        "casesFailed": summary["casesFailed"],
+        "findingsCount": summary["findingsCount"],
+    }
+
+
+def diff_reports(
+    baseline: dict[str, Any],
+    current: dict[str, Any],
+    *,
+    max_score_drop: float | None = None,
+    max_latency_increase_pct: float | None = None,
+    max_token_increase_pct: float | None = None,
+    max_cost_increase_usd: float | None = None,
+    fail_on_new_finding: str | None = None,
+) -> dict[str, Any]:
+    """Compare baseline and current Report v1 payloads and return a deterministic diff."""
+    base_cases = _index_report_cases(baseline)
+    curr_cases = _index_report_cases(current)
+
+    all_case_keys = sorted(set(base_cases.keys()) | set(curr_cases.keys()), key=_ordinal_key)
+
+    regressions: list[dict[str, Any]] = []
+    improvements: list[dict[str, Any]] = []
+    added_cases: list[dict[str, Any]] = []
+    removed_cases: list[dict[str, Any]] = []
+    unchanged_cases = 0
+
+    for key in all_case_keys:
+        base = base_cases.get(key)
+        curr = curr_cases.get(key)
+
+        if base is not None and curr is None:
+            removed_cases.append(
+                {
+                    "suite": base["suite"],
+                    "caseName": base["caseName"],
+                    "passed": base["passed"],
+                    "score": base["score"],
+                }
+            )
+            continue
+
+        if base is None and curr is not None:
+            added_cases.append(
+                {
+                    "suite": curr["suite"],
+                    "caseName": curr["caseName"],
+                    "passed": curr["passed"],
+                    "score": curr["score"],
+                }
+            )
+            continue
+
+        if base is not None and curr is not None:
+            score_delta = _round_delta(float(curr["score"]) - float(base["score"]))
+            status_changed = base["passed"] != curr["passed"]
+            item: dict[str, Any] = {
+                "suite": curr["suite"],
+                "caseName": curr["caseName"],
+                "baselinePassed": base["passed"],
+                "currentPassed": curr["passed"],
+                "baselineScore": base["score"],
+                "currentScore": curr["score"],
+                "scoreDelta": score_delta,
+                "statusChanged": status_changed,
+            }
+            if (base["passed"] and not curr["passed"]) or score_delta < 0:
+                regressions.append(item)
+            elif (not base["passed"] and curr["passed"]) or score_delta > 0:
+                improvements.append(item)
+            else:
+                unchanged_cases += 1
+
+    raw_base_findings = baseline.get("findings")
+    raw_curr_findings = current.get("findings")
+    base_findings = [
+        _normalize_finding(f)
+        for f in (raw_base_findings if isinstance(raw_base_findings, list) else [])
+        if isinstance(f, dict)
+    ]
+    curr_findings = [
+        _normalize_finding(f)
+        for f in (raw_curr_findings if isinstance(raw_curr_findings, list) else [])
+        if isinstance(f, dict)
+    ]
+
+    base_finding_counts: dict[str, int] = {}
+    for item in base_findings:
+        fkey = _finding_identity_key(item)
+        base_finding_counts[fkey] = base_finding_counts.get(fkey, 0) + 1
+
+    curr_finding_counts: dict[str, int] = {}
+    for item in curr_findings:
+        fkey = _finding_identity_key(item)
+        curr_finding_counts[fkey] = curr_finding_counts.get(fkey, 0) + 1
+
+    new_findings: list[dict[str, Any]] = []
+    remaining_base = dict(base_finding_counts)
+    for item in curr_findings:
+        fkey = _finding_identity_key(item)
+        left = remaining_base.get(fkey, 0)
+        if left > 0:
+            remaining_base[fkey] = left - 1
+        else:
+            new_findings.append(item)
+
+    resolved_findings: list[dict[str, Any]] = []
+    remaining_curr = dict(curr_finding_counts)
+    for item in base_findings:
+        fkey = _finding_identity_key(item)
+        left = remaining_curr.get(fkey, 0)
+        if left > 0:
+            remaining_curr[fkey] = left - 1
+        else:
+            resolved_findings.append(item)
+
+    new_findings.sort(key=lambda item: _ordinal_key(_finding_identity_key(item)))
+    resolved_findings.sort(key=lambda item: _ordinal_key(_finding_identity_key(item)))
+
+    base_summary = baseline["summary"]
+    curr_summary = current["summary"]
+
+    average_score_delta = _round_delta(
+        float(curr_summary["averageScore"]) - float(base_summary["averageScore"])
+    )
+    pass_rate_delta = _round_delta(
+        float(curr_summary["passRate"]) - float(base_summary["passRate"])
+    )
+    cases_passed_delta = curr_summary["casesPassed"] - base_summary["casesPassed"]
+    cases_failed_delta = curr_summary["casesFailed"] - base_summary["casesFailed"]
+    findings_count_delta = curr_summary["findingsCount"] - base_summary["findingsCount"]
+    findings_by_severity_delta = {
+        "error": _severity_count(current, "error") - _severity_count(baseline, "error"),
+        "warning": _severity_count(current, "warning") - _severity_count(baseline, "warning"),
+        "info": _severity_count(current, "info") - _severity_count(baseline, "info"),
+    }
+    total_duration_ms_delta = _round_delta(
+        float(curr_summary["totalDurationMs"]) - float(base_summary["totalDurationMs"])
+    )
+    total_tokens_delta = curr_summary["totalTokens"] - base_summary["totalTokens"]
+    total_cost_usd_delta = _round_delta(
+        float(curr_summary["totalCostUsd"]) - float(base_summary["totalCostUsd"])
+    )
+
+    has_regression = (
+        _status_severity_rank(current["status"]) > _status_severity_rank(baseline["status"])
+        or average_score_delta < 0
+        or pass_rate_delta < 0
+        or len(regressions) > 0
+        or findings_by_severity_delta["error"] > 0
+        or any(f["severity"] in ("error", "warning") for f in new_findings)
+    )
+
+    out: dict[str, Any] = {
+        "schemaVersion": "evalvcr.report-diff.v1",
+        "hasRegression": has_regression,
+    }
+    out.update(
+        {
+            "baseline": _summarize_report_side(baseline),
+            "current": _summarize_report_side(current),
+            "deltas": {
+                "averageScore": average_score_delta,
+                "passRate": pass_rate_delta,
+                "casesPassed": cases_passed_delta,
+                "casesFailed": cases_failed_delta,
+                "findingsCount": findings_count_delta,
+                "findingsBySeverity": findings_by_severity_delta,
+                "totalDurationMs": total_duration_ms_delta,
+                "totalTokens": total_tokens_delta,
+                "totalCostUsd": total_cost_usd_delta,
+            },
+            "counts": {
+                "regressedCases": len(regressions),
+                "improvedCases": len(improvements),
+                "unchangedCases": unchanged_cases,
+                "addedCases": len(added_cases),
+                "removedCases": len(removed_cases),
+                "newFindings": len(new_findings),
+                "resolvedFindings": len(resolved_findings),
+            },
+            "regressions": regressions,
+            "improvements": improvements,
+            "addedCases": added_cases,
+            "removedCases": removed_cases,
+            "newFindings": new_findings,
+            "resolvedFindings": resolved_findings,
+        }
+    )
+    if any(limit is not None for limit in (
+        max_score_drop, max_latency_increase_pct, max_token_increase_pct,
+        max_cost_increase_usd, fail_on_new_finding,
+    )):
+        out.update(evaluate_report_regression_budgets(
+            baseline, current, diff=out,
+            max_score_drop=max_score_drop,
+            max_latency_increase_pct=max_latency_increase_pct,
+            max_token_increase_pct=max_token_increase_pct,
+            max_cost_increase_usd=max_cost_increase_usd,
+            fail_on_new_finding=fail_on_new_finding,
+        ))
+        out["hasRegression"] = not out["budgetPassed"]
+    return out
+
+
+def evaluate_report_regression_budgets(
+    baseline: dict[str, Any],
+    current: dict[str, Any],
+    *,
+    max_score_drop: float | None = None,
+    max_latency_increase_pct: float | None = None,
+    max_token_increase_pct: float | None = None,
+    max_cost_increase_usd: float | None = None,
+    fail_on_new_finding: str | None = None,
+    diff: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate the report gates, optionally reusing a precomputed diff."""
+    for key, value in (
+        ("max_score_drop", max_score_drop),
+        ("max_latency_increase_pct", max_latency_increase_pct),
+        ("max_token_increase_pct", max_token_increase_pct),
+        ("max_cost_increase_usd", max_cost_increase_usd),
+    ):
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < 0
+            or (key == "max_score_drop" and value > 1)
+        ):
+            bounds = "in 0..1" if key == "max_score_drop" else ">= 0"
+            raise ValueError(f"Invalid {key}: expected finite number {bounds}")
+    if fail_on_new_finding is not None and (
+        not isinstance(fail_on_new_finding, str)
+        or fail_on_new_finding.lower() not in ("error", "warning", "info", "off")
+    ):
+        raise ValueError("Invalid fail_on_new_finding: expected error|warning|info|off")
+    gate = (fail_on_new_finding or "warning").lower()
+    if diff is None:
+        diff = diff_reports(baseline, current)
+    base = baseline["summary"]
+    curr = current["summary"]
+    deltas = diff["deltas"]
+    breaches: list[str] = []
+    checks: list[dict[str, Any]] = []
+
+    def check(**item: Any) -> None:
+        checks.append(item)
+        if not item["passed"]:
+            breaches.append(item["message"])
+
+    if max_score_drop is not None:
+        drop = _round_delta(float(base["averageScore"]) - float(curr["averageScore"]))
+        check(
+            metric="scoreDrop", passed=drop <= max_score_drop,
+            baseline=base["averageScore"], current=curr["averageScore"],
+            delta=deltas["averageScore"], limit=max_score_drop,
+            message=f"Average score dropped by {_format_fixed(drop)} "
+                    f"(max allowed: {_format_fixed(max_score_drop)})",
+        )
+        if current["status"] == "error" and baseline["status"] != "error":
+            breaches.append(f"Run status degraded from {baseline['status']} to error")
+        failed = sum(c["baselinePassed"] and not c["currentPassed"] for c in diff["regressions"])
+        if failed:
+            breaches.append(f"{failed} newly failing case(s) detected")
+    else:
+        if _status_severity_rank(current["status"]) > _status_severity_rank(baseline["status"]):
+            breaches.append(f"Run status degraded from {baseline['status']} to {current['status']}")
+        if deltas["averageScore"] < 0:
+            breaches.append(f"Average score regressed by {_format_fixed(abs(deltas['averageScore']))}")
+        if deltas["passRate"] < 0:
+            breaches.append(f"Pass rate regressed by {_format_fixed(abs(deltas['passRate']) * 100, 1)}%")
+        if diff["regressions"]:
+            breaches.append(f"{len(diff['regressions'])} regressed case(s) detected")
+    added_failures = sum(not c["passed"] for c in diff["addedCases"])
+    if added_failures:
+        breaches.append(f"{added_failures} added failing case(s) detected")
+
+    for metric, label, key, limit in (
+        ("latencyIncreasePct", "Latency", "totalDurationMs", max_latency_increase_pct),
+        ("tokenIncreasePct", "Tokens", "totalTokens", max_token_increase_pct),
+    ):
+        if limit is None:
+            continue
+        before, after = float(base[key]), float(curr[key])
+        pct = (after - before) / before * 100 if before else (0 if not after else None)
+        change = _round_delta(pct) if pct is not None and math.isfinite(pct) else None
+        if change is None:
+            reason = "zero baseline" if before == 0 else "percentage overflow"
+            message = f"{label} increase is unbounded ({reason})"
+        else:
+            message = f"{label} change: {canonical_json(change)}% (max increase: {canonical_json(limit)}%)"
+        check(
+            metric=metric, passed=change is not None and change <= limit,
+            baseline=base[key], current=curr[key], delta=deltas[key],
+            pctChange=change, limit=limit, message=message,
+        )
+    if max_cost_increase_usd is not None:
+        check(
+            metric="costIncreaseUsd", passed=deltas["totalCostUsd"] <= max_cost_increase_usd,
+            baseline=base["totalCostUsd"], current=curr["totalCostUsd"],
+            delta=deltas["totalCostUsd"], limit=max_cost_increase_usd,
+            message=f"Total cost increased by ${_format_fixed(deltas['totalCostUsd'])} "
+                    f"(max allowed: ${_format_fixed(max_cost_increase_usd)})",
+        )
+
+    matching = sum(
+        gate == "info" or (gate == "warning" and f["severity"] != "info")
+        or (gate == "error" and f["severity"] == "error")
+        for f in diff["newFindings"]
+    )
+    errors = deltas["findingsBySeverity"]["error"]
+    passed = gate == "off" or (not matching and errors <= 0)
+    if fail_on_new_finding is not None or not passed:
+        check(
+            metric="newFindings", passed=passed, baseline=0, current=matching,
+            delta=matching, limit=gate,
+            message=f"Error finding count increased by {errors}" if not matching and not passed
+                    else f"{matching} new finding(s) at severity >= {gate}",
+        )
+    budget: dict[str, Any] = {"passed": not breaches, "breaches": breaches}
+    if max_score_drop is not None:
+        budget["maxScoreDrop"] = max_score_drop
+    if max_latency_increase_pct is not None:
+        budget["maxLatencyIncreasePct"] = max_latency_increase_pct
+    if max_token_increase_pct is not None:
+        budget["maxTokenIncreasePct"] = max_token_increase_pct
+    if max_cost_increase_usd is not None:
+        budget["maxCostIncreaseUsd"] = max_cost_increase_usd
+    if fail_on_new_finding is not None:
+        budget["failOnNewFinding"] = gate
+    return {"budget": budget, "budgetPassed": not breaches, "budgetChecks": checks}
+
+
 def _format_fixed(value: int | float, digits: int = 4) -> str:
     num = float(value)
     if not math.isfinite(num):
         return str(num)
+    if abs(num) >= 1e21:
+        return canonical_json(num)
     quant = Decimal(10) ** -digits
     dec = Decimal(0) if not num else Decimal.from_float(num)
     return str(dec.quantize(quant, rounding=ROUND_HALF_UP))
@@ -666,8 +1146,6 @@ def format_report_diff(
                 "schemaVersion": report["schemaVersion"],
                 "hasRegression": report["hasRegression"],
             }
-            if report.get("budget") is not None:
-                payload["budget"] = report["budget"]
             payload.update(
                 {
                     "baseline": report["baseline"],
@@ -681,8 +1159,11 @@ def format_report_diff(
                     "newFindings": report["newFindings"],
                 }
             )
-            return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-        return json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+            for key in ("budget", "budgetPassed", "budgetChecks"):
+                if key in report:
+                    payload[key] = report[key]
+            return _compact_json(payload) + "\n"
+        return _compact_json(report) + "\n"
     if fmt == "markdown":
         return format_report_diff_markdown(report, compact=compact)
     return format_report_diff_pretty(report, compact=compact)

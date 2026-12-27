@@ -6,6 +6,7 @@
 import { appendFileSync } from "node:fs";
 import {
   STEP_SUMMARY_MAX_BYTES,
+  compareBaseline,
   readReportFile,
   renderMarkdownSummary,
   truncateMarkdownByBytes,
@@ -27,6 +28,7 @@ function main() {
       includeMarker: false,
       failOn: process.env.FAIL_ON || "off",
       threshold: process.env.INPUT_THRESHOLD,
+      comparison: compareBaseline(report),
     });
     const markdown = truncateMarkdownByBytes(
       rawMarkdown,

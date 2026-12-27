@@ -31,7 +31,7 @@ Testing AI agents and Model Context Protocol (MCP) servers in CI breaks down whe
 - **Pre-Disk Secret & PII Scrubbing:** A deterministic 7-step ASCII scrubber redacts sensitive headers, PEM keys, database/URL passwords (including `@` inside passwords), query secrets, API/Bearer/JWT tokens (including `\u00xx` unicode-escaped tokens and secrets inside object keys), US SSNs, Luhn-validated payment cards, and email addresses *before* writing cassettes and *before* hashing fingerprints.
 - **Strict Drift Detection & Opt-In Normalizers:** `strict` mode enforces exact `seq` ordering and canonical JSON (JCS-aligned) SHA-256 fingerprints, emitting field-level diffs when prompts, tools, or MCP parameters drift, structured JUnit `<properties>` (`evalvcr.cassette`, `evalvcr.seq`, `evalvcr.firstDiffPath`), and opt-in shape-preserving request normalizers (`uuidNormalizer`, `iso8601Normalizer`, `unixTimestampNormalizer`, `patternNormalizer`, `fieldNormalizer`) across TypeScript and Python.
 - **Deterministic Fault Injection & Chaos Replay:** Inject repeatable HTTP 429/503s, timeouts (bounded by `maxTotalDelayMs`), truncated SSE/SDK streams, malformed JSON bodies, and MCP JSON-RPC tool errors during replay without mutating cassettes on disk, using the exact same Mulberry32 PRNG sequence across TypeScript and Python.
-- **Read-Only Verification & CI Regression Budget Gates:** `evalvcr verify` validates Cassette v1 and Report v1 schemas, scrubbing status, canonical SHA-256 fingerprints, and finding evidence without mutating disk. `evalvcr diff` compares cassettes or Report v1 runs in both TypeScript and Python with `--max-score-drop`, `--max-cost-increase-usd`, and `--fail-on-new-finding` gates.
+- **Read-Only Verification & CI Regression Budget Gates:** `evalvcr verify` validates Cassette v1 and Report v1 schemas, scrubbing status, canonical SHA-256 fingerprints, and finding evidence without mutating disk. `evalvcr diff` compares cassettes or Report v1 runs in both TypeScript and Python with `--max-score-drop`, `--max-latency-increase-pct`, `--max-token-increase-pct`, `--max-cost-increase-usd`, and `--fail-on-new-finding` gates.
 - **MCP + Multi-SDK Native:** Intercepts MCP Client & Server (`stdio` and Streamable HTTP JSON-RPC 2.0), Vercel AI SDK (`wrapAISDKModel`), Anthropic / Claude Agent SDK (`wrapAnthropic`, `wrapClaudeAgent`), OpenAI (`wrapOpenAI`), Google Gemini (`wrapGoogleGenAI`), and `fetch` (`createVCRFetch`), including streaming replay.
 - **24 Atomic Scorers (24/24 TS & Python Parity):** 14 quality, tool, and budget scorers (including `allowedToolsOnly` / `allowed_tools_only` and `forbiddenTools` / `forbidden_tools`), 9 SARIF-compatible security/integrity guards, and SHA-256 cached `llmJudge` / `llm_judge`.
 - **Smooth `evalite` Migration:** Ships `evalvcr/evalite-compat` and `evalvcr migrate-evalite` (`--dry-run` / `--write`) for teams moving off the archived `evalite` package.
@@ -200,7 +200,7 @@ npx evalvcr run ./evals --mode auto
 npx evalvcr run ./evals --mode strict --threshold 0.9 --fail-on error
 
 # Gate PR report regressions against baseline score, cost, and new findings
-npx evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-cost-increase-usd 0.05 --fail-on-new-finding warning
+npx evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-latency-increase-pct 15 --max-token-increase-pct 5 --max-cost-increase-usd 0.05 --fail-on-new-finding warning
 
 # Open the built-in local Web UI (SQLite on Node 22.5+, JSON fallback on Node 20)
 npx evalvcr serve --host 127.0.0.1 --port 4310
@@ -272,7 +272,7 @@ evalvcr run [paths...] [options]
   --output <file>                         Write formatted output to a file
 
 evalvcr init [dir] [--ci] [--force] [--format pretty|json] [--json]
-evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--max-score-drop <0..1>] [--max-cost-increase-usd <num>] [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
+evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--max-score-drop <0..1>] [--max-latency-increase-pct <num>] [--max-token-increase-pct <num>] [--max-cost-increase-usd <num>] [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
 evalvcr migrate-evalite [dir] [--dry-run|--write] [--native] [--format json|--json]
 evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--cassette-dir <dir>]
 evalvcr mcp [--root <dir>]
@@ -284,7 +284,7 @@ evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--ou
 evalvcr --version
 ```
 
-`evalvcr diff` compares two `evalvcr.cassette.v1` files (emitting `evalvcr.diff.v1`, exiting `1` on drift) or two `evalvcr.report.v1` files (emitting `evalvcr.report-diff.v1`, exiting `1` on regression) in both TypeScript and Python. For Report v1 diffs, pass optional regression budget gates (`--max-score-drop <0..1>`, `--max-cost-increase-usd <num>`, `--fail-on-new-finding <error|warning|info|off>`) to enforce explicit CI budgets (`budget.passed` / `budget.breaches`). Pass `--compact` to keep totals and show only drifted, missing, extra, or regressed entries. For MCP `tools/list` comparisons, `evalvcr diff` summarizes added and removed names and changes to `inputSchema`. Pretty and Markdown views show the summary alongside field differences. JSON v1 entries include an optional `toolSummary` string only when a change is detected. The summary is omitted with `--ignore-response` or when tool names are ambiguous.
+`evalvcr diff` compares two `evalvcr.cassette.v1` files (emitting `evalvcr.diff.v1`, exiting `1` on drift) or two `evalvcr.report.v1` files (emitting `evalvcr.report-diff.v1`, exiting `1` on regression) in both TypeScript and Python. For Report v1 diffs, pass optional regression budget gates (`--max-score-drop <0..1>`, `--max-latency-increase-pct <num>`, `--max-token-increase-pct <num>`, `--max-cost-increase-usd <num>`, `--fail-on-new-finding <error|warning|info|off>`) to enforce explicit CI budgets (`budget.passed` / `budget.breaches`). Pass `--compact` to keep totals and show only drifted, missing, extra, or regressed entries. For MCP `tools/list` comparisons, `evalvcr diff` summarizes added and removed names and changes to `inputSchema`. Pretty and Markdown views show the summary alongside field differences. JSON v1 entries include an optional `toolSummary` string only when a change is detected. The summary is omitted with `--ignore-response` or when tool names are ambiguous.
 
 `evalvcr mcp [--root <dir>]` starts the zero-dependency read-only local MCP `stdio` server (available in both TypeScript and Python) exposing `evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, and `evalvcr_diff_reports` confined to `--root`.
 

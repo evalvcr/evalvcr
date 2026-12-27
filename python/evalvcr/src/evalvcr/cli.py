@@ -17,9 +17,9 @@ from pathlib import Path
 from typing import Any, NoReturn, Sequence
 
 from evalvcr._version import __version__
-from evalvcr.diff import diff_cassettes, format_cassette_diff, format_report_diff
+from evalvcr.diff import diff_cassettes, diff_reports, format_cassette_diff, format_report_diff
 from evalvcr.init_project import init_project
-from evalvcr.mcp_server import diff_reports, run_mcp_stdio_server
+from evalvcr.mcp_server import run_mcp_stdio_server
 from evalvcr.cassette import (
     VALID_MODES,
     validate_cassette_v1,
@@ -258,7 +258,7 @@ def _parse_budget_float(
 ) -> float | None:
     if raw is None:
         return None
-    if not raw.strip():
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", raw.strip()):
         bound = f"{min_value:g}..{max_value:g}" if max_value is not None else f">= {min_value:g}"
         raise EvalVCRCLIError(f'Invalid {flag} "{raw}". Expected finite number {bound}.')
     try:
@@ -280,6 +280,12 @@ def _handle_diff(args: argparse.Namespace) -> int:
         min_value=0.0,
         max_value=1.0,
     )
+    max_latency_increase_pct = _parse_budget_float(
+        args.max_latency_increase_pct, flag="--max-latency-increase-pct", min_value=0.0,
+    )
+    max_token_increase_pct = _parse_budget_float(
+        args.max_token_increase_pct, flag="--max-token-increase-pct", min_value=0.0,
+    )
     max_cost_increase_usd = _parse_budget_float(
         args.max_cost_increase_usd,
         flag="--max-cost-increase-usd",
@@ -296,6 +302,8 @@ def _handle_diff(args: argparse.Namespace) -> int:
 
     has_budget_flags = (
         max_score_drop is not None
+        or max_latency_increase_pct is not None
+        or max_token_increase_pct is not None
         or max_cost_increase_usd is not None
         or fail_on_new_finding is not None
     )
@@ -308,7 +316,7 @@ def _handle_diff(args: argparse.Namespace) -> int:
     if base_cas.valid and act_cas.valid:
         if has_budget_flags:
             raise EvalVCRCLIError(
-                "Regression budget flags (--max-score-drop, --max-cost-increase-usd, --fail-on-new-finding) apply only to Report v1 diffs."
+                "Regression budget flags apply only to Report v1 diffs."
             )
         report = diff_cassettes(
             baseline_data,
@@ -334,6 +342,8 @@ def _handle_diff(args: argparse.Namespace) -> int:
             baseline_data,
             actual_data,
             max_score_drop=max_score_drop,
+            max_latency_increase_pct=max_latency_increase_pct,
+            max_token_increase_pct=max_token_increase_pct,
             max_cost_increase_usd=max_cost_increase_usd,
             fail_on_new_finding=fail_on_new_finding,
         )
@@ -757,6 +767,14 @@ def build_parser() -> _StrictArgumentParser:
         "--max-score-drop",
         default=None,
         help="Report diff budget: maximum allowed average score drop (0..1)",
+    )
+    diff_p.add_argument(
+        "--max-latency-increase-pct",
+        help="Report diff budget: maximum total duration increase (%%)",
+    )
+    diff_p.add_argument(
+        "--max-token-increase-pct",
+        help="Report diff budget: maximum total token increase (%%)",
     )
     diff_p.add_argument(
         "--max-cost-increase-usd",

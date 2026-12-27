@@ -27,7 +27,7 @@ import {
   doctorSummaryToSarif,
   formatDoctorPretty,
 } from "../src/doctor.js";
-import { reportToSarif } from "../../../action/lib.mjs";
+import { compareBaseline, reportToSarif } from "../../../action/lib.mjs";
 import { wrapMCPClient } from "../src/interceptors/mcp.js";
 import {
   canonicalJson,
@@ -900,6 +900,42 @@ print("PY_RECORD_NORM_OK")`,
 
     expect(tsSummary.schemaVersion).toBe("evalvcr.verify.v1");
     expect(pySummary).toEqual(tsSummary);
+  });
+
+  it("agrees on baseline gates across the CLI runtimes and the standalone Action", () => {
+    const baseline = join(here, "fixtures/junit/report.json");
+    const current = JSON.parse(readFileSync(baseline, "utf8"));
+    const actual = join(makeTempDir(), "actual.json");
+    const cli = resolve(repoRoot, "packages/core/dist/cli.js");
+    for (const tokens of [0, 1]) {
+      Object.assign(current.summary, {
+        averageScore: 0.48, totalDurationMs: 1168.75, totalTokens: tokens, totalCostUsd: 0.00001,
+      });
+      writeFileSync(actual, JSON.stringify(current));
+      const args = [
+        "diff", baseline, actual, "--json", "--max-score-drop", "0.02",
+        "--max-latency-increase-pct", "10", "--max-token-increase-pct", "0",
+        "--max-cost-increase-usd", "0.00001", "--fail-on-new-finding", "warning",
+      ];
+      const ts = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+      const py = runPython(["-m", "evalvcr", ...args]);
+      expect(ts.status, ts.stderr).toBe(tokens);
+      expect(py.status, py.stderr).toBe(ts.status);
+      expect(py.stdout).toBe(ts.stdout);
+      const comparison = compareBaseline(current, {
+        INPUT_BASELINE_REPORT: baseline,
+        INPUT_MAX_SCORE_DROP: "0.02",
+        INPUT_MAX_LATENCY_INCREASE_PCT: "10",
+        INPUT_MAX_TOKEN_INCREASE_PCT: "0",
+        INPUT_MAX_COST_INCREASE_USD: "0.00001",
+        INPUT_FAIL_ON_NEW_FINDING: "warning",
+      });
+      const report = JSON.parse(ts.stdout);
+      expect(comparison.failed).toBe(!report.budgetPassed);
+      expect(report.deltas).toMatchObject(comparison.deltas);
+      expect(comparison.checks.map((check: unknown[]) => check[3]))
+        .toEqual(report.budgetChecks.map((check: { passed: boolean }) => check.passed));
+    }
   });
 
   it("exports byte-identical JUnit drift <properties> across TypeScript and Python CLIs", () => {

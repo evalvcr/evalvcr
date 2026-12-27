@@ -5,6 +5,7 @@
 
 import { readFileSync } from "node:fs";
 import {
+  compareBaseline,
   readReportFile,
   renderMarkdownSummary,
   upsertStickyPrComment,
@@ -56,6 +57,7 @@ async function main() {
     includeMarker: true,
     failOn: process.env.FAIL_ON || "off",
     threshold: process.env.INPUT_THRESHOLD,
+    comparison: compareBaseline(report),
   });
   const result = await upsertStickyPrComment({
     repository,

@@ -689,3 +689,48 @@ describe("formatReportDiff comprehensive (pretty, markdown, json; full & compact
     expect(synthCompact).toContain("(FAIL -> PASS)");
   });
 });
+
+describe("report regression budgets", () => {
+  it("includes only configured checks and treats the percentage limits as inclusive", () => {
+    const base = makeReport("before", []);
+    const current = makeReport("after", []);
+    current.summary.totalDurationMs = 27.5;
+    current.summary.totalTokens = 121;
+    const limits = { maxLatencyIncreasePct: 10, maxTokenIncreasePct: 0.833333 };
+    const result = diffReports(base, current, limits);
+    expect(result.budgetPassed).toBe(true);
+    expect(result.budgetChecks).toMatchObject([
+      { metric: "latencyIncreasePct", pctChange: 10, delta: 2.5, passed: true },
+      { metric: "tokenIncreasePct", pctChange: 0.833333, delta: 1, passed: true },
+    ]);
+    expect(diffReports(base, current)).not.toHaveProperty("budgetChecks");
+    const failed = diffReports(base, current, { maxLatencyIncreasePct: 9, maxTokenIncreasePct: 0 });
+    expect(failed.budget?.breaches).toHaveLength(2);
+    expect(failed.hasRegression).toBe(true);
+    expect(failed.budgetPassed).toBe(false);
+    expect(JSON.parse(formatReportDiff(failed, "json", { compact: true })).budgetChecks)
+      .toEqual(failed.budgetChecks);
+  });
+
+  it("distinguishes zero-to-zero from an unbounded increase and rejects invalid limits", () => {
+    const base = makeReport("base", []);
+    base.summary.totalDurationMs = base.summary.totalTokens = 0;
+    const limits = { maxLatencyIncreasePct: 1000, maxTokenIncreasePct: 1000 };
+    const unchanged = diffReports(base, base, limits);
+    expect(unchanged.budgetChecks?.map((check) => check.pctChange)).toEqual([0, 0]);
+    const result = diffReports(base, makeReport("after", []), limits);
+    expect(result.budgetChecks?.map((check) => check.pctChange)).toEqual([null, null]);
+    expect(result.budget?.breaches).toHaveLength(2);
+    expect(formatReportDiff(result, "pretty")).toContain("zero baseline");
+    for (const value of [-1, NaN, Infinity]) {
+      expect(() => diffReports(base, base, { maxLatencyIncreasePct: value })).toThrow(RangeError);
+      expect(() => diffReports(base, base, { maxTokenIncreasePct: value })).toThrow(RangeError);
+    }
+  });
+
+  it("does not let a score allowance hide newly failing cases", () => {
+    const base = makeReport("base", [{ name: "x", passed: true, score: 0.71 }]);
+    const current = makeReport("current", [{ name: "x", passed: false, score: 0.69 }]);
+    expect(diffReports(base, current, { maxScoreDrop: 0.1 }).budgetPassed).toBe(false);
+  });
+});

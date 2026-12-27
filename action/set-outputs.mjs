@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import {
   appendGitHubOutputs,
   computeOutputs,
+  compareBaseline,
   readReportFile,
   writeSarifFile,
 } from "./lib.mjs";
@@ -28,6 +29,7 @@ function main() {
       reportFile: resolve(reportPath),
       failOn: process.env.FAIL_ON || "off",
       threshold: process.env.INPUT_THRESHOLD,
+      comparison: compareBaseline(report),
     });
 
     let writtenSarif = "";

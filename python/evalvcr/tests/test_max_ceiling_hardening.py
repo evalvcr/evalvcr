@@ -796,6 +796,27 @@ class TestAllowedToolsOnlyScorer(unittest.TestCase):
 
 
 class TestReportDiffAndBudgetGatesCLI(unittest.TestCase):
+    def test_percentage_budgets(self) -> None:
+        base = _make_report()
+        base["summary"].update(totalTokens=3, totalDurationMs=0)
+        current = copy.deepcopy(base)
+        current["summary"].update(totalTokens=4, totalDurationMs=0)
+        limits = {"max_latency_increase_pct": 0, "max_token_increase_pct": 33.333333}
+        result = diff_reports(base, current, **limits)
+        self.assertTrue(result["budgetPassed"])
+        self.assertEqual([c["pctChange"] for c in result["budgetChecks"]], [0, 33.333333])
+        base["summary"]["totalTokens"] = 0
+        current["summary"]["totalDurationMs"] = 1
+        result = diff_reports(base, current, **limits)
+        self.assertFalse(result["budgetPassed"])
+        self.assertEqual([c["pctChange"] for c in result["budgetChecks"]], [None, None])
+        self.assertEqual(len(result["budget"]["breaches"]), 2)
+        self.assertIn("zero baseline", format_report_diff(result, "markdown"))
+        for key in limits:
+            for value in (-1, math.nan, math.inf, True):
+                with self.assertRaises(ValueError):
+                    diff_reports(base, current, **{key: value})
+
     def test_report_diff_formats_budget_gates_and_cli_errors(self) -> None:
         base_rep = _make_report(
             run_id="run-base",
@@ -919,6 +940,12 @@ class TestReportDiffAndBudgetGatesCLI(unittest.TestCase):
 
             # Invalid flags, mismatched flags, invalid UTF-8, RecursionError -> exit 2, zero traceback
             for bad_args in (
+                ("diff", str(base_file), str(curr_file), "--max-token-increase-pct", "1_2"),
+                ("diff", str(base_file), str(curr_file), "--max-latency-increase-pct", "-1"),
+                ("diff", str(base_file), str(curr_file), "--max-latency-increase-pct", "NaN"),
+                ("diff", str(base_file), str(curr_file), "--max-token-increase-pct", "Infinity"),
+                ("diff", str(cas_file), str(cas_file), "--max-latency-increase-pct", "0"),
+                ("diff", str(cas_file), str(cas_file), "--max-token-increase-pct", "0"),
                 ("diff", str(base_file), str(curr_file), "--max-score-drop", "1.5"),
                 ("diff", str(base_file), str(curr_file), "--max-score-drop", "-0.1"),
                 ("diff", str(base_file), str(curr_file), "--max-cost-increase-usd", "-1"),
