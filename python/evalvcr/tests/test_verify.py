@@ -250,6 +250,54 @@ class VerifyCommandTests(unittest.TestCase):
                 ["meta.[REDACTED:PII] contains unscrubbed secret or PII"],
             )
 
+            collision_path = Path(td) / "collision-report.json"
+            collision_path.write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": "evalvcr.report.v1",
+                        "runId": "run-collision",
+                        "createdAt": "2026-12-14T00:00:00.000Z",
+                        "durationMs": 5,
+                        "mode": "strict",
+                        "runtime": {"language": "python", "version": "3.12.0"},
+                        "threshold": 0.7,
+                        "status": "passed",
+                        "exitCode": 0,
+                        "summary": {
+                            "suitesTotal": 0,
+                            "suitesPassed": 0,
+                            "casesTotal": 0,
+                            "casesPassed": 0,
+                            "casesFailed": 0,
+                            "trialsTotal": 0,
+                            "averageScore": 1,
+                            "passRate": 1,
+                            "totalDurationMs": 0,
+                            "totalTokens": 0,
+                            "totalCostUsd": 0,
+                            "findingsCount": 0,
+                            "findingsBySeverity": {"error": 0, "warning": 0, "info": 0},
+                        },
+                        "suites": [],
+                        "findings": [],
+                        "meta": {
+                            raw_email: {"x": "clean"},
+                            "[REDACTED:PII]": {"x": "different", "realLeak": "second@example.test"},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            collision_summary = verify_artifacts([collision_path], cwd=td)
+            self.assertFalse(collision_summary["ok"])
+            self.assertEqual(
+                collision_summary["files"][0]["issues"],
+                [
+                    "meta.[REDACTED:PII] contains unscrubbed secret or PII",
+                    "meta.[REDACTED:PII].realLeak contains unscrubbed secret or PII",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

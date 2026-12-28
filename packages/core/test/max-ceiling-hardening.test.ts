@@ -403,17 +403,19 @@ describe("max-ceiling security, parity, chaos, and M8ven hardening", () => {
         "--max-token-increase-pct",
         "--max-cost-increase-usd",
       ]) {
-        const stderrChunks: string[] = [];
-        const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
-          stderrChunks.push(String(chunk));
-          return true;
-        });
-        try {
-          expect(await runCli(["diff", pBase, pCurr, flag, "-1"])).toBe(2);
-        } finally {
-          spy.mockRestore();
+        for (const neg of ["-1", "-1e-3", "-1."]) {
+          const stderrChunks: string[] = [];
+          const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+            stderrChunks.push(String(chunk));
+            return true;
+          });
+          try {
+            expect(await runCli(["diff", pBase, pCurr, flag, neg])).toBe(2);
+          } finally {
+            spy.mockRestore();
+          }
+          expect(stderrChunks.join("")).toContain(`Invalid ${flag}`);
         }
-        expect(stderrChunks.join("")).toContain(`Invalid ${flag}`);
       }
       for (const flag of ["--max-latency-increase-pct", "--max-token-increase-pct"]) {
         for (const value of ["-1", "NaN", "Infinity", "0x10"]) {

@@ -314,5 +314,49 @@ describe("evalvcr verify", () => {
     expect(summary.files[0]?.issues).toEqual([
       "meta.[REDACTED:PII] contains unscrubbed secret or PII",
     ]);
+
+    const collisionPath = join(dir, "collision-report.json");
+    writeFileSync(
+      collisionPath,
+      JSON.stringify({
+        schemaVersion: "evalvcr.report.v1",
+        runId: "run-collision",
+        createdAt: "2026-12-14T00:00:00.000Z",
+        durationMs: 5,
+        mode: "strict",
+        runtime: { language: "typescript", version: "v22.0.0" },
+        threshold: 0.7,
+        status: "passed",
+        exitCode: 0,
+        summary: {
+          suitesTotal: 0,
+          suitesPassed: 0,
+          casesTotal: 0,
+          casesPassed: 0,
+          casesFailed: 0,
+          trialsTotal: 0,
+          averageScore: 1,
+          passRate: 1,
+          totalDurationMs: 0,
+          totalTokens: 0,
+          totalCostUsd: 0,
+          findingsCount: 0,
+          findingsBySeverity: { error: 0, warning: 0, info: 0 },
+        },
+        suites: [],
+        findings: [],
+        meta: {
+          [rawEmail]: { x: "clean" },
+          "[REDACTED:PII]": { x: "different", realLeak: "second@example.test" },
+        },
+      }),
+      "utf8"
+    );
+    const collisionSummary = verifyArtifacts([collisionPath], dir);
+    expect(collisionSummary.ok).toBe(false);
+    expect(collisionSummary.files[0]?.issues).toEqual([
+      "meta.[REDACTED:PII] contains unscrubbed secret or PII",
+      "meta.[REDACTED:PII].realLeak contains unscrubbed secret or PII",
+    ]);
   });
 });

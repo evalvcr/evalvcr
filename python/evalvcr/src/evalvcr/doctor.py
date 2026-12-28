@@ -79,7 +79,7 @@ def _parse_iso8601_ms(text: str) -> int:
     dt = datetime.fromisoformat(normalized)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    delta = dt.astimezone(timezone.utc) - _UNIX_EPOCH
+    delta = dt - _UNIX_EPOCH
     return (delta.days * 86_400 + delta.seconds) * 1000 + delta.microseconds // 1000
 
 

@@ -292,6 +292,11 @@ class TestDoctor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unable to parse ISO-8601 timestamp"):
             doctor_cassette(cas, "leap.evalvcr.json", max_age_days=10, now="2026-12-12T00:00:60Z")
 
+        from evalvcr.doctor import _parse_iso8601_ms
+
+        self.assertIsInstance(_parse_iso8601_ms("0001-01-01T00:00:00+05:00"), int)
+        self.assertIsInstance(_parse_iso8601_ms("9999-12-31T23:59:59-05:00"), int)
+
     def test_depth_cap_circular_and_cli_contracts(self) -> None:
         deep: dict[str, Any] = {"sessionUuid": "11111111-2222-4333-8444-555555555555"}
         for _ in range(70):
