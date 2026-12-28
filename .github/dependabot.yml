@@ -12,6 +12,8 @@ updates:
         versions: [">= 5.0.0"]
       - dependency-name: "@vitest/*"
         versions: [">= 5.0.0"]
+      - dependency-name: "fast-check"
+        versions: [">= 5.0.0"]
     groups:
       dev-dependencies:
         dependency-type: "development"
