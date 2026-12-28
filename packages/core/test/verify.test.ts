@@ -269,4 +269,50 @@ describe("evalvcr verify", () => {
     expect(overwriteRes.status).toBe(2);
     expect(overwriteRes.stderr).toContain("Refusing to overwrite");
   });
+
+  it("reports an unscrubbed object key once with its parent path", () => {
+    const dir = makeTempDir();
+    const rawEmail = "owner" + "@example.test";
+    const reportPath = join(dir, "dirty-key-report.json");
+    writeFileSync(
+      reportPath,
+      JSON.stringify({
+        schemaVersion: "evalvcr.report.v1",
+        runId: "run-key",
+        createdAt: "2026-12-14T00:00:00.000Z",
+        durationMs: 5,
+        mode: "strict",
+        runtime: { language: "typescript", version: "v22.0.0" },
+        threshold: 0.7,
+        status: "passed",
+        exitCode: 0,
+        summary: {
+          suitesTotal: 0,
+          suitesPassed: 0,
+          casesTotal: 0,
+          casesPassed: 0,
+          casesFailed: 0,
+          trialsTotal: 0,
+          averageScore: 1,
+          passRate: 1,
+          totalDurationMs: 0,
+          totalTokens: 0,
+          totalCostUsd: 0,
+          findingsCount: 0,
+          findingsBySeverity: { error: 0, warning: 0, info: 0 },
+        },
+        suites: [],
+        findings: [],
+        meta: { [rawEmail]: "clean" },
+      }),
+      "utf8"
+    );
+
+    const summary = verifyArtifacts([reportPath], dir);
+    expect(summary.ok).toBe(false);
+    expect(JSON.stringify(summary)).not.toContain(rawEmail);
+    expect(summary.files[0]?.issues).toEqual([
+      "meta.[REDACTED:PII] contains unscrubbed secret or PII",
+    ]);
+  });
 });

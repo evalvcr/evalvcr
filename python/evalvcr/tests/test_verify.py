@@ -204,6 +204,52 @@ class VerifyCommandTests(unittest.TestCase):
             self.assertEqual(overwrite.returncode, 2)
             self.assertIn("Refusing to overwrite", overwrite.stderr)
 
+    def test_verify_reports_dirty_object_key_once_with_parent_path(self) -> None:
+        raw_email = "owner" + "@example.test"
+        with tempfile.TemporaryDirectory() as td:
+            report_path = Path(td) / "dirty-key-report.json"
+            report_path.write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": "evalvcr.report.v1",
+                        "runId": "run-key",
+                        "createdAt": "2026-12-14T00:00:00.000Z",
+                        "durationMs": 5,
+                        "mode": "strict",
+                        "runtime": {"language": "python", "version": "3.12.0"},
+                        "threshold": 0.7,
+                        "status": "passed",
+                        "exitCode": 0,
+                        "summary": {
+                            "suitesTotal": 0,
+                            "suitesPassed": 0,
+                            "casesTotal": 0,
+                            "casesPassed": 0,
+                            "casesFailed": 0,
+                            "trialsTotal": 0,
+                            "averageScore": 1,
+                            "passRate": 1,
+                            "totalDurationMs": 0,
+                            "totalTokens": 0,
+                            "totalCostUsd": 0,
+                            "findingsCount": 0,
+                            "findingsBySeverity": {"error": 0, "warning": 0, "info": 0},
+                        },
+                        "suites": [],
+                        "findings": [],
+                        "meta": {raw_email: "clean"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            summary = verify_artifacts([report_path], cwd=td)
+            self.assertFalse(summary["ok"])
+            self.assertNotIn(raw_email, json.dumps(summary))
+            self.assertEqual(
+                summary["files"][0]["issues"],
+                ["meta.[REDACTED:PII] contains unscrubbed secret or PII"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

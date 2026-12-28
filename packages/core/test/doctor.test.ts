@@ -234,6 +234,22 @@ describe("evalvcr doctor", () => {
       maxBytes: 100,
     });
     expect(offSummary.ok).toBe(true);
+
+    const leapSummary = doctorCassette(
+      { ...cas, updatedAt: "2026-12-01T00:00:60Z" },
+      "leap.evalvcr.json",
+      {
+        maxAgeDays: 10,
+        now: "2026-12-12T00:00:00.000Z",
+      }
+    );
+    expect(
+      leapSummary.findings.some(
+        (f) =>
+          f.ruleId === "evalvcr/doctor-stale-cassette" &&
+          f.message.includes("not a valid ISO-8601 timestamp")
+      )
+    ).toBe(true);
   });
 
   it("caps walk depth at 64, guards circular references, and skips symlinks", () => {

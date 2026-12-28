@@ -39,6 +39,7 @@ from evalvcr.runner import (
 )
 from evalvcr.scrub import scrub_cassette, scrub_cassette_detailed, scrub_text
 from evalvcr.verify import (
+    _is_symlink_or_junction,
     discover_verify_targets,
     format_verify_pretty,
     verify_artifacts,
@@ -407,11 +408,18 @@ def _iter_scrub_targets(path: Path) -> list[Path]:
         raise EvalVCRCLIError(f"File not found: {path}")
     out: list[Path] = []
     seen: set[Path] = set()
-    for root, dirs, files in os.walk(path):
-        dirs[:] = sorted(d for d in dirs if d not in _SCRUB_SKIP_DIRS)
+    for root, dirs, files in os.walk(path, followlinks=False):
+        root_path = Path(root)
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if d not in _SCRUB_SKIP_DIRS and not _is_symlink_or_junction(root_path / d)
+        )
         for name in sorted(files):
             if name.endswith(".evalvcr.json"):
-                candidate = Path(root) / name
+                candidate = root_path / name
+                if _is_symlink_or_junction(candidate):
+                    continue
                 resolved = candidate.resolve()
                 if resolved not in seen:
                     seen.add(resolved)

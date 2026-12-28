@@ -198,13 +198,17 @@ def _collect_unscrubbed_paths(
             for idx in range(len(keys) - 1, -1, -1):
                 key = keys[idx]
                 key_str = str(key)
-                child_path = f"{path}.{key_str}" if path else key_str
-                if scrub_text(key_str) != key_str:
+                scrubbed_key = scrub_text(key_str)
+                key_dirty = scrubbed_key != key_str
+                child_path = f"{path}.{scrubbed_key}" if path else scrubbed_key
+                if key_dirty:
                     if len(paths) >= max_issues:
                         truncated = True
                         break
                     paths.append(scrub_text(child_path))
-                stack.append((orig[key], clean.get(key), child_path))
+                has_clean = scrubbed_key in clean
+                if not key_dirty or has_clean:
+                    stack.append((orig[key], clean.get(scrubbed_key), child_path))
             continue
 
         if len(paths) >= max_issues:

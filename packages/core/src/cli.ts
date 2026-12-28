@@ -264,7 +264,11 @@ function parseCliArgs(argv: string[]): ParsedArgs {
               key === "port" ||
               key === "max-bytes" ||
               key === "max-interactions" ||
-              key === "max-age-days")
+              key === "max-age-days" ||
+              key === "max-score-drop" ||
+              key === "max-latency-increase-pct" ||
+              key === "max-token-increase-pct" ||
+              key === "max-cost-increase-usd")
           ))
       ) {
         throw new EvalVCRInputError(`Missing value for --${key}`);

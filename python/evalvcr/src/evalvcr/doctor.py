@@ -62,7 +62,8 @@ _NORMALIZED_PLACEHOLDERS: frozenset[str] = frozenset(
 )
 _VOLATILE_KEY_SET: frozenset[str] = frozenset(DEFAULT_VOLATILE_KEYS)
 
-_ISO_FRAC_RE = re.compile(r"\.(\d{7,9})(?=(?:[Zz]|[+-]\d{2}:\d{2})\Z)")
+_ISO_FRAC_RE = re.compile(r"\.(\d{1,9})(?=(?:[Zz]|[+-]\d{2}:\d{2})\Z)")
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def _validate_positive_safe_int(value: Any, name: str) -> int:
@@ -72,13 +73,14 @@ def _validate_positive_safe_int(value: Any, name: str) -> int:
 
 
 def _parse_iso8601_ms(text: str) -> int:
-    normalized = _ISO_FRAC_RE.sub(lambda m: "." + m.group(1)[:3], text)
+    normalized = _ISO_FRAC_RE.sub(lambda m: "." + m.group(1)[:3].ljust(3, "0"), text)
     if normalized.endswith(("Z", "z")):
         normalized = normalized[:-1] + "+00:00"
     dt = datetime.fromisoformat(normalized)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return int(dt.timestamp() * 1000)
+    delta = dt.astimezone(timezone.utc) - _UNIX_EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1000 + delta.microseconds // 1000
 
 
 def _parse_now_ms(now: datetime | str | int | float | None) -> int:
@@ -97,7 +99,12 @@ def _parse_now_ms(now: datetime | str | int | float | None) -> int:
         trimmed = now.strip()
         if not is_exact_iso8601(trimmed):
             raise ValueError("Invalid now option: expected valid ISO-8601 timestamp.")
-        return _parse_iso8601_ms(trimmed)
+        try:
+            return _parse_iso8601_ms(trimmed)
+        except ValueError as exc:
+            raise ValueError(
+                "Invalid now option: unable to parse ISO-8601 timestamp."
+            ) from exc
     raise ValueError("Invalid now option.")
 
 
@@ -512,7 +519,13 @@ def _inspect_cassette_object(
     max_age_days = opts["max_age_days"]
     if max_age_days is not None:
         updated_at = cassette.get("updatedAt")
-        if not isinstance(updated_at, str) or not is_exact_iso8601(updated_at):
+        updated_ms: int | None = None
+        if isinstance(updated_at, str) and is_exact_iso8601(updated_at):
+            try:
+                updated_ms = _parse_iso8601_ms(updated_at)
+            except ValueError:
+                updated_ms = None
+        if updated_ms is None:
             findings.append(
                 _make_finding(
                     rule_id="evalvcr/doctor-stale-cassette",
@@ -524,7 +537,6 @@ def _inspect_cassette_object(
                 )
             )
         else:
-            updated_ms = _parse_iso8601_ms(updated_at)
             age_ms = opts["now_ms"] - updated_ms
             if age_ms > max_age_days * _MS_PER_DAY:
                 age_days = age_ms // _MS_PER_DAY

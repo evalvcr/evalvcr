@@ -484,6 +484,26 @@ class TestSarifParity(unittest.TestCase):
         code = main(["run", "--mode=replay", "--help"])
         self.assertIn(code, (0, 2))
 
+    def test_scrub_targets_skip_symlinks(self) -> None:
+        from evalvcr.cli import _iter_scrub_targets
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "cassettes"
+            outside = Path(tmp) / "outside"
+            root.mkdir()
+            outside.mkdir()
+            real_cas = root / "real.evalvcr.json"
+            real_cas.write_text("{}", encoding="utf-8")
+            ext_cas = outside / "external.evalvcr.json"
+            ext_cas.write_text("{}", encoding="utf-8")
+            try:
+                (root / "link.evalvcr.json").symlink_to(ext_cas)
+                (root / "link-dir").symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable on this platform")
+            targets = _iter_scrub_targets(root)
+            self.assertEqual(targets, [real_cas])
+
 
 class TestSarifPathRegression(unittest.TestCase):
     def test_paths_and_highest_severity(self) -> None:

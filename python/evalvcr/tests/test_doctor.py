@@ -254,6 +254,44 @@ class TestDoctor(unittest.TestCase):
         )
         self.assertTrue(off_summary["ok"])
 
+        for frac_ts in (
+            "2026-12-01T00:00:00.5Z",
+            "2026-12-01T00:00:00.12Z",
+            "2026-12-01T00:00:00.1234Z",
+            "2026-12-01T00:00:00.12345Z",
+        ):
+            frac_cas = dict(cas, updatedAt=frac_ts)
+            frac_summary = doctor_cassette(
+                frac_cas,
+                "frac.evalvcr.json",
+                max_age_days=10,
+                now="2026-12-12T00:00:00.5Z",
+            )
+            stale_msgs = [
+                f["message"]
+                for f in frac_summary["findings"]
+                if f["ruleId"] == "evalvcr/doctor-stale-cassette"
+            ]
+            self.assertEqual(len(stale_msgs), 1)
+            self.assertIn("day(s) old", stale_msgs[0])
+
+        leap_cas = dict(cas, updatedAt="2026-12-01T00:00:60Z")
+        leap_summary = doctor_cassette(
+            leap_cas,
+            "leap.evalvcr.json",
+            max_age_days=10,
+            now="2026-12-12T00:00:00.000Z",
+        )
+        self.assertTrue(
+            any(
+                f["ruleId"] == "evalvcr/doctor-stale-cassette"
+                and "not a valid ISO-8601 timestamp" in f["message"]
+                for f in leap_summary["findings"]
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "unable to parse ISO-8601 timestamp"):
+            doctor_cassette(cas, "leap.evalvcr.json", max_age_days=10, now="2026-12-12T00:00:60Z")
+
     def test_depth_cap_circular_and_cli_contracts(self) -> None:
         deep: dict[str, Any] = {"sessionUuid": "11111111-2222-4333-8444-555555555555"}
         for _ in range(70):

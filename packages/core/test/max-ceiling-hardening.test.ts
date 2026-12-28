@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // packages/core/test/max-ceiling-hardening.test.ts
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -397,6 +397,24 @@ describe("max-ceiling security, parity, chaos, and M8ven hardening", () => {
       writeFileSync(pCurr, JSON.stringify(curr), "utf8");
       const cassette = join(dir, "cassette.json");
       writeFileSync(cassette, JSON.stringify(makeCleanCassette()));
+      for (const flag of [
+        "--max-score-drop",
+        "--max-latency-increase-pct",
+        "--max-token-increase-pct",
+        "--max-cost-increase-usd",
+      ]) {
+        const stderrChunks: string[] = [];
+        const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+          stderrChunks.push(String(chunk));
+          return true;
+        });
+        try {
+          expect(await runCli(["diff", pBase, pCurr, flag, "-1"])).toBe(2);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(stderrChunks.join("")).toContain(`Invalid ${flag}`);
+      }
       for (const flag of ["--max-latency-increase-pct", "--max-token-increase-pct"]) {
         for (const value of ["-1", "NaN", "Infinity", "0x10"]) {
           expect(await runCli(["diff", pBase, pCurr, flag, value])).toBe(2);

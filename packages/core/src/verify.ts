@@ -206,15 +206,20 @@ function collectUnscrubbedPaths(
       const keys = Object.keys(orig);
       for (let i = keys.length - 1; i >= 0; i -= 1) {
         const key = keys[i]!;
-        const childPath = path ? `${path}.${key}` : key;
-        if (scrubText(key) !== key) {
+        const scrubbedKey = scrubText(key);
+        const keyDirty = scrubbedKey !== key;
+        const childPath = path ? `${path}.${scrubbedKey}` : scrubbedKey;
+        if (keyDirty) {
           if (paths.length >= maxIssues) {
             truncated = true;
             break;
           }
           paths.push(scrubText(childPath));
         }
-        stack.push([orig[key], clean[key], childPath]);
+        const hasClean = Object.hasOwn(clean, scrubbedKey);
+        if (!keyDirty || hasClean) {
+          stack.push([orig[key], hasClean ? clean[scrubbedKey] : undefined, childPath]);
+        }
       }
       continue;
     }

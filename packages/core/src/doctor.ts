@@ -544,7 +544,11 @@ function inspectCassetteObject(
 
   if (opts.maxAgeDays !== undefined) {
     const updatedAt = cassette.updatedAt;
-    if (typeof updatedAt !== "string" || !isExactIso8601(updatedAt)) {
+    const updatedMs =
+      typeof updatedAt === "string" && isExactIso8601(updatedAt)
+        ? Date.parse(updatedAt)
+        : Number.NaN;
+    if (!Number.isFinite(updatedMs)) {
       findings.push(
         makeFinding({
           ruleId: "evalvcr/doctor-stale-cassette",
@@ -558,7 +562,6 @@ function inspectCassetteObject(
         })
       );
     } else {
-      const updatedMs = Date.parse(updatedAt);
       const ageMs = opts.nowMs - updatedMs;
       if (ageMs > opts.maxAgeDays * MS_PER_DAY) {
         const ageDays = Math.floor(ageMs / MS_PER_DAY);
