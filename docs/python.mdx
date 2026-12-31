@@ -99,6 +99,7 @@ python -m evalvcr doctor .evalvcr/cassettes --fail-on warning
 python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --check
 python -m evalvcr scrub .evalvcr/cassettes/weather-lookup.evalvcr.json --write
 python -m evalvcr export report.json --format sarif --output evalvcr.sarif
+python -m evalvcr export .evalvcr/cassettes/weather-lookup.evalvcr.json --format otlp --output trace.otlp.json
 python -m evalvcr init ./my-eval --ci
 python -m evalvcr diff baseline.evalvcr.json actual.evalvcr.json --format pretty --compact
 python -m evalvcr diff baseline-report.json actual-report.json --max-score-drop 0.02 --max-latency-increase-pct 15 --max-token-increase-pct 5 --max-cost-increase-usd 0.05 --fail-on-new-finding warning

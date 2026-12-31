@@ -18,7 +18,7 @@ import {
 import { initProject } from "./init.js";
 import { startMcpStdioServer } from "./mcp-server.js";
 import { migrateEvalite } from "./migrate-evalite.js";
-import { formatReport, type ReportFormat } from "./reporters/index.js";
+import { cassetteToOtlp, formatReport, type ReportFormat } from "./reporters/index.js";
 import { EvalVCRInputError, runEvals, startEvalWatch } from "./runner.js";
 import { validateCassetteV1, validateReportV1 } from "./schemas.js";
 import { scrubCassette, scrubText } from "./scrub.js";
@@ -43,6 +43,7 @@ const VALID_FORMATS = new Set<ReportFormat>([
   "sarif",
   "markdown",
   "junit",
+  "otlp",
 ]);
 const VALID_MODES = new Set<VCRMode>(["record", "replay", "auto", "strict"]);
 const VALID_FAIL_ON = new Set<FailOnLevel>(["error", "warning", "off"]);
@@ -61,10 +62,10 @@ Usage:
   evalvcr scrub <path...> [--check] [--format pretty|json]
   evalvcr verify [paths...] [--format pretty|json|sarif] [--json] [--output <file>]
   evalvcr doctor [paths...] [--format pretty|json|sarif] [--json] [--fail-on error|warning|off] [--max-bytes <n>] [--max-interactions <n>] [--max-age-days <n>] [--output <file>]
-  evalvcr export <report.json> --format sarif|markdown|json|junit [--json] [--output <file>]
+  evalvcr export <report-or-cassette.json> --format sarif|markdown|json|junit|otlp [--include-content] [--json] [--output <file>]
 
 Options:
-  --format <fmt>        Output format: pretty | json | sarif | markdown | junit
+  --format <fmt>        Output format: pretty | json | sarif | markdown | junit | otlp
   --json                Alias for --format json
   --mode <mode>         VCR mode: record | replay | auto | strict (default: replay)
   --threshold <num>     Score threshold 0..1 (default: 0.7)
@@ -439,7 +440,7 @@ async function handleRun(
   const fmtRaw = getStringFlag(flags, "format") ?? "pretty";
   if (!VALID_FORMATS.has(fmtRaw as ReportFormat)) {
     throw new EvalVCRInputError(
-      `Invalid --format "${fmtRaw}". Expected pretty|json|sarif|markdown|junit.`
+      `Invalid --format "${fmtRaw}". Expected pretty|json|sarif|markdown|junit|otlp.`
     );
   }
   const format = fmtRaw as ReportFormat;
@@ -1128,13 +1129,13 @@ function handleExport(
 ): number {
   if (positionals.length > 1) {
     throw new EvalVCRInputError(
-      `Unexpected argument "${positionals[1]}" for export. Usage: evalvcr export <report.json> --format sarif|markdown|json|junit`
+      `Unexpected argument "${positionals[1]}" for export. Usage: evalvcr export <report-or-cassette.json> --format sarif|markdown|json|junit|otlp`
     );
   }
   const target = positionals[0];
   if (!target) {
     throw new EvalVCRInputError(
-      "Missing report file argument. Usage: evalvcr export <report.json> --format sarif|markdown|json|junit"
+      "Missing report file argument. Usage: evalvcr export <report-or-cassette.json> --format sarif|markdown|json|junit|otlp"
     );
   }
   const fmtRaw = getStringFlag(flags, "format") ?? "sarif";
@@ -1142,13 +1143,33 @@ function handleExport(
     fmtRaw !== "sarif" &&
     fmtRaw !== "markdown" &&
     fmtRaw !== "json" &&
-    fmtRaw !== "junit"
+    fmtRaw !== "junit" &&
+    fmtRaw !== "otlp"
   ) {
     throw new EvalVCRInputError(
-      `Invalid --format "${fmtRaw}" for export. Expected sarif|markdown|json|junit.`
+      `Invalid --format "${fmtRaw}" for export. Expected sarif|markdown|json|junit|otlp.`
     );
   }
   const parsed = readJsonFileStrict(target);
+  const includeContent = flags.get("include-content") === true;
+  if (
+    fmtRaw === "otlp" &&
+    parsed !== null &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    (parsed as { schemaVersion?: unknown }).schemaVersion === "evalvcr.cassette.v1"
+  ) {
+    const cassetteCheck = validateCassetteV1(parsed);
+    if (!cassetteCheck.valid) {
+      throw new EvalVCRInputError(
+        `Invalid Cassette v1 file "${target}": ${cassetteCheck.errors.join("; ")}`
+      );
+    }
+    const out = `${JSON.stringify(cassetteToOtlp(cassetteCheck.data, { includeContent }), null, 2)}\n`;
+    writeOutput(out, getStringFlag(flags, "output"), [target]);
+    return 0;
+  }
+
   const validated = validateReportV1(parsed);
   if (!validated.valid) {
     throw new EvalVCRInputError(
@@ -1158,6 +1179,7 @@ function handleExport(
   const report: ReportV1 = validated.data;
   const out = formatReport(report, fmtRaw, {
     color: getStringFlag(flags, "output") ? false : undefined,
+    includeContent,
   });
   writeOutput(out, getStringFlag(flags, "output"), [target]);
   return 0;

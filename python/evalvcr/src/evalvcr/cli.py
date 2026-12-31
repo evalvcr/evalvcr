@@ -26,7 +26,9 @@ from evalvcr.cassette import (
     validate_report_v1,
 )
 from evalvcr.report import (
+    cassette_to_otlp,
     format_pretty,
+    report_to_otlp,
     to_json_pretty,
     to_junit,
     to_markdown,
@@ -221,6 +223,8 @@ def _handle_run(args: argparse.Namespace, argv: Sequence[str]) -> int:
         rendered = to_markdown(report)
     elif fmt == "junit":
         rendered = to_junit(report)
+    elif fmt == "otlp":
+        rendered = to_json_pretty(report_to_otlp(report))
     else:
         rendered = format_pretty(report)
 
@@ -645,6 +649,15 @@ def _handle_doctor(args: argparse.Namespace) -> int:
 def _handle_export(args: argparse.Namespace) -> int:
     fmt = "json" if args.json else args.format
     _, data = _read_json_file(args.file)
+    include_content = bool(getattr(args, "include_content", False))
+    if fmt == "otlp" and isinstance(data, dict) and data.get("schemaVersion") == "evalvcr.cassette.v1":
+        res_c = validate_cassette_v1(data)
+        if not res_c.valid:
+            raise EvalVCRCLIError(f"Invalid Cassette v1: {'; '.join(res_c.errors)}")
+        rendered = to_json_pretty(cassette_to_otlp(data, include_content=include_content))
+        _write_or_print(rendered, args.output, forbid_paths=(_resolve_cli_path(args.file),))
+        return 0
+
     res = validate_report_v1(data)
     if not res.valid:
         raise EvalVCRCLIError(f"Invalid Report v1: {'; '.join(res.errors)}")
@@ -655,6 +668,8 @@ def _handle_export(args: argparse.Namespace) -> int:
         rendered = to_markdown(data)
     elif fmt == "junit":
         rendered = to_junit(data)
+    elif fmt == "otlp":
+        rendered = to_json_pretty(report_to_otlp(data, include_content=include_content))
     else:
         rendered = to_json_pretty(data)
 
@@ -727,7 +742,7 @@ def build_parser() -> _StrictArgumentParser:
     run_p.add_argument("paths", nargs="*", help="Eval file or directory paths")
     run_p.add_argument(
         "--format",
-        choices=("pretty", "json", "sarif", "markdown", "junit"),
+        choices=("pretty", "json", "sarif", "markdown", "junit", "otlp"),
         default="pretty",
     )
     run_p.add_argument("--json", action="store_true", help="Alias for --format json")
@@ -834,13 +849,14 @@ def build_parser() -> _StrictArgumentParser:
     doctor_p.add_argument("--max-age-days", default=None)
     doctor_p.add_argument("--output", default=None, help="Write formatted output to file")
 
-    export_p = sub.add_parser("export", help="Export a Report v1 JSON file to SARIF/Markdown/JSON/JUnit")
-    export_p.add_argument("file", help="Path to report JSON file")
+    export_p = sub.add_parser("export", help="Export Report v1 or Cassette v1 JSON to SARIF/Markdown/JSON/JUnit/OTLP")
+    export_p.add_argument("file", help="Path to report or cassette JSON file")
     export_p.add_argument(
         "--format",
-        choices=("sarif", "markdown", "json", "junit"),
+        choices=("sarif", "markdown", "json", "junit", "otlp"),
         default="sarif",
     )
+    export_p.add_argument("--include-content", action="store_true", help="Include scrubbed content in OTLP spans")
     export_p.add_argument("--json", action="store_true", help="Alias for --format json")
     export_p.add_argument("--output", default=None)
 

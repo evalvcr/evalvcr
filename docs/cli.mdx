@@ -13,7 +13,7 @@ evalvcr run [paths...] [options]
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `--format <pretty\|json\|sarif\|markdown\|junit>` | `pretty` | Report output format |
+| `--format <pretty\|json\|sarif\|markdown\|junit\|otlp>` | `pretty` | Report output format |
 | `--json` | `false` | Alias for `--format json` |
 | `--mode <record\|replay\|auto\|strict>` | `replay` | VCR cassette mode |
 | `--threshold <num>` | `0.7` | Minimum average score (`0..1`) |
@@ -167,10 +167,10 @@ evalvcr doctor [paths...] \
 
 ## `evalvcr export`
 
-Convert a saved `evalvcr.report.v1` JSON file into SARIF 2.1.0, Markdown, JSON, or JUnit XML.
+Convert a saved `evalvcr.report.v1` JSON file into SARIF 2.1.0, Markdown, JSON, JUnit XML, or OpenTelemetry OTLP/JSON (OTLP also accepts `evalvcr.cassette.v1` files).
 
 ```bash
-evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--output <file>]
+evalvcr export <report-or-cassette.json> --format <sarif|markdown|json|junit|otlp> [--include-content] [--json] [--output <file>]
 ```
 
 ### JUnit XML
@@ -186,6 +186,14 @@ evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--ou
 
 ```bash
 evalvcr run evals --format junit --output evalvcr-junit.xml
+```
+
+### OpenTelemetry OTLP/JSON
+
+`--format otlp` (on `run` and `export`) emits a zero-dependency offline OTLP/JSON `ExportTraceServiceRequest` payload following OpenTelemetry GenAI semantic conventions (`gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.usage.*`, `rpc.method`, `gen_ai.tool.name`, `http.*`). Raw request/response bodies are omitted by default unless `--include-content` is passed, and all string attributes pass through `scrubText()`. TypeScript (`cassetteToOtlp`, `reportToOtlp`) and Python (`cassette_to_otlp`, `report_to_otlp`) produce byte-identical output.
+
+```bash
+evalvcr export .evalvcr/cassettes/weather-lookup.evalvcr.json --format otlp --output trace.otlp.json
 ```
 
 ## Global Flags

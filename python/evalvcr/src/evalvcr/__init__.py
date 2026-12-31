@@ -38,7 +38,9 @@ from evalvcr.interceptors import (
 )
 from evalvcr.report import (
     build_report,
+    cassette_to_otlp,
     format_pretty,
+    report_to_otlp,
     to_junit,
     to_markdown,
     to_sarif,

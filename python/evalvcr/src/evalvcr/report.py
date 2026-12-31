@@ -940,3 +940,6 @@ def to_junit(report: dict[str, Any]) -> str:
 
     out.append("</testsuites>\n")
     return "".join(out)
+
+
+from evalvcr.otlp import cassette_to_otlp, report_to_otlp  # noqa: E402, F401
