@@ -32,9 +32,10 @@ evalvcr run [paths...] [options]
 
 ### Evaluation Profiles (`standard` vs `strict`) and `NOT_EVALUATED`
 
-- `--profile standard` (default) preserves backward compatibility for suites with 0 cases or trials with 0 scorers.
-- `--profile strict` sets `profile: "strict"` in `evalvcr.report.v1` and fails closed with exit code `1`, `evaluationState: "NOT_EVALUATED"`, score `0`, and an `evalvcr/not-evaluated` finding whenever a run discovers 0 suites/cases, a suite executes 0 cases (including all-skipped suites), or a trial runs with 0 scorers, even when `--fail-on off` is passed.
-- Reports also carry `notEvaluatedReason` when `strict` triggers a `NOT_EVALUATED` failure. Pretty output appends `[NOT_EVALUATED]` to the status header and `[REQUIRED GATE FAILED]` to failing required scorer lines; Markdown output appends `Evaluation: NOT_EVALUATED` to the report metadata line.
+- `--profile standard` (default) preserves backward compatibility for suites with 0 cases or trials with 0 scorers (unless `allowEmpty: false` is passed programmatically).
+- `--profile strict` sets `profile: "strict"` in `evalvcr.report.v1` and fails closed with exit code `1` and an `evalvcr/not-evaluated` finding whenever a run discovers 0 suites/cases, a suite executes 0 cases (including all-skipped suites), or a trial runs with 0 scorers, even when `--fail-on off` is passed. Empty suites and 0-scorer trials are marked `evaluationState: "NOT_EVALUATED"` with score `0`.
+- In a mixed strict run (for example, one evaluated suite plus one empty suite), the empty suite is marked `evaluationState: "NOT_EVALUATED"` with `averageScore: 0`, the run exits `1`, and the report sets `notEvaluatedReason`. Top-level `report.evaluationState: "NOT_EVALUATED"`, the pretty `[NOT_EVALUATED]` status-header badge, and the Markdown `Evaluation: NOT_EVALUATED` metadata field apply only when the entire run is unevaluated (0 cases overall, or every evaluated suite/trial is `NOT_EVALUATED`).
+- Pretty output appends `[REQUIRED GATE FAILED]` to individual failing required scorer lines.
 - `--require-all-scorers` turns every scorer in the run into a non-compensable gate so no single failing scorer can be averaged out by passing scorers. See [Hard (Required) vs Soft Scorers](/scorers#hard-required-vs-soft-scorers).
 
 

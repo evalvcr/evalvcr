@@ -550,6 +550,12 @@ export async function runEvals(
   }
   const strictProfile = profile === "strict";
   const allowEmpty = options.allowEmpty ?? !strictProfile;
+  const emptyPolicyLabel = strictProfile
+    ? "under strict profile"
+    : "with allowEmpty=false";
+  const emptyPolicyRemediationTail = strictProfile
+    ? "or run with --profile standard."
+    : "or set allowEmpty: true.";
   const defaultThreshold = options.threshold ?? 0.7;
   const failOn: FailOnLevel = options.failOn ?? "error";
   const cassetteDir = options.cassetteDir ?? ".evalvcr/cassettes";
@@ -937,12 +943,12 @@ export async function runEvals(
               allFindings.push({
                 ruleId: "evalvcr/not-evaluated",
                 severity: "error",
-                message: "NOT_EVALUATED: trial ran with 0 scorers under strict profile.",
+                message: `NOT_EVALUATED: trial ran with 0 scorers ${emptyPolicyLabel}.`,
                 file: suiteFile,
                 suite: suite.name,
                 caseName,
                 remediation:
-                  "Attach at least one scorer to the suite or run with --profile standard.",
+                  `Attach at least one scorer to the suite ${emptyPolicyRemediationTail}`,
               });
             } else {
               trialScore = 1.0;
@@ -1133,11 +1139,11 @@ export async function runEvals(
         allFindings.push({
           ruleId: "evalvcr/not-evaluated",
           severity: "error",
-          message: `NOT_EVALUATED: suite "${suite.name}" ran 0 cases under strict profile.`,
+          message: `NOT_EVALUATED: suite "${suite.name}" ran 0 cases ${emptyPolicyLabel}.`,
           file: suiteFile,
           suite: suite.name,
           remediation:
-            "Provide at least one non-skipped eval case or run with --profile standard.",
+            `Provide at least one non-skipped eval case ${emptyPolicyRemediationTail}`,
         });
       } else {
         suiteAverageScore = 1.0;
@@ -1190,14 +1196,14 @@ export async function runEvals(
     reportEvaluationState = "NOT_EVALUATED";
     if (!allowEmpty) {
       hasNotEvaluatedFailure = true;
-      notEvaluatedReason = "NOT_EVALUATED: 0 cases evaluated under strict profile";
+      notEvaluatedReason = `NOT_EVALUATED: 0 cases evaluated ${emptyPolicyLabel}`;
       if (!allFindings.some((f) => f.ruleId === "evalvcr/not-evaluated")) {
         allFindings.push({
           ruleId: "evalvcr/not-evaluated",
           severity: "error",
-          message: "NOT_EVALUATED: run executed 0 suites/cases under strict profile.",
+          message: `NOT_EVALUATED: run executed 0 suites/cases ${emptyPolicyLabel}.`,
           remediation:
-            "Ensure at least one non-skipped eval suite with cases and scorers is discovered, or run with --profile standard.",
+            `Ensure at least one non-skipped eval suite with cases and scorers is discovered, ${emptyPolicyRemediationTail}`,
         });
       }
     }
@@ -1216,11 +1222,11 @@ export async function runEvals(
       reportEvaluationState = "NOT_EVALUATED";
       if (!allowEmpty) {
         notEvaluatedReason =
-          "NOT_EVALUATED: all evaluated suites/trials lacked scorers under strict profile";
+          `NOT_EVALUATED: all evaluated suites/trials lacked scorers ${emptyPolicyLabel}`;
       }
     } else if (hasNotEvaluatedFailure) {
       notEvaluatedReason =
-        "NOT_EVALUATED: one or more suites/trials ran with 0 cases or 0 scorers under strict profile";
+        `NOT_EVALUATED: one or more suites/trials ran with 0 cases or 0 scorers ${emptyPolicyLabel}`;
     }
   }
 

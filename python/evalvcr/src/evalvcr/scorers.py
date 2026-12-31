@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import inspect
 import ipaddress
@@ -310,7 +311,7 @@ def clamp_score(value: float) -> float:
         return 0.0
     if value >= 1.0:
         return 1.0
-    return round(float(value), 4)
+    return math.floor(float(f"{float(value):.15g}") * 10000.0 + 0.5) / 10000.0
 
 
 def _sanitize_findings(
@@ -405,12 +406,9 @@ def create_scorer(
 
 
 def require_scorer(scorer: Scorer) -> Scorer:
-    return Scorer(
-        name=scorer.name,
-        fn=scorer._fn,
-        description=scorer.description,
-        required=True,
-    )
+    wrapped = copy.copy(scorer)
+    wrapped.required = True
+    return wrapped
 
 
 def _to_text(value: Any) -> str:
@@ -1251,11 +1249,13 @@ def _make_guard_finding(
     max_len: int = 160,
     marker: str | None = None,
 ) -> dict[str, Any]:
+    safe_message = _redact_inline_credentials(scrub_text(message))[0]
+    safe_evidence = scrub_text(_redact_inline_credentials(raw_evidence)[0])
     finding: dict[str, Any] = {
         "ruleId": rule_id,
         "severity": severity,
-        "message": message,
-        "evidence": _slice_centered_evidence(scrub_text(raw_evidence), max_len, marker),
+        "message": safe_message,
+        "evidence": _slice_centered_evidence(safe_evidence, max_len, marker),
         "remediation": remediation,
     }
     if ctx.file:

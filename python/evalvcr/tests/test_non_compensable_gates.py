@@ -20,6 +20,7 @@ if str(SRC_DIR) not in sys.path:
 from evalvcr import (  # noqa: E402
     Scorer,
     allowed_tools_only,
+    clamp_score,
     clear_registered_suites,
     create_scorer,
     define_eval,
@@ -351,9 +352,22 @@ class TestNonCompensableScorerGates(unittest.TestCase):
         self.assertEqual(ff["file"], "suite.eval.py")
         self.assertEqual(ff["suite"], "pol")
         self.assertEqual(ff["caseName"], "c1")
+        self.assertNotIn("alice@example.com", ff["message"])
+        self.assertIn("[REDACTED:PII]", ff["message"])
         self.assertNotIn("alice@example.com", ff["evidence"])
         self.assertIn("[REDACTED:PII]", ff["evidence"])
         self.assertIn("Remove or block invocations", ff["remediation"])
+
+        # Inline credential secret in tool name is scrubbed in both message and evidence
+        secret_tool = "api_key=sk-ant-1234567890abcdefghij"
+        s_res = forbidden_tools([secret_tool]).score(
+            {"output": {"toolCalls": [secret_tool]}}
+        )
+        sf = s_res["findings"][0]
+        self.assertNotIn("1234567890abcdefghij", sf["message"])
+        self.assertIn("[REDACTED:SECRET]", sf["message"])
+        self.assertNotIn("1234567890abcdefghij", sf["evidence"])
+        self.assertIn("[REDACTED:SECRET]", sf["evidence"])
 
         # allowed_tools_only missing required tool
         m_res = allowed_tools_only(["read"], require_at_least_one=True, severity="warning").score(
@@ -383,6 +397,8 @@ class TestNonCompensableScorerGates(unittest.TestCase):
         df = d_res["findings"][0]
         self.assertEqual(df["ruleId"], "evalvcr/disallowed-tool")
         self.assertEqual(df["severity"], "error")
+        self.assertNotIn("bob@example.com", df["message"])
+        self.assertIn("[REDACTED:PII]", df["message"])
         self.assertNotIn("bob@example.com", df["evidence"])
         self.assertIn("[REDACTED:PII]", df["evidence"])
 
@@ -591,6 +607,121 @@ class TestNonCompensableScorerGates(unittest.TestCase):
             self.assertEqual(bad_proc.returncode, 2)
             self.assertIn("evalvcr:", bad_proc.stderr)
             self.assertNotIn("Traceback", bad_proc.stderr)
+
+    def test_require_scorer_preserves_subclass_override_and_attributes(self) -> None:
+        class _CustomScorer(Scorer):
+            def __init__(self, name: str, tag: str) -> None:
+                super().__init__(name, lambda _ctx: {"score": 1.0, "passed": True})
+                self.tag = tag
+
+            def score(self, ctx: object) -> dict[str, object]:
+                return {"name": self.name, "score": 0.0, "passed": False, "metadata": {"tag": self.tag}}
+
+        orig = _CustomScorer("custom_sub", "v1")
+        wrapped = require_scorer(orig)
+        self.assertIsInstance(wrapped, _CustomScorer)
+        self.assertFalse(orig.required)
+        self.assertTrue(wrapped.required)
+        self.assertEqual(wrapped.tag, "v1")
+        self.assertEqual(wrapped.score({"output": "x"}), {"name": "custom_sub", "score": 0.0, "passed": False, "metadata": {"tag": "v1"}})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = define_eval(
+                "subclass-gate",
+                data=[{"name": "c1", "input": "x"}],
+                task=lambda inp, _ctx: inp,
+                scorers=[_soft_one("s1"), _soft_one("s2"), _soft_one("s3"), wrapped],
+                score_threshold=0.7,
+            )
+            rep = run_evals([suite], cassette_dir=tmp)
+            self.assertEqual(rep["status"], "failed")
+            self.assertEqual(rep["exitCode"], 1)
+            self.assertEqual(rep["suites"][0]["cases"][0]["trials"][0]["failedGates"], ["custom_sub"])
+
+    def test_pretty_repeated_scorer_name_labels_only_failing_required_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = define_eval(
+                "dup-name",
+                data=[{"name": "c1", "input": "x"}],
+                task=lambda inp, _ctx: inp,
+                scorers=[
+                    create_scorer("gate", lambda _ctx: {"score": 1.0, "passed": True}),
+                    create_scorer("gate", lambda _ctx: {"score": 0.0, "passed": False}, required=True),
+                    create_scorer("num_fail", lambda _ctx: 0.4, required=True),
+                    create_scorer("num_pass", lambda _ctx: 0.8, required=True),
+                ],
+                score_threshold=0.7,
+            )
+            rep = run_evals([suite], cassette_dir=tmp)
+            self.assertEqual(rep["status"], "failed")
+            pretty = format_pretty(rep)
+            self.assertIn("- gate: 1.0\n", pretty)
+            self.assertNotIn("- gate: 1.0 [REQUIRED GATE FAILED]", pretty)
+            self.assertIn("- gate: 0.0 [REQUIRED GATE FAILED]", pretty)
+            self.assertIn("- num_fail: 0.4 [REQUIRED GATE FAILED]", pretty)
+            self.assertIn("- num_pass: 0.8\n", pretty)
+            self.assertNotIn("- num_pass: 0.8 [REQUIRED GATE FAILED]", pretty)
+
+    def test_standard_allow_empty_false_diagnostics_wording(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            no_scorer = define_eval(
+                "std-no-scorer",
+                data=[{"name": "c1", "input": "x"}],
+                task=lambda inp, _ctx: inp,
+                scorers=[],
+            )
+            rep_scorer = run_evals([no_scorer], cassette_dir=tmp, profile="standard", allow_empty=False)
+            self.assertEqual(rep_scorer["status"], "failed")
+            self.assertEqual(rep_scorer["exitCode"], 1)
+            self.assertIn("with allow_empty=False", rep_scorer["notEvaluatedReason"])
+            self.assertNotIn("under strict profile", rep_scorer["notEvaluatedReason"])
+            finding = next(f for f in rep_scorer["findings"] if f["ruleId"] == "evalvcr/not-evaluated")
+            self.assertIn("with allow_empty=False", finding["message"])
+            self.assertIn("set allow_empty=True", finding["remediation"])
+            self.assertNotIn("--profile standard", finding["remediation"])
+
+            empty_suite = define_eval("std-empty-data", data=[], task=lambda inp, _ctx: inp, scorers=[exact_match()])
+            rep_empty = run_evals([empty_suite], cassette_dir=tmp, profile="standard", allow_empty=False)
+            self.assertIn("with allow_empty=False", rep_empty["notEvaluatedReason"])
+            self.assertIn("set allow_empty=True", rep_empty["findings"][0]["remediation"])
+            self.assertNotIn("--profile standard", rep_empty["findings"][0]["remediation"])
+
+            rep_zero = run_evals([], cassette_dir=tmp, profile="standard", allow_empty=False)
+            self.assertIn("with allow_empty=False", rep_zero["notEvaluatedReason"])
+            self.assertIn("set allow_empty=True", rep_zero["findings"][0]["remediation"])
+            self.assertNotIn("--profile standard", rep_zero["findings"][0]["remediation"])
+
+    def test_half_up_rounding_boundary_matches_js(self) -> None:
+        self.assertEqual(clamp_score(0.69995), 0.7)
+        self.assertEqual(clamp_score(0.00015), 0.0001)
+        self.assertEqual(clamp_score(0.99995), 1.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            single = define_eval(
+                "half-up-single",
+                data=[{"name": "c1", "input": "x"}],
+                task=lambda inp, _ctx: inp,
+                scorers=[create_scorer("boundary", lambda _ctx: 0.69995, required=True)],
+                score_threshold=0.7,
+            )
+            rep_single = run_evals([single], cassette_dir=tmp)
+            self.assertEqual(rep_single["status"], "passed")
+            self.assertEqual(rep_single["exitCode"], 0)
+            self.assertEqual(rep_single["summary"]["averageScore"], 0.7)
+
+            averaged = define_eval(
+                "half-up-avg",
+                data=[{"name": "c1", "input": "x"}],
+                task=lambda inp, _ctx: inp,
+                scorers=[
+                    create_scorer("s1", lambda _ctx: 0.6999),
+                    create_scorer("s2", lambda _ctx: 0.7),
+                ],
+                score_threshold=0.7,
+            )
+            rep_avg = run_evals([averaged], cassette_dir=tmp)
+            self.assertEqual(rep_avg["status"], "passed")
+            self.assertEqual(rep_avg["exitCode"], 0)
+            self.assertEqual(rep_avg["summary"]["averageScore"], 0.7)
 
 
 if __name__ == "__main__":

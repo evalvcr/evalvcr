@@ -625,6 +625,14 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
     ]
     for suite in report_or_cassette.get("suites", []):
         mark = "PASS" if suite.get("passed") else "FAIL"
+        suite_threshold = suite.get("threshold", report_or_cassette.get("threshold", 0.0))
+        threshold_num = (
+            float(suite_threshold)
+            if isinstance(suite_threshold, (int, float))
+            and not isinstance(suite_threshold, bool)
+            and math.isfinite(float(suite_threshold))
+            else 0.0
+        )
         lines.append(
             f"  - [{mark}] {suite.get('name', '')}: score={suite.get('averageScore', 0)} "
             f"({len(suite.get('cases', []))} case(s))"
@@ -641,16 +649,22 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
                 trial_scores = trial.get("scores") or []
                 if trial.get("evaluationState") == "NOT_EVALUATED" and not trial_scores:
                     lines.append("          - NOT_EVALUATED (0 scorers)")
-                failed_gates = set(trial.get("failedGates") or [])
                 for score_entry in trial_scores:
                     scorer_name = score_entry.get("name", "scorer")
+                    raw_score = score_entry.get("score")
+                    score_passed = score_entry.get("passed")
+                    entry_failed = score_passed is False or (
+                        score_passed is None
+                        and (
+                            not isinstance(raw_score, (int, float))
+                            or isinstance(raw_score, bool)
+                            or not math.isfinite(float(raw_score))
+                            or float(raw_score) < threshold_num
+                        )
+                    )
                     gate_badge = (
                         " [REQUIRED GATE FAILED]"
-                        if (
-                            score_entry.get("required") is True
-                            and score_entry.get("passed") is False
-                        )
-                        or scorer_name in failed_gates
+                        if score_entry.get("required") is True and entry_failed
                         else ""
                     )
                     lines.append(

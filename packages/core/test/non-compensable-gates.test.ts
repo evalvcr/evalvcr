@@ -113,7 +113,89 @@ describe("non-compensable required scorer gates (EV-01)", () => {
     expect(pretty).toContain("s1: 1");
     expect(pretty).not.toContain("s1: 1 [REQUIRED GATE FAILED]");
 
+    // requireScorer() preserves class instance prototype methods and receiver without mutating original
+    class ThresholdClassScorer {
+      name = "classGate";
+      description = "class-based scorer";
+      private readonly target: number;
+      constructor(target: number) {
+        this.target = target;
+      }
+      score(ctx: { output: unknown }) {
+        const val = Number(ctx.output);
+        return {
+          name: this.name,
+          score: val >= this.target ? 1 : 0,
+          passed: val >= this.target,
+        };
+      }
+    }
+    const classInstance = new ThresholdClassScorer(5);
+    const wrappedClass = requireScorer(classInstance);
+    expect("required" in classInstance).toBe(false);
+    expect(wrappedClass.name).toBe("classGate");
+    expect(wrappedClass.description).toBe("class-based scorer");
+    expect(wrappedClass.required).toBe(true);
+    const classSuite = defineEval("class-gate", {
+      data: [{ input: "1", name: "below-target" }],
+      task: (input) => input,
+      scorers: [soft("s1"), soft("s2"), soft("s3"), wrappedClass],
+    });
+    const classReport = await runEvals({
+      suites: [classSuite],
+      cassetteDir: dir,
+      noPersist: true,
+      threshold: 0.7,
+    });
+    expect(classReport.summary.averageScore).toBe(0.75);
+    expect(classReport.status).toBe("failed");
+    expect(classReport.suites[0]!.cases[0]!.trials[0]!.failedGates).toEqual([
+      "classGate",
+    ]);
+
     await assertValidReport(report);
+  });
+
+  it("labels only failing required results in pretty output when scorers share a name", async () => {
+    const dir = makeTempDir();
+    const softPass = createScorer({
+      name: "gate",
+      scorer: () => ({ score: 1, passed: true }),
+    });
+    const reqPass = createScorer({
+      name: "gate",
+      required: true,
+      scorer: () => ({ score: 1, passed: true }),
+    });
+    const reqFail = createScorer({
+      name: "gate",
+      required: true,
+      scorer: () => ({ score: 0, passed: false }),
+    });
+    const reqNumericFail = createScorer({
+      name: "numGate",
+      required: true,
+      scorer: () => 0.4,
+    });
+    const suite = defineEval("repeated-name", {
+      data: [{ input: "x", name: "c1" }],
+      task: (input) => input,
+      scorers: [softPass, reqPass, reqFail, reqNumericFail],
+    });
+    const report = await runEvals({
+      suites: [suite],
+      cassetteDir: dir,
+      noPersist: true,
+      threshold: 0.7,
+    });
+    expect(report.status).toBe("failed");
+    const lines = formatPretty(report, { color: false }).split("\n");
+    expect(lines.filter((l) => l.includes("- gate: 1"))).toHaveLength(2);
+    expect(
+      lines.some((l) => l.includes("- gate: 1") && l.includes("[REQUIRED GATE FAILED]"))
+    ).toBe(false);
+    expect(lines).toContain("      - gate: 0 [REQUIRED GATE FAILED]");
+    expect(lines).toContain("      - numGate: 0.4 [REQUIRED GATE FAILED]");
   });
 
   it("cannot be averaged out across multiple trials", async () => {
@@ -562,7 +644,7 @@ describe("strict profile NOT_EVALUATED gates (EV-16 / SC-B08)", () => {
     expect(allowEmptyReport.evaluationState).toBe("NOT_EVALUATED");
     expect(allowEmptyReport.notEvaluatedReason).toBeUndefined();
 
-    // allowEmpty: false opts standard profile into strict empty checks
+    // allowEmpty: false opts standard profile into empty checks with policy-accurate diagnostics
     const denyEmptyReport = await runEvals({
       suites: [noScorers],
       cassetteDir: dir,
@@ -572,6 +654,57 @@ describe("strict profile NOT_EVALUATED gates (EV-16 / SC-B08)", () => {
     });
     expect(denyEmptyReport.status).toBe("failed");
     expect(denyEmptyReport.exitCode).toBe(1);
+    expect(denyEmptyReport.notEvaluatedReason).toContain("allowEmpty=false");
+    expect(denyEmptyReport.notEvaluatedReason).not.toContain("strict profile");
+    expect(denyEmptyReport.findings[0]?.message).toContain("allowEmpty=false");
+    expect(denyEmptyReport.findings[0]?.message).not.toContain("strict profile");
+    expect(denyEmptyReport.findings[0]?.remediation).toContain("allowEmpty: true");
+    expect(denyEmptyReport.findings[0]?.remediation).not.toContain("--profile standard");
+
+    const denyEmptyDataSuite = defineEval("std-empty-data", {
+      data: [],
+      task: (input) => input,
+      scorers: [createScorer({ name: "s", scorer: () => 1 })],
+    });
+    const denyEmptyDataReport = await runEvals({
+      suites: [denyEmptyDataSuite],
+      cassetteDir: dir,
+      noPersist: true,
+      profile: "standard",
+      allowEmpty: false,
+    });
+    expect(denyEmptyDataReport.notEvaluatedReason).toContain("allowEmpty=false");
+    expect(denyEmptyDataReport.notEvaluatedReason).not.toContain("strict profile");
+    expect(denyEmptyDataReport.findings[0]?.message).toContain("allowEmpty=false");
+    expect(denyEmptyDataReport.findings[0]?.remediation).toContain("allowEmpty: true");
+
+    const denyZeroSuitesReport = await runEvals({
+      suites: [],
+      cassetteDir: dir,
+      noPersist: true,
+      profile: "standard",
+      allowEmpty: false,
+    });
+    expect(denyZeroSuitesReport.notEvaluatedReason).toContain("allowEmpty=false");
+    expect(denyZeroSuitesReport.notEvaluatedReason).not.toContain("strict profile");
+    expect(denyZeroSuitesReport.findings[0]?.message).toContain("allowEmpty=false");
+    expect(denyZeroSuitesReport.findings[0]?.remediation).toContain("allowEmpty: true");
+
+    const okSuite = defineEval("std-ok", {
+      data: [{ input: "ok", name: "c1" }],
+      task: (input) => input,
+      scorers: [createScorer({ name: "s", scorer: () => 1 })],
+    });
+    const denyMixedReport = await runEvals({
+      suites: [okSuite, denyEmptyDataSuite],
+      cassetteDir: dir,
+      noPersist: true,
+      profile: "standard",
+      allowEmpty: false,
+    });
+    expect(denyMixedReport.status).toBe("failed");
+    expect(denyMixedReport.notEvaluatedReason).toContain("allowEmpty=false");
+    expect(denyMixedReport.notEvaluatedReason).not.toContain("strict profile");
 
     // Invalid profile throws EvalVCRInputError
     await expect(

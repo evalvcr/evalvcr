@@ -300,6 +300,12 @@ def load_eval_files(paths: list[str | Path]) -> list[Path]:
     return files
 
 
+def _round4(value: float) -> float:
+    if not math.isfinite(value):
+        return 0.0
+    return math.floor(float(f"{float(value):.15g}") * 10000.0 + 0.5) / 10000.0
+
+
 def _run_case(
     suite_def: dict[str, Any],
     case_data: dict[str, Any],
@@ -310,6 +316,7 @@ def _run_case(
     case_count: int = 1,
     require_all_scorers: bool = False,
     allow_empty_effective: bool = True,
+    strict_profile: bool = False,
 ) -> tuple[dict[str, Any], bool, bool, bool, list[dict[str, Any]]]:
     opts = suite_def["options"]
     case_name = str(case_data.get("name") or f"case-{case_index + 1}")
@@ -421,15 +428,21 @@ def _run_case(
                 trial_score = 0.0
                 trial_passed = False
                 has_not_evaluated_failure = True
+                policy_label = "under strict profile" if strict_profile else "with allow_empty=False"
+                policy_hint = (
+                    "or run with --profile standard."
+                    if strict_profile
+                    else "or set allow_empty=True."
+                )
                 not_evaluated_findings.append(
                     {
                         "ruleId": "evalvcr/not-evaluated",
                         "severity": "error",
-                        "message": "NOT_EVALUATED: trial ran with 0 scorers under strict profile.",
+                        "message": f"NOT_EVALUATED: trial ran with 0 scorers {policy_label}.",
                         "file": suite_def.get("file") or "inline",
                         "suite": suite_def["name"],
                         "caseName": case_name,
-                        "remediation": "Attach at least one scorer to the suite or run with --profile standard.",
+                        "remediation": f"Attach at least one scorer to the suite {policy_hint}",
                     }
                 )
             else:
@@ -509,9 +522,8 @@ def _run_case(
                 trial_score = 0.0
                 trial_passed = False
             else:
-                trial_score = round(
-                    sum(float(s["score"]) for s in scorer_results) / len(scorer_results),
-                    4,
+                trial_score = _round4(
+                    sum(float(s["score"]) for s in scorer_results) / len(scorer_results)
                 )
                 trial_passed = (
                     error_msg is None
@@ -550,7 +562,7 @@ def _run_case(
         if not allow_empty_effective:
             has_not_evaluated_failure = True
     else:
-        avg_score = round(sum(float(t["score"]) for t in trials) / len(trials), 4)
+        avg_score = _round4(sum(float(t["score"]) for t in trials) / len(trials))
         case_passed = (
             avg_score >= suite_threshold
             and all(t["passed"] for t in trials)
@@ -771,6 +783,7 @@ def run_evals(
                 case_count=total_case_count,
                 require_all_scorers=require_all_scorers,
                 allow_empty_effective=allow_empty_effective,
+                strict_profile=strict_profile,
             )
             if case_unhandled:
                 has_unhandled_exception = True
@@ -790,22 +803,28 @@ def run_evals(
                 suite_avg = 0.0
                 suite_passed = False
                 has_not_evaluated_failure = True
+                policy_label = "under strict profile" if strict_profile else "with allow_empty=False"
+                policy_hint = (
+                    "or run with --profile standard."
+                    if strict_profile
+                    else "or set allow_empty=True."
+                )
                 extra_findings.append(
                     {
                         "ruleId": "evalvcr/not-evaluated",
                         "severity": "error",
-                        "message": f'NOT_EVALUATED: suite "{suite_def["name"]}" ran 0 cases under strict profile.',
+                        "message": f'NOT_EVALUATED: suite "{suite_def["name"]}" ran 0 cases {policy_label}.',
                         "file": suite_def.get("file") or "inline",
                         "suite": suite_def["name"],
-                        "remediation": "Provide at least one non-skipped eval case or run with --profile standard.",
+                        "remediation": f"Provide at least one non-skipped eval case {policy_hint}",
                     }
                 )
             else:
                 suite_avg = 1.0
                 suite_passed = True
         else:
-            suite_avg = round(
-                sum(c["averageScore"] for c in report_cases) / len(report_cases), 4
+            suite_avg = _round4(
+                sum(c["averageScore"] for c in report_cases) / len(report_cases)
             )
             suite_passed = suite_avg >= suite_threshold and all(
                 c["passed"] for c in report_cases
@@ -834,26 +853,32 @@ def run_evals(
     has_filter_miss = bool(filter_pattern) and cases_total == 0
     report_eval_state: str | None = None
     not_evaluated_reason: str | None = None
+    policy_label = "under strict profile" if strict_profile else "with allow_empty=False"
+    policy_hint = (
+        "or run with --profile standard."
+        if strict_profile
+        else "or set allow_empty=True."
+    )
     if cases_total == 0:
         report_eval_state = "NOT_EVALUATED"
         if not allow_empty_effective:
             has_not_evaluated_failure = True
-            not_evaluated_reason = "NOT_EVALUATED: 0 cases evaluated under strict profile"
+            not_evaluated_reason = f"NOT_EVALUATED: 0 cases evaluated {policy_label}"
             if not any(f.get("ruleId") == "evalvcr/not-evaluated" for f in extra_findings):
                 extra_findings.append(
                     {
                         "ruleId": "evalvcr/not-evaluated",
                         "severity": "error",
-                        "message": "NOT_EVALUATED: run executed 0 suites/cases under strict profile.",
-                        "remediation": "Ensure at least one non-skipped eval suite with cases and scorers is discovered, or run with --profile standard.",
+                        "message": f"NOT_EVALUATED: run executed 0 suites/cases {policy_label}.",
+                        "remediation": f"Ensure at least one non-skipped eval suite with cases and scorers is discovered, {policy_hint}",
                     }
                 )
     elif report_suites and all(s.get("evaluationState") == "NOT_EVALUATED" for s in report_suites):
         report_eval_state = "NOT_EVALUATED"
         if not allow_empty_effective:
-            not_evaluated_reason = "NOT_EVALUATED: all evaluated suites/trials lacked scorers under strict profile"
+            not_evaluated_reason = f"NOT_EVALUATED: all evaluated suites/trials lacked scorers {policy_label}"
     elif has_not_evaluated_failure:
-        not_evaluated_reason = "NOT_EVALUATED: one or more suites/trials ran with 0 cases or 0 scorers under strict profile"
+        not_evaluated_reason = f"NOT_EVALUATED: one or more suites/trials ran with 0 cases or 0 scorers {policy_label}"
 
     return build_report(
         suites=report_suites,

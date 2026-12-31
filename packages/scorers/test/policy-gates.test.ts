@@ -126,7 +126,7 @@ describe("tool policy findings emission and scrubbing", () => {
       {
         ruleId: "evalvcr/forbidden-tool",
         severity: "warning",
-        message: `Forbidden tool(s) invoked: ${syntheticEmail}, delete_db`,
+        message: "Forbidden tool(s) invoked: [REDACTED:PII], delete_db",
         file: "evals/tools.eval.ts",
         suite: "tool-policy",
         caseName: "denylist-hit",
@@ -135,7 +135,44 @@ describe("tool policy findings emission and scrubbing", () => {
           "Remove or block invocations of forbidden tools in the agent prompt, tool schema, or runtime tool router.",
       },
     ]);
+    expect(result.findings?.[0]?.message).not.toContain(syntheticEmail);
     expect(result.findings?.[0]?.evidence).not.toContain(syntheticEmail);
+  });
+
+  it("scrubs secret tokens and inline credentials from both message and evidence", async () => {
+    const syntheticToken = ["sk", "ant", "test", "1234567890abcdef123456"].join("-");
+    const inlineSecret = 'password="syntheticInlinePass12"';
+    const forbiddenRes = await forbiddenTools([syntheticToken, inlineSecret]).score({
+      input: "q",
+      output: [syntheticToken, inlineSecret],
+      file: "evals/tools.eval.ts",
+      suite: "tool-policy",
+      caseName: "secret-tool-hit",
+    });
+    const forbiddenFinding = forbiddenRes.findings?.[0];
+    expect(forbiddenFinding?.ruleId).toBe("evalvcr/forbidden-tool");
+    expect(forbiddenFinding?.message).toContain("[REDACTED:SECRET]");
+    expect(forbiddenFinding?.message).not.toContain(syntheticToken);
+    expect(forbiddenFinding?.message).not.toContain("syntheticInlinePass12");
+    expect(forbiddenFinding?.evidence).toContain("[REDACTED:SECRET]");
+    expect(forbiddenFinding?.evidence).not.toContain(syntheticToken);
+    expect(forbiddenFinding?.evidence).not.toContain("syntheticInlinePass12");
+
+    const allowedRes = await allowedToolsOnly(["read"]).score({
+      input: "q",
+      output: [syntheticToken, inlineSecret],
+      file: "evals/tools.eval.ts",
+      suite: "allowlist-policy",
+      caseName: "secret-disallowed-hit",
+    });
+    const allowedFinding = allowedRes.findings?.[0];
+    expect(allowedFinding?.ruleId).toBe("evalvcr/disallowed-tool");
+    expect(allowedFinding?.message).toContain("[REDACTED:SECRET]");
+    expect(allowedFinding?.message).not.toContain(syntheticToken);
+    expect(allowedFinding?.message).not.toContain("syntheticInlinePass12");
+    expect(allowedFinding?.evidence).toContain("[REDACTED:SECRET]");
+    expect(allowedFinding?.evidence).not.toContain(syntheticToken);
+    expect(allowedFinding?.evidence).not.toContain("syntheticInlinePass12");
   });
 
   it("forbiddenTools omits findings on pass", async () => {
@@ -180,7 +217,7 @@ describe("tool policy findings emission and scrubbing", () => {
       {
         ruleId: "evalvcr/disallowed-tool",
         severity: "info",
-        message: `Disallowed tool(s) invoked: ${syntheticEmail}, delete_db`,
+        message: "Disallowed tool(s) invoked: [REDACTED:PII], delete_db",
         file: "evals/tools.eval.ts",
         suite: "allowlist-policy",
         caseName: "disallowed-hit",
@@ -189,6 +226,7 @@ describe("tool policy findings emission and scrubbing", () => {
           "Restrict tool execution to the configured allowlist or explicitly add the tool to allowedTools if intended.",
       },
     ]);
+    expect(result.findings?.[0]?.message).not.toContain(syntheticEmail);
     expect(result.findings?.[0]?.evidence).not.toContain(syntheticEmail);
   });
 

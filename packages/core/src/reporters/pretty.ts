@@ -72,9 +72,13 @@ export function formatPretty(
       for (const trial of tc.trials) {
         if (!tc.passed) {
           for (const score of trial.scores) {
-            const gateFailed =
-              (score.required && score.passed === false) ||
-              (trial.failedGates?.includes(score.name) ?? false);
+            const scorerFailed =
+              score.passed === false ||
+              (score.passed === undefined &&
+                (typeof score.score !== "number" ||
+                  !Number.isFinite(score.score) ||
+                  score.score < suite.threshold));
+            const gateFailed = score.required === true && scorerFailed;
             const gateNote = gateFailed ? " [REQUIRED GATE FAILED]" : "";
             lines.push(`      - ${score.name}: ${score.score}${gateNote}`);
           }

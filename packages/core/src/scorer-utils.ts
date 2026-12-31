@@ -78,8 +78,12 @@ export function requireScorer<
   scorer: Scorer<TInput, TOutput, TExpected>
 ): Scorer<TInput, TOutput, TExpected> {
   return {
-    ...scorer,
+    name: scorer.name,
+    ...(scorer.description !== undefined
+      ? { description: scorer.description }
+      : {}),
     required: true,
+    score: (ctx) => scorer.score(ctx),
   };
 }
 
