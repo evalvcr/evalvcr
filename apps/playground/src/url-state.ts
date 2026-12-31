@@ -35,7 +35,7 @@ export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcutDescriptor[] = [
   { keys: ["?"], description: "Toggle keyboard shortcuts cheat sheet", scope: "Global" },
   { keys: ["Esc"], description: "Dismiss dialog or clear active search", scope: "Global" },
   { keys: ["/"], description: "Focus waterfall span search", scope: "Global" },
-  { keys: ["1–5"], description: "Switch tabs (Waterfall, Drift, Security, Policy & Schema, Export)", scope: "Global" },
+  { keys: ["1–6"], description: "Switch tabs (Waterfall, Drift, Security, Policy & Schema, Chaos & Doctor, Export & CI)", scope: "Global" },
   { keys: ["←", "→"], description: "Cycle focused tab bar (or [ / ])", scope: "Global" },
   { keys: ["↑", "↓"], description: "Select previous / next visible span (or k / j)", scope: "Waterfall" },
   { keys: ["Home", "End"], description: "Jump to first / last visible span", scope: "Waterfall" },
@@ -148,7 +148,7 @@ export function serializeHashFilterState(state: HashFilterState): string {
   return parts.length > 0 ? `#${parts.join("&")}` : "";
 }
 
-export type PlaygroundTab = "timeline" | "diff" | "findings" | "policy" | "export";
+export type PlaygroundTab = "timeline" | "diff" | "findings" | "policy" | "chaos" | "export";
 
 export interface ShortcutKeyInput {
   key: string;
@@ -181,6 +181,7 @@ const TAB_ORDER: readonly PlaygroundTab[] = [
   "diff",
   "findings",
   "policy",
+  "chaos",
   "export",
 ];
 
@@ -226,7 +227,8 @@ export function resolvePlaygroundShortcut(input: ShortcutKeyInput): PlaygroundSh
     input.key === "2" ||
     input.key === "3" ||
     input.key === "4" ||
-    input.key === "5"
+    input.key === "5" ||
+    input.key === "6"
   ) {
     const tab = TAB_ORDER[Number(input.key) - 1];
     return tab ? { type: "switch-tab", tab } : { type: "noop" };

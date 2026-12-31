@@ -229,7 +229,7 @@ describe("Playground v2 Volatile-Field Normalizer Sandbox & Closest-Candidate Mi
     const tablist = q(root, '[role="tablist"]');
     expect(tablist.hasAttribute("aria-controls")).toBe(false);
     const tabs = Array.from(root.querySelectorAll<HTMLElement>('[role="tab"]'));
-    expect(tabs.length).toBe(5);
+    expect(tabs.length).toBe(6);
     for (const tab of tabs) {
       expect(tab.getAttribute("aria-controls")).toBe("workbench-panel");
       expect(tab.getAttribute("tabindex")).toBe(
@@ -295,7 +295,7 @@ describe("Playground v2 New Presets, Schema & Policy Tab", () => {
     const root = mount("/?sample=multi-agent-handoff");
     expect(q(root, ".handoff-panel").textContent).toContain("planner");
 
-    // Keyboard shortcut '4' opens Schema & Policy, '5' opens Export
+    // Keyboard shortcut '4' opens Schema & Policy, '5' opens Chaos & Doctor, '6' opens Export & CI
     pressKey("4");
     expect(activeTab(root)).toBe("policy");
     expect(q(root, '[data-schema-report="evalvcr.cassette.v1"]').textContent).toContain(
@@ -307,6 +307,9 @@ describe("Playground v2 New Presets, Schema & Policy Tab", () => {
     expect(q(root, '[data-policy-scorer="toolCallOrder"]').textContent).toContain("pass 100%");
 
     pressKey("5");
+    expect(activeTab(root)).toBe("chaos");
+
+    pressKey("6");
     expect(activeTab(root)).toBe("export");
   });
 

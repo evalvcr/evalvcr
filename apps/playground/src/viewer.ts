@@ -9,11 +9,13 @@ import {
   DEFAULT_FAULT_SEED,
   renderChaosPySnippet,
   renderChaosTsSnippet,
+  simulateChaosReplay,
   type ChaosPresetControls,
 } from "./chaos";
 import {
   policyDraftsFromConfig,
   renderAgentHandoffPanel,
+  renderChaosAndDoctorSection,
   renderMcpSessionToolsPanel,
   renderNormalizedDriftRows,
   renderNormalizerTsCode,
@@ -151,10 +153,77 @@ export interface TimelineFilterState {
   spanQuery: string;
 }
 
+const MAX_JSON_INPUT_BYTES = 10 * 1024 * 1024;
+
+const FEATURED_SAMPLE_IDS: readonly SampleId[] = [
+  "report-passing",
+  "drift-pair",
+  "chaos-fault-replay",
+  "doctor-hygiene-audit",
+  "report-regression-diff",
+];
+
+const SAMPLE_MENU_GROUPS: ReadonlyArray<{
+  label: string;
+  ids: readonly SampleId[];
+}> = [
+  { label: "Core & Traces", ids: ["cassette-mcp", "report-findings"] },
+  {
+    label: "Streaming & MCP",
+    ids: ["streaming-gemini-guard", "multi-agent-handoff", "mcp-session-resumption"],
+  },
+  { label: "Policy", ids: ["policy-forbidden-tools"] },
+];
+
+type ChaosPresetKey = "rate-limit-storm" | "flaky-sse-mcp" | "full-chaos" | "clear-all";
+
+const CHAOS_PRESET_MAP: Record<ChaosPresetKey, Omit<ChaosPresetControls, "seed" | "probability">> = {
+  "rate-limit-storm": {
+    enableRateLimit429: true,
+    enableServiceUnavailable503: true,
+    enableTimeout: false,
+    enableTruncatedStream: false,
+    enableMcpError: false,
+    enableMalformedJson: false,
+  },
+  "flaky-sse-mcp": {
+    enableRateLimit429: false,
+    enableServiceUnavailable503: false,
+    enableTimeout: false,
+    enableTruncatedStream: true,
+    enableMcpError: true,
+    enableMalformedJson: false,
+  },
+  "full-chaos": {
+    enableRateLimit429: true,
+    enableServiceUnavailable503: true,
+    enableTimeout: true,
+    enableTruncatedStream: true,
+    enableMcpError: true,
+    enableMalformedJson: true,
+  },
+  "clear-all": {
+    enableRateLimit429: false,
+    enableServiceUnavailable503: false,
+    enableTimeout: false,
+    enableTruncatedStream: false,
+    enableMcpError: false,
+    enableMalformedJson: false,
+  },
+};
+
+function formatReadableMetricText(text: string): string {
+  return text.replace(/\b(\d+\.\d{2,})%/g, (_, numStr: string) => {
+    const num = Number(numStr);
+    return Number.isFinite(num) ? `${num.toFixed(1)}%` : `${numStr}%`;
+  });
+}
+
 function normalizeTab(raw: string | null): ActiveTab {
   if (raw === "diff") return "diff";
   if (raw === "findings") return "findings";
   if (raw === "policy") return "policy";
+  if (raw === "chaos") return "chaos";
   if (raw === "export") return "export";
   return "timeline";
 }
@@ -168,12 +237,13 @@ export function resolveInitialTab(
     tabParam === "diff" ||
     tabParam === "findings" ||
     tabParam === "policy" ||
+    tabParam === "chaos" ||
     tabParam === "export"
   ) {
     return normalizeTab(tabParam);
   }
   if (sampleId === "drift-pair" || sampleId === "report-regression-diff") return "diff";
-  if (sampleId === "chaos-fault-replay" || sampleId === "doctor-hygiene-audit") return "policy";
+  if (sampleId === "chaos-fault-replay" || sampleId === "doctor-hygiene-audit") return "chaos";
   return "timeline";
 }
 
@@ -181,6 +251,8 @@ interface PlaygroundState {
   theme: "dark" | "light";
   activeSampleId: SampleId | "custom";
   activeTab: ActiveTab;
+  sampleMenuOpen: boolean;
+  chaosFocusPanel: "chaos" | "doctor";
   loaderOpen: boolean;
   shortcutsOpen: boolean;
   artifact: LoadedArtifact;
@@ -229,6 +301,8 @@ const ICONS = {
   share: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`,
   close: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
   check: `<svg class="icon icon-sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+  bolt: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+  chevronDown: `<svg class="icon icon-sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   sliders: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
 };
 
@@ -817,13 +891,15 @@ export function revealTimelineEntryFilters(
 }
 
 function sampleShortTag(id: SampleId): string {
-  if (id === "report-findings") return "report.v1";
-  if (id === "report-passing") return "report.v1";
+  if (id === "report-findings" || id === "report-passing") return "report.v1";
   if (id === "cassette-mcp") return "cassette.v1";
   if (id === "streaming-gemini-guard") return "stream";
   if (id === "multi-agent-handoff") return "handoff";
   if (id === "mcp-session-resumption") return "mcp.http";
   if (id === "policy-forbidden-tools") return "policy";
+  if (id === "chaos-fault-replay") return "chaos";
+  if (id === "doctor-hygiene-audit") return "doctor";
+  if (id === "report-regression-diff") return "diff.v1";
   return "drift.v1";
 }
 
@@ -1325,7 +1401,7 @@ function renderReportRegressionBlock(
       <div class="diff-card">
         <div class="diff-header">
           <div>
-            <strong>Compare Against Candidate Report v1 JSON (#203)</strong>
+            <strong>Compare Against Candidate Report v1 JSON</strong>
             <div class="section-hint">Paste a second <code>evalvcr.report.v1</code> JSON to compute score/latency/token/cost deltas and regression budget gates against the active baseline.</div>
           </div>
           <div class="btn-group">
@@ -1349,7 +1425,7 @@ function renderReportRegressionBlock(
           <code class="policy-scorer-name">${escapeHtml(chk.metric)}</code>
           <span class="status-badge ${chk.passed ? "status-ok" : "status-err"}">${chk.passed ? "PASS" : "BREACH"}</span>
         </div>
-        <p class="policy-outcome-summary">${escapeHtml(chk.message)}</p>
+        <p class="policy-outcome-summary">${escapeHtml(formatReadableMetricText(chk.message))}</p>
       </div>
     `
     )
@@ -1368,12 +1444,18 @@ function renderReportRegressionBlock(
     )
     .join("");
 
+  const scorePctDelta = (reportDiff.deltas.averageScore * 100).toFixed(1);
+  const scoreTone = reportDiff.deltas.averageScore < 0 ? "ledger-err" : reportDiff.deltas.averageScore > 0 ? "ledger-ok" : "";
+  const latencyTone = reportDiff.deltas.totalDurationMs > 0 ? "ledger-warn" : reportDiff.deltas.totalDurationMs < 0 ? "ledger-ok" : "";
+  const tokenTone = reportDiff.deltas.totalTokens > 0 ? "ledger-warn" : reportDiff.deltas.totalTokens < 0 ? "ledger-ok" : "";
+  const costTone = reportDiff.deltas.totalCostUsd > 0 ? "ledger-err" : reportDiff.deltas.totalCostUsd < 0 ? "ledger-ok" : "";
+
   return `
     ${compareInputHtml}
     <section class="diag-panel" aria-label="Baseline Report Regression Diff & Budget Gates">
       <div class="diag-panel-head">
         <div>
-          <h3 class="section-title">Baseline vs Current Report Diff &amp; Budget Gates (#203)</h3>
+          <h3 class="section-title">Baseline vs Current Report Diff &amp; Budget Gates</h3>
           <div class="section-hint">
             <code>${escapeHtml(reportDiff.baseline.runId)}</code> (${(reportDiff.baseline.averageScore * 100).toFixed(1)}%) &rarr;
             <code>${escapeHtml(reportDiff.current.runId)}</code> (${(reportDiff.current.averageScore * 100).toFixed(1)}%)
@@ -1383,6 +1465,25 @@ function renderReportRegressionBlock(
           <span class="status-badge ${reportDiff.hasRegression ? "status-err" : "status-ok"}">${reportDiff.hasRegression ? "REGRESSION DETECTED" : "WITHIN BUDGET"}</span>
           <button type="button" class="btn btn-xs" data-action="copy-budget-cli">Copy CLI</button>
           <button type="button" class="btn btn-primary btn-xs" data-action="copy-budget-yaml">Copy Action YAML</button>
+        </div>
+      </div>
+
+      <div class="delta-summary-grid" aria-label="Report delta summary">
+        <div class="delta-stat-card">
+          <span class="delta-stat-label">Score Delta</span>
+          <span class="delta-stat-value mono ${scoreTone}">${reportDiff.deltas.averageScore >= 0 ? "+" : ""}${scorePctDelta}%</span>
+        </div>
+        <div class="delta-stat-card">
+          <span class="delta-stat-label">Latency Delta</span>
+          <span class="delta-stat-value mono ${latencyTone}">${reportDiff.deltas.totalDurationMs >= 0 ? "+" : ""}${reportDiff.deltas.totalDurationMs} ms</span>
+        </div>
+        <div class="delta-stat-card">
+          <span class="delta-stat-label">Token Delta</span>
+          <span class="delta-stat-value mono ${tokenTone}">${reportDiff.deltas.totalTokens >= 0 ? "+" : ""}${reportDiff.deltas.totalTokens}</span>
+        </div>
+        <div class="delta-stat-card">
+          <span class="delta-stat-label">Cost Delta</span>
+          <span class="delta-stat-value mono ${costTone}">${reportDiff.deltas.totalCostUsd >= 0 ? "+" : "-"}$${Math.abs(reportDiff.deltas.totalCostUsd).toFixed(4)}</span>
         </div>
       </div>
 
@@ -1888,7 +1989,7 @@ function renderExportSection(state: PlaygroundState): string {
             </button>
           </div>
           <label class="sr-only" for="pr-markdown-output">Markdown PR Summary</label>
-          <textarea id="pr-markdown-output" class="mono-input" aria-label="Markdown PR Summary" readonly rows="15"></textarea>
+          <textarea id="pr-markdown-output" class="mono-input" aria-label="Markdown PR Summary" readonly rows="17"></textarea>
         </div>
 
         <div class="studio-card">
@@ -1922,15 +2023,25 @@ function renderExportSection(state: PlaygroundState): string {
                 : state.artifact.kind === "report-diff" && state.artifact.current
                   ? reportToOtlp(state.artifact.current, { includeContent: state.otlpIncludeContent })
                   : null;
-        if (!otlpObj) return "";
+        if (!otlpObj) {
+          return `
+            <div class="studio-card" style="margin-top:14px">
+              <div class="section-head">
+                <div>
+                  <h3 class="section-title">OpenTelemetry OTLP/JSON GenAI Trace</h3>
+                  <div class="section-hint">OTLP trace spans are generated from <code>cassette.v1</code>, <code>report.v1</code>, <code>drift-pair</code>, and <code>report-diff</code> artifacts. Use SARIF export in <strong>Chaos &amp; Doctor</strong> or <strong>Security</strong> for diagnostic reports.</div>
+                </div>
+              </div>
+            </div>
+          `;
+        }
         const spans = otlpObj.resourceSpans[0]?.scopeSpans[0]?.spans ?? [];
         const traceId = spans[0]?.traceId ?? "";
-        const otlpJson = JSON.stringify(otlpObj, null, 2);
         return `
           <div class="studio-card" style="margin-top:14px">
             <div class="section-head">
               <div>
-                <h3 class="section-title">OpenTelemetry OTLP/JSON GenAI Trace (#179)</h3>
+                <h3 class="section-title">OpenTelemetry OTLP/JSON GenAI Trace</h3>
                 <div class="section-hint">Offline <code>gen_ai.*</code> trace export (${spans.length} spans · traceId <code>${escapeHtml(traceId.slice(0, 16))}...</code>)</div>
               </div>
               <div class="btn-group">
@@ -1942,7 +2053,7 @@ function renderExportSection(state: PlaygroundState): string {
                 <button type="button" class="btn btn-primary btn-xs" data-action="download-otlp">${ICONS.download} Download .otlp.json</button>
               </div>
             </div>
-            <pre class="code-block"><code id="otlp-json-preview">${escapeHtml(otlpJson.slice(0, 4000))}${otlpJson.length > 4000 ? "\n... (truncated preview; Copy/Download exports full payload)" : ""}</code></pre>
+            <pre class="code-block"><code id="otlp-json-preview">${highlightJson(otlpObj, { full: false })}</code></pre>
           </div>
         `;
       })()}
@@ -2155,6 +2266,8 @@ export function mountPlayground(root: HTMLElement): void {
     theme: storedTheme,
     activeSampleId: initialSample,
     activeTab: initialTab,
+    sampleMenuOpen: false,
+    chaosFocusPanel: initialSample === "doctor-hygiene-audit" || initial.artifact.kind === "doctor" ? "doctor" : "chaos",
     loaderOpen: false,
     shortcutsOpen: false,
     artifact: initial.artifact,
@@ -2266,6 +2379,15 @@ export function mountPlayground(root: HTMLElement): void {
   };
 
   const loadJsonText = (rawText: string, sourceLabel: string) => {
+    const byteLen = new TextEncoder().encode(rawText).byteLength;
+    if (byteLen > MAX_JSON_INPUT_BYTES) {
+      state.validationErrors = [
+        `${sourceLabel} exceeds the 10 MB browser safety limit (${(byteLen / (1024 * 1024)).toFixed(1)} MB).`,
+      ];
+      state.loaderOpen = true;
+      render();
+      return;
+    }
     state.rawInput = rawText;
     const res = parseEvalVcrJson(rawText, sourceLabel);
     if (!res.ok) {
@@ -2276,6 +2398,7 @@ export function mountPlayground(root: HTMLElement): void {
     }
     state.validationErrors = [];
     state.activeSampleId = "custom";
+    state.sampleMenuOpen = false;
     state.artifact = res.artifact;
     state.customBaselineCassette = null;
     state.customActualCassette = null;
@@ -2312,14 +2435,17 @@ export function mountPlayground(root: HTMLElement): void {
     state.schemaProbeResult = null;
     state.schemaProbeParseError = "";
     state.loaderOpen = false;
+    state.chaosFocusPanel = res.artifact.kind === "doctor" ? "doctor" : "chaos";
     state.activeTab =
       res.artifact.kind === "drift-pair" ||
       res.artifact.kind === "diff" ||
       res.artifact.kind === "report-diff"
         ? "diff"
-        : res.artifact.kind === "doctor" || res.artifact.kind === "verify"
-          ? "findings"
-          : "timeline";
+        : res.artifact.kind === "doctor"
+          ? "chaos"
+          : res.artifact.kind === "verify"
+            ? "findings"
+            : "timeline";
     render();
     setToast(`Loaded ${sourceLabel}`);
   };
@@ -2341,6 +2467,15 @@ export function mountPlayground(root: HTMLElement): void {
     const list = Array.from(files).filter((file) => file);
     if (list.length === 2) {
       const [left, right] = list;
+      const oversized = list.find((f) => f.size > MAX_JSON_INPUT_BYTES);
+      if (oversized) {
+        state.validationErrors = [
+          `${oversized.name} exceeds the 10 MB browser safety limit.`,
+        ];
+        state.loaderOpen = true;
+        render();
+        return;
+      }
       const readOne = (file: File) =>
         new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -2417,8 +2552,48 @@ export function mountPlayground(root: HTMLElement): void {
             setToast(`Loaded ${cassette.label} with companion findings`);
             return;
           }
+          if (leftReport && rightReport) {
+            const reportDiff = diffReportsInBrowser(
+              leftReport.report,
+              rightReport.report,
+              state.reportBudget
+            );
+            state.validationErrors = [];
+            state.activeSampleId = "custom";
+            state.sampleMenuOpen = false;
+            state.artifact = {
+              kind: "report-diff",
+              reportDiff,
+              baseline: leftReport.report,
+              current: rightReport.report,
+              label: `${left.name} vs ${right.name}`,
+            };
+            state.rawInput = leftText;
+            state.actualCassetteInput = "";
+            state.compareReportInput = rightText;
+            state.customCurrentReport = rightReport.report;
+            state.customBaselineCassette = null;
+            state.customActualCassette = null;
+            state.companionFindings = null;
+            state.findingFilter = "all";
+            state.spanFilter = "all";
+            state.spanQuery = "";
+            state.jsonExpanded = false;
+            state.normalizerConfig = { ...DEFAULT_NORMALIZER_SANDBOX_CONFIG, extraKeys: [] };
+            state.normExtraKeysDraft = "";
+            state.policyConfig = defaultPolicyConfigForArtifact(state.artifact);
+            state.policyDrafts = policyDraftsFromConfig(state.policyConfig);
+            state.schemaProbeResult = null;
+            state.schemaProbeParseError = "";
+            state.loaderOpen = false;
+            state.activeTab = "diff";
+            state.selectedEntryId = pickDefaultEntry(state.artifact);
+            render();
+            setToast("Opened report regression diff");
+            return;
+          }
           state.validationErrors = [
-            `${left.name} and ${right.name} must be two cassettes, or one cassette and one report`,
+            `${left.name} and ${right.name} must be two cassettes, two reports, or one cassette and one report`,
           ];
           if (!leftParsed.ok) state.validationErrors.push(`${left.name} failed to parse`);
           if (!rightParsed.ok) state.validationErrors.push(`${right.name} failed to parse`);
@@ -2440,6 +2615,14 @@ export function mountPlayground(root: HTMLElement): void {
   };
 
   const readFileAndLoad = (file: File) => {
+    if (file.size > MAX_JSON_INPUT_BYTES) {
+      state.validationErrors = [
+        `${file.name} exceeds the 10 MB browser safety limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`,
+      ];
+      state.loaderOpen = true;
+      render();
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const text = typeof reader.result === "string" ? reader.result : "";
@@ -2497,6 +2680,13 @@ export function mountPlayground(root: HTMLElement): void {
     if (dragDepth === 0) {
       toggleDragOverlay(false);
     }
+  });
+  document.addEventListener("click", (e) => {
+    if (!state.sampleMenuOpen) return;
+    const target = e.target;
+    if (target instanceof Element && target.closest(".scenario-bar")) return;
+    state.sampleMenuOpen = false;
+    render();
   });
   window.addEventListener("drop", (e) => {
     if (e.dataTransfer?.files?.length) {
@@ -2558,7 +2748,13 @@ export function mountPlayground(root: HTMLElement): void {
       hasSpanQuery: state.spanQuery.length > 0,
     });
 
-    if (action.type === "noop") return;
+    if (action.type === "noop") {
+      if (e.key === "Escape" && state.sampleMenuOpen) {
+        state.sampleMenuOpen = false;
+        render();
+      }
+      return;
+    }
 
     if (action.type === "clear-search") {
       state.spanQuery = "";
@@ -2603,7 +2799,7 @@ export function mountPlayground(root: HTMLElement): void {
     }
 
     if (action.type === "cycle-tab") {
-      const order: ActiveTab[] = ["timeline", "diff", "findings", "policy", "export"];
+      const order: ActiveTab[] = ["timeline", "diff", "findings", "policy", "chaos", "export"];
       const idx = order.indexOf(state.activeTab);
       const next = order[(idx + action.step + order.length) % order.length];
       if (next && next !== state.activeTab) {
@@ -2700,7 +2896,26 @@ export function mountPlayground(root: HTMLElement): void {
                   normalizers: state.normalizerConfig,
                 }
               ).entries.filter((e) => e.status !== "match").length
-            : state.artifact.kind === "report"
+            : state.artifact.kind === "report-diff"
+              ? (() => {
+                  const live =
+                    state.artifact.baseline && state.artifact.current
+                      ? diffReportsInBrowser(state.artifact.baseline, state.artifact.current, state.reportBudget)
+                      : state.artifact.reportDiff;
+                  const breachCount = (live.budgetChecks ?? []).filter((c) => !c.passed).length;
+                  return Math.max(breachCount, live.regressions.length);
+                })()
+              : state.artifact.kind === "report" && state.customCurrentReport
+                ? (() => {
+                    const live = diffReportsInBrowser(
+                      state.artifact.report,
+                      state.customCurrentReport,
+                      state.reportBudget
+                    );
+                    const breachCount = (live.budgetChecks ?? []).filter((c) => !c.passed).length;
+                    return Math.max(breachCount, live.regressions.length);
+                  })()
+                : state.artifact.kind === "report"
             ? state.artifact.report.suites.reduce(
                 (acc, suite) =>
                   acc +
@@ -2717,20 +2932,83 @@ export function mountPlayground(root: HTMLElement): void {
     const policyEval = evaluatePolicySuite(state.artifact, state.policyConfig);
     const policyFailingCount = policyEval.activeCount - policyEval.passedCount;
 
-    const samplePills = SAMPLE_PRESETS.map(
-      (preset) => `
+    const chaosTargetCassette =
+      state.artifact.kind === "cassette"
+        ? state.artifact.cassette
+        : state.artifact.kind === "drift-pair"
+          ? state.artifact.actual
+          : null;
+    const doctorSummary =
+      state.artifact.kind === "doctor"
+        ? state.artifact.doctor
+        : chaosTargetCassette
+          ? doctorCassetteInBrowser(chaosTargetCassette, `${chaosTargetCassette.name}.evalvcr.json`)
+          : null;
+    const chaosSimCount = chaosTargetCassette
+      ? simulateChaosReplay(
+          chaosTargetCassette,
+          buildChaosRulesFromControls(state.chaosControls),
+          state.chaosControls.seed
+        ).injectedCount
+      : 0;
+    const chaosDoctorBadge =
+      doctorSummary && doctorSummary.findings.length > 0
+        ? String(doctorSummary.findings.length)
+        : chaosSimCount > 0
+          ? String(chaosSimCount)
+          : "";
+    const chaosDoctorToneClass =
+      doctorSummary && doctorSummary.counts.error > 0
+        ? "tab-count-err"
+        : doctorSummary && doctorSummary.findings.length > 0
+          ? "tab-count-warn"
+          : "";
+
+    const renderSamplePillBtn = (preset: SamplePreset, showDesc = false) => `
       <button
         type="button"
-        class="sample-pill ${state.activeSampleId === preset.id ? "active" : ""}"
+        class="sample-pill ${showDesc ? "sample-pill-menu" : ""} ${state.activeSampleId === preset.id ? "active" : ""}"
         data-sample-id="${escapeHtml(preset.id)}"
         aria-pressed="${state.activeSampleId === preset.id ? "true" : "false"}"
         title="${escapeHtml(preset.subtitle)}"
       >
-        <span>${escapeHtml(preset.title)}</span>
-        <span class="scenario-tag">${sampleShortTag(preset.id)}</span>
+        <span class="sample-pill-head">
+          <span>${escapeHtml(preset.title)}</span>
+          <span class="scenario-tag">${sampleShortTag(preset.id)}</span>
+        </span>
+        ${showDesc ? `<span class="sample-pill-desc">${escapeHtml(preset.subtitle)}</span>` : ""}
       </button>
-    `
-    ).join("");
+    `;
+
+    const featuredPillsHtml = FEATURED_SAMPLE_IDS.map((id) => {
+      const preset = SAMPLE_PRESETS.find((p) => p.id === id);
+      return preset ? renderSamplePillBtn(preset, false) : "";
+    }).join("");
+
+    const overflowIds = new Set(SAMPLE_MENU_GROUPS.flatMap((g) => g.ids));
+    const activeOverflowPreset =
+      state.activeSampleId !== "custom" && overflowIds.has(state.activeSampleId)
+        ? SAMPLE_PRESETS.find((p) => p.id === state.activeSampleId) ?? null
+        : null;
+    const activeSamplePreset =
+      state.activeSampleId !== "custom"
+        ? SAMPLE_PRESETS.find((p) => p.id === state.activeSampleId) ?? null
+        : null;
+
+    const sampleMenuHtml = SAMPLE_MENU_GROUPS.map((grp) => {
+      const items = grp.ids
+        .map((id) => {
+          const preset = SAMPLE_PRESETS.find((p) => p.id === id);
+          return preset ? renderSamplePillBtn(preset, true) : "";
+        })
+        .join("");
+      return `
+        <div class="sample-menu-group">
+          <div class="sample-menu-group-label">${escapeHtml(grp.label)}</div>
+          ${items}
+        </div>
+      `;
+    }).join("");
 
     const loaderDrawer = state.loaderOpen
       ? `
@@ -2738,7 +3016,7 @@ export function mountPlayground(root: HTMLElement): void {
           <div class="section-head" style="margin-bottom:10px">
             <div>
               <h2 class="section-title">Load Local Artifact or Paste JSON</h2>
-              <div class="section-hint">Supports <code>evalvcr.report.v1</code>, <code>evalvcr.cassette.v1</code>, <code>evalvcr.diff.v1</code>, and <code>evalvcr.drift-pair.v1</code>. Drop two cassette files to open a drift pair. Parsed entirely in-browser.</div>
+              <div class="section-hint">Supports <code>evalvcr.report.v1</code>, <code>cassette.v1</code>, <code>diff.v1</code>, <code>drift-pair.v1</code>, <code>doctor.v1</code>, <code>verify.v1</code>, and <code>report-diff.v1</code>. Drop two cassettes for a drift pair or two reports for a regression diff. Max 10 MB, parsed in-browser.</div>
             </div>
             <button type="button" class="btn btn-ghost btn-icon" data-action="toggle-loader" aria-label="Close loader">
               ${ICONS.close}
@@ -2799,6 +3077,12 @@ export function mountPlayground(root: HTMLElement): void {
         schemaProbeInput: state.schemaProbeInput,
         schemaProbeResult: state.schemaProbeResult,
         schemaProbeParseError: state.schemaProbeParseError,
+      });
+    } else if (state.activeTab === "chaos") {
+      tabBody = renderChaosAndDoctorSection({
+        artifact: state.artifact,
+        chaosControls: state.chaosControls,
+        focusPanel: state.chaosFocusPanel,
       });
     } else {
       tabBody = renderExportSection(state);
@@ -2880,8 +3164,9 @@ export function mountPlayground(root: HTMLElement): void {
           </a>
           <span class="crumb-sep" aria-hidden="true">/</span>
           <h1 class="crumb-page">Playground</h1>
+          <span class="version-pill">v0.7+</span>
           <span class="privacy-note" title="Strict Content-Security-Policy (connect-src 'none') ensures cassettes and reports never leave your browser.">
-            local only · connect-src 'none'
+            ${ICONS.lock} local only · connect-src 'none'
           </span>
         </div>
 
@@ -2918,14 +3203,48 @@ export function mountPlayground(root: HTMLElement): void {
       </header>
 
       <div class="workspace">
-        <div class="scenario-bar" role="region" aria-label="Sample Scenarios">
-          <div class="scenario-pills">
-            <span class="scenario-label">sample</span>
-            ${samplePills}
+        <div class="scenario-bar ${state.sampleMenuOpen ? "menu-open" : ""}" role="region" aria-label="Sample Scenarios">
+          <button
+            type="button"
+            class="scenario-mobile-trigger"
+            data-action="toggle-sample-menu"
+            aria-expanded="${state.sampleMenuOpen ? "true" : "false"}"
+          >
+            <span class="scenario-mobile-current">
+              <span class="scenario-label">sample</span>
+              <span>${escapeHtml(activeSamplePreset ? activeSamplePreset.title : state.artifact.label)}</span>
+              ${activeSamplePreset ? `<span class="scenario-tag">${sampleShortTag(activeSamplePreset.id)}</span>` : ""}
+            </span>
+            <span class="scenario-mobile-count">All ${SAMPLE_PRESETS.length} ${ICONS.chevronDown}</span>
+          </button>
+
+          <div class="scenario-pills scenario-inline-pills">
+            <span class="scenario-label scenario-desktop-label">sample</span>
+            ${featuredPillsHtml}
             ${state.activeSampleId === "custom" ? `<span class="sample-pill active"><span>${escapeHtml(state.artifact.label)}</span><span class="scenario-tag">custom</span></span>` : ""}
           </div>
-          <div class="scenario-meta">
-            <span class="section-hint">Drop any <code>.evalvcr.json</code> file anywhere</span>
+
+          <div class="scenario-right">
+            <div class="sample-more-wrap">
+              <button
+                type="button"
+                id="sample-more-btn"
+                class="sample-more-btn ${activeOverflowPreset ? "is-active" : ""}"
+                data-action="toggle-sample-menu"
+                aria-expanded="${state.sampleMenuOpen ? "true" : "false"}"
+                aria-haspopup="true"
+              >
+                <span>${activeOverflowPreset ? escapeHtml(activeOverflowPreset.title) : "More (6)"}</span>
+                ${activeOverflowPreset ? `<span class="scenario-tag">${sampleShortTag(activeOverflowPreset.id)}</span>` : ""}
+                ${ICONS.chevronDown}
+              </button>
+              <div class="sample-menu-popover ${state.sampleMenuOpen ? "is-open" : ""}" role="region" aria-label="More sample scenarios">
+                ${sampleMenuHtml}
+              </div>
+            </div>
+            <div class="scenario-meta">
+              <span class="section-hint">Drop any <code>.evalvcr.json</code> file anywhere</span>
+            </div>
           </div>
         </div>
 
@@ -2958,7 +3277,7 @@ export function mountPlayground(root: HTMLElement): void {
                 class="tab-btn ${state.activeTab === "diff" ? "active" : ""}"
                 data-tab="diff"
               >
-                ${ICONS.diff} Drift &amp; Diffs <span class="tab-count">${diffCount}</span>
+                ${ICONS.diff} Drift &amp; Diffs <span class="tab-count ${diffCount > 0 ? "tab-count-err" : ""}">${diffCount}</span>
               </button>
               <button
                 type="button"
@@ -2987,6 +3306,18 @@ export function mountPlayground(root: HTMLElement): void {
               <button
                 type="button"
                 role="tab"
+                id="tab-chaos"
+                aria-selected="${state.activeTab === "chaos" ? "true" : "false"}"
+                aria-controls="workbench-panel"
+                tabindex="${state.activeTab === "chaos" ? "0" : "-1"}"
+                class="tab-btn ${state.activeTab === "chaos" ? "active" : ""}"
+                data-tab="chaos"
+              >
+                ${ICONS.bolt} Chaos &amp; Doctor${chaosDoctorBadge ? ` <span class="tab-count ${chaosDoctorToneClass}">${chaosDoctorBadge}</span>` : ""}
+              </button>
+              <button
+                type="button"
+                role="tab"
                 id="tab-export"
                 aria-selected="${state.activeTab === "export" ? "true" : "false"}"
                 aria-controls="workbench-panel"
@@ -2994,7 +3325,7 @@ export function mountPlayground(root: HTMLElement): void {
                 class="tab-btn ${state.activeTab === "export" ? "active" : ""}"
                 data-tab="export"
               >
-                ${ICONS.share} PR &amp; Badge
+                ${ICONS.share} Export &amp; CI
               </button>
             </div>
             <button
@@ -3009,7 +3340,7 @@ export function mountPlayground(root: HTMLElement): void {
             </button>
           </div>
 
-          <div id="workbench-panel" role="tabpanel" aria-labelledby="${state.activeTab === "diff" ? "tab-diff" : state.activeTab === "findings" ? "tab-findings" : state.activeTab === "policy" ? "tab-policy" : state.activeTab === "export" ? "tab-export" : "tab-timeline"}">
+          <div id="workbench-panel" role="tabpanel" aria-labelledby="${state.activeTab === "diff" ? "tab-diff" : state.activeTab === "findings" ? "tab-findings" : state.activeTab === "policy" ? "tab-policy" : state.activeTab === "chaos" ? "tab-chaos" : state.activeTab === "export" ? "tab-export" : "tab-timeline"}">
             ${tabBody}
           </div>
         </main>
@@ -3366,53 +3697,85 @@ export function mountPlayground(root: HTMLElement): void {
     }
 
     // Sample scenario switcher
-    root.querySelectorAll<HTMLButtonElement>("[data-sample-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.sampleId as SampleId;
-        const loaded = artifactFromPreset(id);
-        state.activeSampleId = id;
-        state.artifact = loaded.artifact;
-        state.rawInput = loaded.rawInput;
-        state.validationErrors = [];
-        state.customBaselineCassette = null;
-        state.customActualCassette = null;
-        state.actualCassetteInput = "";
-        state.companionFindings = loaded.companionFindings;
+    const selectPreset = (id: SampleId) => {
+      if (!SAMPLE_PRESETS.some((p) => p.id === id)) return;
+      const loaded = artifactFromPreset(id);
+      state.activeSampleId = id;
+      state.sampleMenuOpen = false;
+      state.artifact = loaded.artifact;
+      state.rawInput = loaded.rawInput;
+      state.validationErrors = [];
+      state.customBaselineCassette = null;
+      state.customActualCassette = null;
+      state.actualCassetteInput = "";
+      state.companionFindings = loaded.companionFindings;
+      state.findingFilter = "all";
+      state.spanFilter = "all";
+      state.spanQuery = "";
+      state.selectedEntryId = pickDefaultEntry(loaded.artifact);
+      state.normalizerConfig = { ...DEFAULT_NORMALIZER_SANDBOX_CONFIG, extraKeys: [] };
+      state.normExtraKeysDraft = "";
+      state.policyConfig = defaultPolicyConfigForArtifact(loaded.artifact, id);
+      state.policyDrafts = policyDraftsFromConfig(state.policyConfig);
+      state.schemaProbeResult = null;
+      state.schemaProbeParseError = "";
+      state.compareReportInput = "";
+      state.customCurrentReport = null;
+      if (loaded.artifact.kind === "report-diff" && loaded.artifact.reportDiff.budget) {
+        const b = loaded.artifact.reportDiff.budget;
+        state.reportBudget = {
+          ...(b.maxScoreDrop !== undefined ? { maxScoreDrop: b.maxScoreDrop } : {}),
+          ...(b.maxLatencyIncreasePct !== undefined ? { maxLatencyIncreasePct: b.maxLatencyIncreasePct } : {}),
+          ...(b.maxTokenIncreasePct !== undefined ? { maxTokenIncreasePct: b.maxTokenIncreasePct } : {}),
+          ...(b.maxCostIncreaseUsd !== undefined ? { maxCostIncreaseUsd: b.maxCostIncreaseUsd } : {}),
+          ...(b.failOnNewFinding !== undefined ? { failOnNewFinding: b.failOnNewFinding } : {}),
+        };
+      }
+      if (id === "drift-pair" || id === "report-regression-diff") {
         state.findingFilter = "all";
         state.spanFilter = "all";
         state.spanQuery = "";
-        state.selectedEntryId = pickDefaultEntry(loaded.artifact);
-        state.normalizerConfig = { ...DEFAULT_NORMALIZER_SANDBOX_CONFIG, extraKeys: [] };
-        state.normExtraKeysDraft = "";
-        state.policyConfig = defaultPolicyConfigForArtifact(loaded.artifact, id);
-        state.policyDrafts = policyDraftsFromConfig(state.policyConfig);
-        state.schemaProbeResult = null;
-        state.schemaProbeParseError = "";
-        state.compareReportInput = "";
-        state.customCurrentReport = null;
-        if (loaded.artifact.kind === "report-diff" && loaded.artifact.reportDiff.budget) {
-          const b = loaded.artifact.reportDiff.budget;
-          state.reportBudget = {
-            ...(b.maxScoreDrop !== undefined ? { maxScoreDrop: b.maxScoreDrop } : {}),
-            ...(b.maxLatencyIncreasePct !== undefined ? { maxLatencyIncreasePct: b.maxLatencyIncreasePct } : {}),
-            ...(b.maxTokenIncreasePct !== undefined ? { maxTokenIncreasePct: b.maxTokenIncreasePct } : {}),
-            ...(b.maxCostIncreaseUsd !== undefined ? { maxCostIncreaseUsd: b.maxCostIncreaseUsd } : {}),
-            ...(b.failOnNewFinding !== undefined ? { failOnNewFinding: b.failOnNewFinding } : {}),
-          };
+        state.loaderOpen = false;
+        state.activeTab = "diff";
+      } else if (id === "chaos-fault-replay" || id === "doctor-hygiene-audit") {
+        state.loaderOpen = false;
+        state.chaosFocusPanel = id === "doctor-hygiene-audit" ? "doctor" : "chaos";
+        state.activeTab = "chaos";
+      } else {
+        state.activeTab = "timeline";
+      }
+      render();
+    };
+
+    root.querySelectorAll<HTMLButtonElement>("[data-sample-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectPreset(btn.dataset.sampleId as SampleId);
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>("[data-chaos-focus]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const focus = btn.dataset.chaosFocus;
+        if (focus === "chaos" || focus === "doctor") {
+          state.chaosFocusPanel = focus;
+          render();
         }
-        if (id === "drift-pair" || id === "report-regression-diff") {
-          state.findingFilter = "all";
-          state.spanFilter = "all";
-          state.spanQuery = "";
-          state.loaderOpen = false;
-          state.activeTab = "diff";
-        } else if (id === "chaos-fault-replay" || id === "doctor-hygiene-audit") {
-          state.loaderOpen = false;
-          state.activeTab = "policy";
-        } else {
-          state.activeTab = "timeline";
-        }
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>("[data-chaos-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.chaosPreset as ChaosPresetKey;
+        const presetCfg = Object.prototype.hasOwnProperty.call(CHAOS_PRESET_MAP, key)
+          ? CHAOS_PRESET_MAP[key]
+          : null;
+        if (!presetCfg) return;
+        state.chaosControls = {
+          ...state.chaosControls,
+          ...presetCfg,
+        };
         render();
+        setToast(`Applied ${btn.textContent?.trim() ?? "chaos"} preset`);
       });
     });
 
@@ -3549,8 +3912,17 @@ export function mountPlayground(root: HTMLElement): void {
           setShortcutsOpen(false);
         } else if (action === "toggle-loader") {
           state.shortcutsOpen = false;
+          state.sampleMenuOpen = false;
           state.loaderOpen = !state.loaderOpen;
           render();
+        } else if (action === "toggle-sample-menu") {
+          state.shortcutsOpen = false;
+          state.sampleMenuOpen = !state.sampleMenuOpen;
+          render();
+        } else if (action === "open-chaos-sample") {
+          selectPreset("chaos-fault-replay");
+        } else if (action === "open-doctor-sample") {
+          selectPreset("doctor-hygiene-audit");
         } else if (action === "load-pasted") {
           loadJsonText(state.rawInput, "Pasted JSON");
         } else if (action === "format-pasted") {
