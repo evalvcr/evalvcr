@@ -11,6 +11,7 @@ import copy
 import fnmatch
 import importlib.util
 import inspect
+import math
 import os
 import sys
 import time
@@ -109,6 +110,7 @@ def define_eval(
     fault_seed: int = DEFAULT_FAULT_SEED,
     columns: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
     file: str | None = None,
+    require_all_scorers: bool = False,
 ) -> dict[str, Any]:
     if trial_count < 1:
         raise ValueError("trial_count must be >= 1")
@@ -134,6 +136,7 @@ def define_eval(
             "faults": copy.deepcopy(list(faults)) if faults is not None else None,
             "faultSeed": fault_seed,
             "columns": columns,
+            "requireAllScorers": bool(require_all_scorers),
         },
     }
     _registered_suites.append(suite_def)
@@ -297,6 +300,12 @@ def load_eval_files(paths: list[str | Path]) -> list[Path]:
     return files
 
 
+def _round4(value: float) -> float:
+    if not math.isfinite(value):
+        return 0.0
+    return math.floor(float(f"{float(value):.15g}") * 10000.0 + 0.5) / 10000.0
+
+
 def _run_case(
     suite_def: dict[str, Any],
     case_data: dict[str, Any],
@@ -305,12 +314,16 @@ def _run_case(
     effective_mode: str,
     cassette_dir: str,
     case_count: int = 1,
-) -> tuple[dict[str, Any], bool, bool]:
+    require_all_scorers: bool = False,
+    allow_empty_effective: bool = True,
+    strict_profile: bool = False,
+) -> tuple[dict[str, Any], bool, bool, bool, list[dict[str, Any]]]:
     opts = suite_def["options"]
     case_name = str(case_data.get("name") or f"case-{case_index + 1}")
     trial_count = int(opts["trialCount"])
     scorers: list[Scorer] = opts["scorers"]
     suite_threshold = float(opts["scoreThreshold"])
+    effective_require_all = bool(require_all_scorers or opts.get("requireAllScorers"))
     resolved_cassette_dir = cassette_dir
 
     if case_data.get("cassette"):
@@ -327,6 +340,8 @@ def _run_case(
     last_cassette_path: str | None = None
     has_unhandled = False
     has_cassette_fail = False
+    has_not_evaluated_failure = False
+    not_evaluated_findings: list[dict[str, Any]] = []
 
     for trial_idx in range(trial_count):
         trial_cassette_name = (
@@ -402,12 +417,37 @@ def _run_case(
         usage_totals, has_usage = _sum_trial_usage(vcr)
 
         scorer_results: list[dict[str, Any]] = []
+        failed_gates: list[str] = []
+        trial_eval_state: str | None = None
         if error_msg is not None:
             trial_score = 0.0
             trial_passed = False
         elif len(scorers) == 0:
-            trial_score = 1.0
-            trial_passed = True
+            trial_eval_state = "NOT_EVALUATED"
+            if not allow_empty_effective:
+                trial_score = 0.0
+                trial_passed = False
+                has_not_evaluated_failure = True
+                policy_label = "under strict profile" if strict_profile else "with allow_empty=False"
+                policy_hint = (
+                    "or run with --profile standard."
+                    if strict_profile
+                    else "or set allow_empty=True."
+                )
+                not_evaluated_findings.append(
+                    {
+                        "ruleId": "evalvcr/not-evaluated",
+                        "severity": "error",
+                        "message": f"NOT_EVALUATED: trial ran with 0 scorers {policy_label}.",
+                        "file": suite_def.get("file") or "inline",
+                        "suite": suite_def["name"],
+                        "caseName": case_name,
+                        "remediation": f"Attach at least one scorer to the suite {policy_hint}",
+                    }
+                )
+            else:
+                trial_score = 1.0
+                trial_passed = True
         else:
             for scorer in scorers:
                 scorer_ctx = ScorerInput(
@@ -423,7 +463,7 @@ def _run_case(
                     case_name=case_name,
                 )
                 try:
-                    scorer_results.append(scorer.score(scorer_ctx))
+                    raw_res = scorer.score(scorer_ctx)
                 except Exception as exc:
                     error_msg = scrub_text(f"{type(exc).__name__}: {exc}")
                     scorer_results.append(
@@ -436,15 +476,60 @@ def _run_case(
                     )
                     has_unhandled = True
                     break
+                res = dict(raw_res)
+                raw_score = res.get("score")
+                valid_score = (
+                    isinstance(raw_score, (int, float))
+                    and not isinstance(raw_score, bool)
+                    and math.isfinite(float(raw_score))
+                )
+                clamped_score = min(1.0, max(0.0, float(raw_score))) if valid_score else 0.0
+                res["score"] = clamped_score
+                is_required = res.get("required") is True or (
+                    res.get("required") is not False and getattr(scorer, "required", False) is True
+                )
+                is_gate = is_required or effective_require_all
+                normalized_passed = (
+                    False
+                    if not valid_score
+                    else (
+                        bool(res["passed"])
+                        if "passed" in res and res["passed"] is not None
+                        else None
+                    )
+                )
+                if normalized_passed is not None:
+                    res["passed"] = normalized_passed
+                elif "passed" in res:
+                    del res["passed"]
+                scorer_passed = (
+                    False
+                    if not valid_score
+                    else (
+                        normalized_passed
+                        if normalized_passed is not None
+                        else clamped_score >= suite_threshold
+                    )
+                )
+                if is_gate:
+                    res["required"] = True
+                if is_gate and not scorer_passed:
+                    failed_gates.append(
+                        str(res.get("name") or getattr(scorer, "name", type(scorer).__name__))
+                    )
+                scorer_results.append(res)
             if error_msg is not None:
                 trial_score = 0.0
                 trial_passed = False
             else:
-                trial_score = round(
-                    sum(float(s["score"]) for s in scorer_results) / len(scorer_results),
-                    4,
+                trial_score = _round4(
+                    sum(float(s["score"]) for s in scorer_results) / len(scorer_results)
                 )
-                trial_passed = trial_score >= suite_threshold
+                trial_passed = (
+                    error_msg is None
+                    and len(failed_gates) == 0
+                    and trial_score >= suite_threshold
+                )
 
         trial_entry: dict[str, Any] = {
             "trialIndex": trial_idx,
@@ -455,6 +540,10 @@ def _run_case(
             "scores": scorer_results,
             "traces": traces,
         }
+        if failed_gates:
+            trial_entry["failedGates"] = failed_gates
+        if trial_eval_state is not None:
+            trial_entry["evaluationState"] = trial_eval_state
         if error_msg is not None:
             trial_entry["error"] = error_msg
         if trial_drift is not None:
@@ -465,14 +554,22 @@ def _run_case(
         trials.append(trial_entry)
 
     case_duration = round((time.perf_counter() - case_start) * 1000.0, 2)
-    avg_score = round(
-        sum(float(t["score"]) for t in trials) / len(trials), 4
-    ) if trials else 1.0
-    case_passed = (
-        avg_score >= suite_threshold
-        and all(t["passed"] for t in trials)
-        and all("error" not in t for t in trials)
-    )
+    case_eval_state: str | None = None
+    if not trials:
+        avg_score = 1.0 if allow_empty_effective else 0.0
+        case_passed = allow_empty_effective
+        case_eval_state = "NOT_EVALUATED"
+        if not allow_empty_effective:
+            has_not_evaluated_failure = True
+    else:
+        avg_score = _round4(sum(float(t["score"]) for t in trials) / len(trials))
+        case_passed = (
+            avg_score >= suite_threshold
+            and all(t["passed"] for t in trials)
+            and all("error" not in t for t in trials)
+        )
+        if all(t.get("evaluationState") == "NOT_EVALUATED" for t in trials):
+            case_eval_state = "NOT_EVALUATED"
 
     case_entry: dict[str, Any] = {
         "id": str(uuid.uuid4()),
@@ -483,6 +580,8 @@ def _run_case(
         "durationMs": case_duration,
         "trials": trials,
     }
+    if case_eval_state is not None:
+        case_entry["evaluationState"] = case_eval_state
     if "expected" in case_data:
         case_entry["expected"] = case_data["expected"]
     if trials:
@@ -509,7 +608,7 @@ def _run_case(
             case_entry["passed"] = False
             case_entry["averageScore"] = 0.0
             has_unhandled = True
-    return case_entry, has_unhandled, has_cassette_fail
+    return case_entry, has_unhandled, has_cassette_fail, has_not_evaluated_failure, not_evaluated_findings
 
 
 def run_evals(
@@ -523,7 +622,15 @@ def run_evals(
     mode_explicit: bool = False,
     cassette_dir_explicit: bool = False,
     filter_pattern: str | None = None,
+    profile: str = "standard",
+    require_all_scorers: bool = False,
+    allow_empty: bool | None = None,
 ) -> dict[str, Any]:
+    if profile not in ("standard", "strict"):
+        raise ValueError(f'Invalid eval profile "{profile}". Expected standard|strict.')
+    strict_profile = profile == "strict"
+    allow_empty_effective = (not strict_profile) if allow_empty is None else bool(allow_empty)
+
     run_start = time.perf_counter()
     target_suites = list(suites if suites is not None else _registered_suites)
     if filter_pattern:
@@ -565,6 +672,8 @@ def run_evals(
     effective_global_threshold = float(threshold) if threshold is not None else 0.7
     has_unhandled_exception = False
     has_cassette_failure = False
+    has_not_evaluated_failure = False
+    extra_findings: list[dict[str, Any]] = []
 
     prepared_suites: list[tuple[dict[str, Any], str, str, float, list[tuple[int, dict[str, Any]]], int]] = []
     seen_cassette_paths: dict[str, tuple[str, str, bool, str]] = {}
@@ -659,48 +768,118 @@ def run_evals(
         suite_copy["options"] = dict(opts, scoreThreshold=suite_threshold)
 
         for raw_index, case_data in selected_entries:
-            case_entry, case_unhandled, case_cassette_fail = _run_case(
+            (
+                case_entry,
+                case_unhandled,
+                case_cassette_fail,
+                case_not_evaluated,
+                case_findings,
+            ) = _run_case(
                 suite_copy,
                 case_data,
                 raw_index,
                 effective_mode=suite_mode,
                 cassette_dir=resolved_dir,
                 case_count=total_case_count,
+                require_all_scorers=require_all_scorers,
+                allow_empty_effective=allow_empty_effective,
+                strict_profile=strict_profile,
             )
             if case_unhandled:
                 has_unhandled_exception = True
             if case_cassette_fail:
                 has_cassette_failure = True
+            if case_not_evaluated:
+                has_not_evaluated_failure = True
+            if case_findings:
+                extra_findings.extend(case_findings)
             report_cases.append(case_entry)
 
         suite_duration = round((time.perf_counter() - suite_start) * 1000.0, 2)
-        suite_avg = (
-            round(sum(c["averageScore"] for c in report_cases) / len(report_cases), 4)
-            if report_cases
-            else 1.0
-        )
-        suite_passed = suite_avg >= suite_threshold and all(
-            c["passed"] for c in report_cases
-        )
+        suite_eval_state: str | None = None
+        if not report_cases:
+            suite_eval_state = "NOT_EVALUATED"
+            if not allow_empty_effective:
+                suite_avg = 0.0
+                suite_passed = False
+                has_not_evaluated_failure = True
+                policy_label = "under strict profile" if strict_profile else "with allow_empty=False"
+                policy_hint = (
+                    "or run with --profile standard."
+                    if strict_profile
+                    else "or set allow_empty=True."
+                )
+                extra_findings.append(
+                    {
+                        "ruleId": "evalvcr/not-evaluated",
+                        "severity": "error",
+                        "message": f'NOT_EVALUATED: suite "{suite_def["name"]}" ran 0 cases {policy_label}.',
+                        "file": suite_def.get("file") or "inline",
+                        "suite": suite_def["name"],
+                        "remediation": f"Provide at least one non-skipped eval case {policy_hint}",
+                    }
+                )
+            else:
+                suite_avg = 1.0
+                suite_passed = True
+        else:
+            suite_avg = _round4(
+                sum(c["averageScore"] for c in report_cases) / len(report_cases)
+            )
+            suite_passed = suite_avg >= suite_threshold and all(
+                c["passed"] for c in report_cases
+            )
+            if all(c.get("evaluationState") == "NOT_EVALUATED" for c in report_cases):
+                suite_eval_state = "NOT_EVALUATED"
 
-        report_suites.append(
-            {
-                "id": suite_def["id"],
-                "name": suite_def["name"],
-                "file": suite_def.get("file", ""),
-                "threshold": suite_threshold,
-                "averageScore": suite_avg,
-                "passed": suite_passed,
-                "durationMs": suite_duration,
-                "cases": report_cases,
-            }
-        )
+        suite_entry: dict[str, Any] = {
+            "id": suite_def["id"],
+            "name": suite_def["name"],
+            "file": suite_def.get("file", ""),
+            "threshold": suite_threshold,
+            "averageScore": suite_avg,
+            "passed": suite_passed,
+            "durationMs": suite_duration,
+            "cases": report_cases,
+        }
+        if suite_eval_state is not None:
+            suite_entry["evaluationState"] = suite_eval_state
+        report_suites.append(suite_entry)
 
     total_duration = round((time.perf_counter() - run_start) * 1000.0, 2)
     branch = os.environ.get("EVALVCR_BRANCH") or os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME")
     git_sha = os.environ.get("GITHUB_SHA") or os.environ.get("EVALVCR_GIT_SHA")
     cases_total = sum(len(suite.get("cases") or []) for suite in report_suites)
     has_filter_miss = bool(filter_pattern) and cases_total == 0
+    report_eval_state: str | None = None
+    not_evaluated_reason: str | None = None
+    policy_label = "under strict profile" if strict_profile else "with allow_empty=False"
+    policy_hint = (
+        "or run with --profile standard."
+        if strict_profile
+        else "or set allow_empty=True."
+    )
+    if cases_total == 0:
+        report_eval_state = "NOT_EVALUATED"
+        if not allow_empty_effective:
+            has_not_evaluated_failure = True
+            not_evaluated_reason = f"NOT_EVALUATED: 0 cases evaluated {policy_label}"
+            if not any(f.get("ruleId") == "evalvcr/not-evaluated" for f in extra_findings):
+                extra_findings.append(
+                    {
+                        "ruleId": "evalvcr/not-evaluated",
+                        "severity": "error",
+                        "message": f"NOT_EVALUATED: run executed 0 suites/cases {policy_label}.",
+                        "remediation": f"Ensure at least one non-skipped eval suite with cases and scorers is discovered, {policy_hint}",
+                    }
+                )
+    elif report_suites and all(s.get("evaluationState") == "NOT_EVALUATED" for s in report_suites):
+        report_eval_state = "NOT_EVALUATED"
+        if not allow_empty_effective:
+            not_evaluated_reason = f"NOT_EVALUATED: all evaluated suites/trials lacked scorers {policy_label}"
+    elif has_not_evaluated_failure:
+        not_evaluated_reason = f"NOT_EVALUATED: one or more suites/trials ran with 0 cases or 0 scorers {policy_label}"
+
     return build_report(
         suites=report_suites,
         mode=mode,
@@ -712,4 +891,9 @@ def run_evals(
         branch=branch,
         has_unhandled_exception=has_unhandled_exception,
         has_cassette_failure=has_cassette_failure or has_filter_miss,
+        profile=profile,
+        evaluation_state=report_eval_state,
+        not_evaluated_reason=not_evaluated_reason,
+        extra_findings=extra_findings or None,
+        has_not_evaluated_failure=has_not_evaluated_failure,
     )

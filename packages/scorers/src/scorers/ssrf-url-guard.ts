@@ -18,6 +18,7 @@ import {
 export interface SsrfUrlGuardOptions {
   name?: string;
   severity?: FindingSeverity;
+  required?: boolean;
   /** Hostnames or IP addresses explicitly permitted (e.g. local dev services). */
   allowHosts?: string[];
 }
@@ -34,6 +35,7 @@ export function ssrfUrlGuard(options: SsrfUrlGuardOptions = {}): Scorer {
     name,
     description:
       "Flags SSRF-prone internal, loopback, cloud metadata, or non-HTTP URLs in tool/MCP arguments and HTTP spans",
+    required: options.required ?? (severity === "error"),
     scorer(ctx) {
       const leaves = collectSsrfTargets(ctx);
       const findings: SecurityFindingV1[] = [];

@@ -35,10 +35,18 @@ def score(v: dict[str, Any]) -> dict[str, Any]:
     args = v["args"]
     factories = {
         "allowedToolsOnly": lambda tools, opts=None: sdk.allowed_tools_only(
-            tools, case_insensitive=(opts or {}).get("caseInsensitive", False),
+            tools,
+            case_insensitive=(opts or {}).get("caseInsensitive", False),
             require_at_least_one=(opts or {}).get("requireAtLeastOne", False),
+            severity=(opts or {}).get("severity", "error"),
+            required=(opts or {}).get("required"),
         ),
-        "forbiddenTools": sdk.forbidden_tools,
+        "forbiddenTools": lambda tools, opts=None: sdk.forbidden_tools(
+            tools,
+            case_insensitive=(opts or {}).get("caseInsensitive", False),
+            severity=(opts or {}).get("severity", "error"),
+            required=(opts or {}).get("required"),
+        ),
         "toolCallOrder": sdk.tool_call_order,
         "toolCallCountBudget": sdk.tool_call_count_budget,
         "latencyBudget": sdk.latency_budget,

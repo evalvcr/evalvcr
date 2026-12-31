@@ -136,6 +136,8 @@ export interface CassetteV1 {
 }
 
 export type ReportStatus = "passed" | "failed" | "error";
+export type EvalProfile = "standard" | "strict";
+export type EvaluationState = "EVALUATED" | "NOT_EVALUATED";
 export type FindingSeverity = "error" | "warning" | "info";
 export type FailOnLevel = "error" | "warning" | "off";
 
@@ -154,6 +156,7 @@ export interface ScorerResultV1 {
   name: string;
   score: number;
   passed?: boolean;
+  required?: boolean;
   metadata?: Record<string, unknown>;
   findings?: SecurityFindingV1[];
 }
@@ -183,6 +186,8 @@ export interface ReportTrialV1 {
   output: unknown;
   error?: string;
   drift?: ReportTrialDriftV1;
+  failedGates?: string[];
+  evaluationState?: EvaluationState;
   scores: ScorerResultV1[];
   traces: TraceSpanV1[];
   usage?: {
@@ -201,6 +206,7 @@ export interface ReportCaseV1 {
   output?: unknown;
   averageScore: number;
   passed: boolean;
+  evaluationState?: EvaluationState;
   durationMs: number;
   cassettePath?: string;
   columns?: Array<{ label: string; value: unknown }>;
@@ -214,6 +220,7 @@ export interface ReportSuiteV1 {
   threshold: number;
   averageScore: number;
   passed: boolean;
+  evaluationState?: EvaluationState;
   durationMs: number;
   cases: ReportCaseV1[];
 }
@@ -231,6 +238,9 @@ export interface ReportV1 {
     branch?: string;
   };
   threshold: number;
+  profile?: EvalProfile;
+  evaluationState?: EvaluationState;
+  notEvaluatedReason?: string;
   status: ReportStatus;
   exitCode: 0 | 1 | 2;
   summary: {
@@ -278,6 +288,7 @@ export type ScorerRawOutput =
   | {
       score: number;
       passed?: boolean;
+      required?: boolean;
       metadata?: Record<string, unknown>;
       findings?: SecurityFindingV1[];
     };
@@ -289,6 +300,7 @@ export interface Scorer<
 > {
   name: string;
   description?: string;
+  required?: boolean;
   score: (
     ctx: ScorerInput<TInput, TOutput, TExpected>
   ) => ScorerResultV1 | Promise<ScorerResultV1>;
@@ -301,6 +313,7 @@ export interface CreateScorerOptions<
 > {
   name: string;
   description?: string;
+  required?: boolean;
   scorer: (
     ctx: ScorerInput<TInput, TOutput, TExpected>
   ) => ScorerRawOutput | Promise<ScorerRawOutput>;
@@ -429,6 +442,7 @@ export interface EvalOptions<
   scorers?: Array<Scorer<TInput, TOutput, TExpected>>;
   trialCount?: number;
   scoreThreshold?: number;
+  requireAllScorers?: boolean;
   only?: boolean;
   skip?: boolean;
   cassette?: string;

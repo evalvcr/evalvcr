@@ -40,6 +40,38 @@
       "expected": { "score": 0, "passed": false }
     },
     {
+      "id": "forbidden-findings", "scorer": "forbiddenTools", "args": [["delete_db"], { "severity": "warning" }],
+      "input": { "output": { "toolCalls": ["read", "delete_db", "delete_db"] } },
+      "expected": {
+        "score": 0, "passed": false,
+        "findings": [
+          {
+            "ruleId": "evalvcr/forbidden-tool",
+            "severity": "warning",
+            "message": "Forbidden tool(s) invoked: delete_db",
+            "evidence": "delete_db",
+            "remediation": "Remove or block invocations of forbidden tools in the agent prompt, tool schema, or runtime tool router."
+          }
+        ]
+      }
+    },
+    {
+      "id": "allowed-disallowed-findings", "scorer": "allowedToolsOnly", "args": [["echo"], { "severity": "error" }],
+      "input": { "output": { "toolCalls": ["write", "echo", "send"] } },
+      "expected": {
+        "score": 0, "passed": false,
+        "findings": [
+          {
+            "ruleId": "evalvcr/disallowed-tool",
+            "severity": "error",
+            "message": "Disallowed tool(s) invoked: write, send",
+            "evidence": "write, send",
+            "remediation": "Restrict tool execution to the configured allowlist or explicitly add the tool to allowedTools if intended."
+          }
+        ]
+      }
+    },
+    {
       "id": "ordered-tools", "scorer": "toolCallOrder", "args": [["lookup", "echo"]],
       "input": { "output": { "toolCalls": [{ "name": "lookup" }, { "name": "echo" }] } },
       "expected": { "score": 1, "passed": true }

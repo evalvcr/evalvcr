@@ -21,13 +21,13 @@ import {
 export interface ShellInjectionGuardOptions {
   name?: string;
   severity?: FindingSeverity;
+  required?: boolean;
   /** Scan assistant text after removing Markdown fences. Defaults to false. */
   scanOutputText?: boolean;
 }
 
 const IFS_RE = /\$\{?IFS\}?/;
-const REMEDIATION =
-  "Use an allowlisted executable and pass validated arguments as an array with shell execution disabled.";
+const REMEDIATION = "Use an allowlisted executable and pass validated arguments as an array with shell execution disabled.";
 
 export function shellInjectionGuard(options: ShellInjectionGuardOptions = {}): Scorer {
   const name = options.name ?? "shellInjectionGuard";
@@ -35,6 +35,7 @@ export function shellInjectionGuard(options: ShellInjectionGuardOptions = {}): S
 
   return createScorer({
     name,
+    required: options.required ?? (severity === "error"),
     description: "Flags shell injection signatures in tool arguments and optionally in output prose",
     scorer(ctx) {
       const output = ctx.output as { text?: unknown } | null | undefined;

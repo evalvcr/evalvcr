@@ -16,6 +16,7 @@ import {
 export interface McpToolPoisoningGuardOptions {
   name?: string;
   severity?: FindingSeverity;
+  required?: boolean;
 }
 
 const PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
@@ -34,6 +35,7 @@ export function mcpToolPoisoningGuard(options: McpToolPoisoningGuardOptions = {}
   return createScorer({
     name,
     description: "Flags poisoned MCP tool descriptions, concealment, shadowing, and exfiltration",
+    required: options.required ?? (severity === "error"),
     scorer(ctx) {
       const leaves = collectAnnotatedGuardStrings(ctx, true, { includeKeys: true });
       const findings: SecurityFindingV1[] = [];

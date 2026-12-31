@@ -28,6 +28,8 @@ import type {
   EvalCaseData,
   EvalContext,
   EvalOptions,
+  EvalProfile,
+  EvaluationState,
   FailOnLevel,
   RegisteredEvalSuite,
   ReportCaseV1,
@@ -522,7 +524,10 @@ export interface RunEvalsOptions {
   suites?: RegisteredEvalSuite[];
   mode?: VCRMode;
   modeExplicit?: boolean;
+  profile?: EvalProfile;
   threshold?: number;
+  requireAllScorers?: boolean;
+  allowEmpty?: boolean;
   failOn?: FailOnLevel;
   cassetteDir?: string;
   cassetteDirExplicit?: boolean;
@@ -537,6 +542,20 @@ export async function runEvals(
   options: RunEvalsOptions = {}
 ): Promise<ReportV1> {
   const mode: VCRMode = options.mode ?? "replay";
+  const profile: EvalProfile = options.profile ?? "standard";
+  if (profile !== "standard" && profile !== "strict") {
+    throw new EvalVCRInputError(
+      `Invalid eval profile "${String(profile)}". Expected standard|strict.`
+    );
+  }
+  const strictProfile = profile === "strict";
+  const allowEmpty = options.allowEmpty ?? !strictProfile;
+  const emptyPolicyLabel = strictProfile
+    ? "under strict profile"
+    : "with allowEmpty=false";
+  const emptyPolicyRemediationTail = strictProfile
+    ? "or run with --profile standard."
+    : "or set allowEmpty: true.";
   const defaultThreshold = options.threshold ?? 0.7;
   const failOn: FailOnLevel = options.failOn ?? "error";
   const cassetteDir = options.cassetteDir ?? ".evalvcr/cassettes";
@@ -609,6 +628,7 @@ export async function runEvals(
   const allFindings: SecurityFindingV1[] = [];
   let hasUnhandledException = false;
   let hasCassetteFailure = false;
+  let hasNotEvaluatedFailure = false;
   let totalTokens = 0;
   let totalCostUsd = 0;
   let trialsTotal = 0;
@@ -908,10 +928,31 @@ export async function runEvals(
         }
 
         let trialScore = 0;
+        const effectiveRequireAll = Boolean(
+          options.requireAllScorers || suite.options.requireAllScorers
+        );
+        const failedGates: string[] = [];
+        let trialEvaluationState: EvaluationState | undefined;
         if (trialError === undefined) {
           const scorers = suite.options.scorers ?? [];
           if (scorers.length === 0) {
-            trialScore = 1.0;
+            trialEvaluationState = "NOT_EVALUATED";
+            if (!allowEmpty) {
+              trialScore = 0;
+              hasNotEvaluatedFailure = true;
+              allFindings.push({
+                ruleId: "evalvcr/not-evaluated",
+                severity: "error",
+                message: `NOT_EVALUATED: trial ran with 0 scorers ${emptyPolicyLabel}.`,
+                file: suiteFile,
+                suite: suite.name,
+                caseName,
+                remediation:
+                  `Attach at least one scorer to the suite ${emptyPolicyRemediationTail}`,
+              });
+            } else {
+              trialScore = 1.0;
+            }
           } else {
             try {
               for (const scorer of scorers) {
@@ -945,16 +986,39 @@ export async function runEvals(
                     ? { evidence: scrubText(f.evidence) }
                     : {}),
                 }));
-                const validScore = typeof res.score === "number" && Number.isFinite(res.score);
-                const clampedScore = validScore ? Math.min(1, Math.max(0, res.score)) : 0;
+                const validScore =
+                  typeof res.score === "number" && Number.isFinite(res.score);
+                const clampedScore = validScore
+                  ? Math.min(1, Math.max(0, res.score))
+                  : 0;
+                const isRequired =
+                  res.required === true ||
+                  (res.required !== false && scorer.required === true);
+                const isGate = isRequired || effectiveRequireAll;
+                const normalizedPassed = !validScore
+                  ? false
+                  : res.passed !== undefined
+                    ? Boolean(res.passed)
+                    : undefined;
+                const scorerPassed = !validScore
+                  ? false
+                  : normalizedPassed !== undefined
+                    ? normalizedPassed
+                    : clampedScore >= suiteThreshold;
                 const normalizedRes: ScorerResultV1 = {
                   ...res,
                   score: clampedScore,
-                  passed: validScore && res.passed,
+                  ...(normalizedPassed !== undefined
+                    ? { passed: normalizedPassed }
+                    : {}),
+                  ...(isGate ? { required: true } : {}),
                   ...(enrichedFindings !== undefined
                     ? { findings: enrichedFindings }
                     : {}),
                 };
+                if (isGate && !scorerPassed) {
+                  failedGates.push(normalizedRes.name);
+                }
                 scorerResults.push(normalizedRes);
                 if (enrichedFindings) {
                   allFindings.push(...enrichedFindings);
@@ -973,7 +1037,10 @@ export async function runEvals(
         }
 
         const trialPassed =
-          trialError === undefined && trialScore >= suiteThreshold;
+          trialError === undefined &&
+          !(trialEvaluationState === "NOT_EVALUATED" && !allowEmpty) &&
+          failedGates.length === 0 &&
+          trialScore >= suiteThreshold;
 
         trials.push({
           trialIndex,
@@ -983,6 +1050,10 @@ export async function runEvals(
           output,
           ...(trialError !== undefined ? { error: trialError } : {}),
           ...(trialDrift !== undefined ? { drift: trialDrift } : {}),
+          ...(failedGates.length > 0 ? { failedGates } : {}),
+          ...(trialEvaluationState !== undefined
+            ? { evaluationState: trialEvaluationState }
+            : {}),
           scores: scorerResults,
           traces: spans,
           ...(usageTracker.hasUsage
@@ -999,14 +1070,26 @@ export async function runEvals(
       }
 
       const caseDurationMs = round4(Math.max(0, performance.now() - caseStart));
-      const caseAverageScore =
-        trials.length > 0
-          ? round4(
-              trials.reduce((acc, t) => acc + t.score, 0) / trials.length
-            )
-          : 1.0;
-      const casePassed =
-        trials.every((t) => t.passed) && caseAverageScore >= suiteThreshold;
+      let caseEvaluationState: EvaluationState | undefined;
+      let caseAverageScore: number;
+      let casePassed: boolean;
+      if (trials.length === 0) {
+        caseAverageScore = allowEmpty ? 1.0 : 0;
+        casePassed = allowEmpty;
+        caseEvaluationState = "NOT_EVALUATED";
+        if (!allowEmpty) {
+          hasNotEvaluatedFailure = true;
+        }
+      } else {
+        caseAverageScore = round4(
+          trials.reduce((acc, t) => acc + t.score, 0) / trials.length
+        );
+        casePassed =
+          trials.every((t) => t.passed) && caseAverageScore >= suiteThreshold;
+        if (trials.every((t) => t.evaluationState === "NOT_EVALUATED")) {
+          caseEvaluationState = "NOT_EVALUATED";
+        }
+      }
       const lastTrial = trials[trials.length - 1];
 
       let columns: Array<{ label: string; value: unknown }> | undefined;
@@ -1031,6 +1114,9 @@ export async function runEvals(
         ...(lastTrial !== undefined ? { output: lastTrial.output } : {}),
         averageScore: caseAverageScore,
         passed: casePassed,
+        ...(caseEvaluationState !== undefined
+          ? { evaluationState: caseEvaluationState }
+          : {}),
         durationMs: caseDurationMs,
         ...(caseCassettePath !== undefined
           ? { cassettePath: caseCassettePath }
@@ -1041,15 +1127,39 @@ export async function runEvals(
     }
 
     const suiteDurationMs = round4(Math.max(0, performance.now() - suiteStart));
-    const suiteAverageScore =
-      reportCases.length > 0
-        ? round4(
-            reportCases.reduce((acc, c) => acc + c.averageScore, 0) /
-              reportCases.length
-          )
-        : 1.0;
-    const suitePassed =
-      reportCases.every((c) => c.passed) && suiteAverageScore >= suiteThreshold;
+    let suiteEvaluationState: EvaluationState | undefined;
+    let suiteAverageScore: number;
+    let suitePassed: boolean;
+    if (reportCases.length === 0) {
+      suiteEvaluationState = "NOT_EVALUATED";
+      if (!allowEmpty) {
+        suiteAverageScore = 0;
+        suitePassed = false;
+        hasNotEvaluatedFailure = true;
+        allFindings.push({
+          ruleId: "evalvcr/not-evaluated",
+          severity: "error",
+          message: `NOT_EVALUATED: suite "${suite.name}" ran 0 cases ${emptyPolicyLabel}.`,
+          file: suiteFile,
+          suite: suite.name,
+          remediation:
+            `Provide at least one non-skipped eval case ${emptyPolicyRemediationTail}`,
+        });
+      } else {
+        suiteAverageScore = 1.0;
+        suitePassed = true;
+      }
+    } else {
+      suiteAverageScore = round4(
+        reportCases.reduce((acc, c) => acc + c.averageScore, 0) /
+          reportCases.length
+      );
+      suitePassed =
+        reportCases.every((c) => c.passed) && suiteAverageScore >= suiteThreshold;
+      if (reportCases.every((c) => c.evaluationState === "NOT_EVALUATED")) {
+        suiteEvaluationState = "NOT_EVALUATED";
+      }
+    }
 
     reportSuites.push({
       id: suite.id,
@@ -1058,6 +1168,9 @@ export async function runEvals(
       threshold: suiteThreshold,
       averageScore: suiteAverageScore,
       passed: suitePassed,
+      ...(suiteEvaluationState !== undefined
+        ? { evaluationState: suiteEvaluationState }
+        : {}),
       durationMs: suiteDurationMs,
       cases: reportCases,
     });
@@ -1073,16 +1186,49 @@ export async function runEvals(
   );
   const casesFailed = casesTotal - casesPassed;
 
-  const averageScore =
-    casesTotal > 0
-      ? round4(
-          reportSuites.reduce(
-            (acc, s) => acc + s.cases.reduce((a, c) => a + c.averageScore, 0),
-            0
-          ) / casesTotal
-        )
-      : 1.0;
-  const passRate = casesTotal > 0 ? round4(casesPassed / casesTotal) : 1.0;
+  let reportEvaluationState: EvaluationState | undefined;
+  let notEvaluatedReason: string | undefined;
+  let averageScore: number;
+  let passRate: number;
+  if (casesTotal === 0) {
+    averageScore = allowEmpty ? 1.0 : 0;
+    passRate = allowEmpty ? 1.0 : 0;
+    reportEvaluationState = "NOT_EVALUATED";
+    if (!allowEmpty) {
+      hasNotEvaluatedFailure = true;
+      notEvaluatedReason = `NOT_EVALUATED: 0 cases evaluated ${emptyPolicyLabel}`;
+      if (!allFindings.some((f) => f.ruleId === "evalvcr/not-evaluated")) {
+        allFindings.push({
+          ruleId: "evalvcr/not-evaluated",
+          severity: "error",
+          message: `NOT_EVALUATED: run executed 0 suites/cases ${emptyPolicyLabel}.`,
+          remediation:
+            `Ensure at least one non-skipped eval suite with cases and scorers is discovered, ${emptyPolicyRemediationTail}`,
+        });
+      }
+    }
+  } else {
+    averageScore = round4(
+      reportSuites.reduce(
+        (acc, s) => acc + s.cases.reduce((a, c) => a + c.averageScore, 0),
+        0
+      ) / casesTotal
+    );
+    passRate = round4(casesPassed / casesTotal);
+    if (
+      reportSuites.length > 0 &&
+      reportSuites.every((s) => s.evaluationState === "NOT_EVALUATED")
+    ) {
+      reportEvaluationState = "NOT_EVALUATED";
+      if (!allowEmpty) {
+        notEvaluatedReason =
+          `NOT_EVALUATED: all evaluated suites/trials lacked scorers ${emptyPolicyLabel}`;
+      }
+    } else if (hasNotEvaluatedFailure) {
+      notEvaluatedReason =
+        `NOT_EVALUATED: one or more suites/trials ran with 0 cases or 0 scorers ${emptyPolicyLabel}`;
+    }
+  }
 
   const findingsBySeverity = {
     error: allFindings.filter((f) => f.severity === "error").length,
@@ -1099,6 +1245,7 @@ export async function runEvals(
     exitCode = 1;
   } else if (
     hasCassetteFailure ||
+    hasNotEvaluatedFailure ||
     casesFailed > 0 ||
     suitesPassed < suitesTotal ||
     findingBreached ||
@@ -1131,6 +1278,11 @@ export async function runEvals(
       ...(process.env.GITHUB_SHA ? { gitSha: process.env.GITHUB_SHA } : {}),
     },
     threshold: defaultThreshold,
+    ...(profile !== "standard" ? { profile } : {}),
+    ...(reportEvaluationState !== undefined
+      ? { evaluationState: reportEvaluationState }
+      : {}),
+    ...(notEvaluatedReason !== undefined ? { notEvaluatedReason } : {}),
     status,
     exitCode,
     summary: {

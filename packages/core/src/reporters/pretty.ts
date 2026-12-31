@@ -48,8 +48,10 @@ export function formatPretty(
         ? c.red
         : c.yellow;
 
+  const evalStateTag =
+    report.evaluationState === "NOT_EVALUATED" ? " [NOT_EVALUATED]" : "";
   lines.push(
-    `${c.bold}evalvcr${c.reset} ${badgeColor}${report.status.toUpperCase()}${c.reset} ${c.dim}(mode=${report.mode}, threshold=${report.threshold}, duration=${formatDuration(report.durationMs)})${c.reset}`
+    `${c.bold}evalvcr${c.reset} ${badgeColor}${report.status.toUpperCase()}${c.reset}${evalStateTag} ${c.dim}(mode=${report.mode}, threshold=${report.threshold}, duration=${formatDuration(report.durationMs)})${c.reset}`
   );
   lines.push(
     `Suites: ${report.summary.suitesPassed}/${report.summary.suitesTotal} passed | Cases: ${report.summary.casesPassed}/${report.summary.casesTotal} passed | Avg Score: ${(report.summary.averageScore * 100).toFixed(1)}% | Pass Rate: ${(report.summary.passRate * 100).toFixed(1)}%`
@@ -70,8 +72,19 @@ export function formatPretty(
       for (const trial of tc.trials) {
         if (!tc.passed) {
           for (const score of trial.scores) {
-            lines.push(`      - ${score.name}: ${score.score}`);
+            const scorerFailed =
+              score.passed === false ||
+              (score.passed === undefined &&
+                (typeof score.score !== "number" ||
+                  !Number.isFinite(score.score) ||
+                  score.score < suite.threshold));
+            const gateFailed = score.required === true && scorerFailed;
+            const gateNote = gateFailed ? " [REQUIRED GATE FAILED]" : "";
+            lines.push(`      - ${score.name}: ${score.score}${gateNote}`);
           }
+        }
+        if (trial.evaluationState === "NOT_EVALUATED") {
+          lines.push("      - NOT_EVALUATED (0 scorers)");
         }
         if (trial.error) {
           const isMissingCassette =

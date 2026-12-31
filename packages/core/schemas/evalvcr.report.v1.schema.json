@@ -61,6 +61,9 @@
       "allOf": [{ "$ref": "#" }],
       "type": "object",
       "properties": {
+        "profile": { "enum": ["standard", "strict"] },
+        "evaluationState": { "enum": ["EVALUATED", "NOT_EVALUATED"] },
+        "notEvaluatedReason": { "type": "string" },
         "runtime": {
           "type": "object",
           "properties": {
@@ -96,6 +99,7 @@
         "threshold": { "type": "number" },
         "averageScore": { "type": "number" },
         "passed": { "type": "boolean" },
+        "evaluationState": { "enum": ["EVALUATED", "NOT_EVALUATED"] },
         "durationMs": { "type": "number" },
         "cases": { "type": "array", "items": { "$ref": "#/$defs/ReportCaseV1" } }
       }
@@ -111,6 +115,7 @@
         "output": {},
         "averageScore": { "type": "number" },
         "passed": { "type": "boolean" },
+        "evaluationState": { "enum": ["EVALUATED", "NOT_EVALUATED"] },
         "durationMs": { "type": "number" },
         "cassettePath": { "type": "string" },
         "columns": {
@@ -142,6 +147,8 @@
             "firstDiffPath": { "type": "string" }
           }
         },
+        "failedGates": { "type": "array", "items": { "type": "string" } },
+        "evaluationState": { "enum": ["EVALUATED", "NOT_EVALUATED"] },
         "scores": { "type": "array", "items": { "$ref": "#/$defs/ScorerResultV1" } },
         "traces": { "type": "array", "items": { "$ref": "#/$defs/TraceSpanV1" } },
         "usage": {
@@ -163,6 +170,7 @@
         "name": { "type": "string" },
         "score": { "type": "number" },
         "passed": { "type": "boolean" },
+        "required": { "type": "boolean" },
         "metadata": { "type": "object" },
         "findings": { "type": "array", "items": { "$ref": "#/$defs/SecurityFindingV1" } }
       }

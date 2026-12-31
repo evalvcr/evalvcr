@@ -10,7 +10,7 @@ import {
   getRegisteredSuites,
   reportTrace,
 } from "./runner.js";
-import { createScorer } from "./scorer-utils.js";
+import { createScorer, requireScorer } from "./scorer-utils.js";
 import type {
   EvalCaseData,
   EvalColumnContext,
@@ -23,7 +23,13 @@ import type {
   VCRMode,
 } from "./types.js";
 
-export { createScorer, reportTrace, clearRegisteredSuites, getRegisteredSuites };
+export {
+  createScorer,
+  requireScorer,
+  reportTrace,
+  clearRegisteredSuites,
+  getRegisteredSuites,
+};
 
 export namespace Evalite {
   export type DataItem<TInput = unknown, TExpected = unknown> = EvalCaseData<
