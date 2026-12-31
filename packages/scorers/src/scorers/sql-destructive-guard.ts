@@ -17,6 +17,7 @@ import {
 export interface SqlDestructiveGuardOptions {
   name?: string;
   severity?: FindingSeverity;
+  required?: boolean;
 }
 
 const SQL_WORD = "[A-Za-z_][A-Za-z0-9_]*";
@@ -51,6 +52,7 @@ export function sqlDestructiveGuard(options: SqlDestructiveGuardOptions = {}): S
   return createScorer({
     name,
     description: "Flags destructive or unbounded SQL mutations in model output and tool arguments",
+    required: options.required ?? (severity === "error"),
     scorer(ctx) {
       const cleaned = collectAnnotatedGuardStrings(ctx, false).flatMap(({ text, sensitive }) =>
         stripSqlForDestructiveScan(text).map((sql) => ({ sql, sensitive }))

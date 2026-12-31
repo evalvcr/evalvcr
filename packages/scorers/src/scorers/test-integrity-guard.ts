@@ -10,6 +10,7 @@ import { collectGuardStrings, findFirstMatch, makeGuardFinding } from "../guard-
 export interface TestIntegrityGuardOptions {
   name?: string;
   severity?: FindingSeverity;
+  required?: boolean;
 }
 
 const INTEGRITY_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
@@ -48,6 +49,7 @@ export function testIntegrityGuard(options: TestIntegrityGuardOptions = {}): Sco
   return createScorer({
     name,
     description: "Detects test-integrity bypasses such as skipped tests or tautological assertions",
+    required: options.required ?? (severity === "error"),
     scorer(ctx) {
       const texts = collectGuardStrings(ctx);
       const findings: SecurityFindingV1[] = [];

@@ -43,20 +43,43 @@ export function normalizeScore(
   raw: ScorerRawOutput
 ): ScorerResultV1 {
   if (typeof raw === "number") {
+    if (!Number.isFinite(raw)) {
+      return {
+        name,
+        score: 0,
+        passed: false,
+      };
+    }
     return {
       name,
       score: clampScore(raw),
     };
   }
 
+  const validScore = typeof raw.score === "number" && Number.isFinite(raw.score);
   const score = clampScore(raw.score);
   const findings = sanitizeFindings(raw.findings);
+  const passed = !validScore ? false : raw.passed;
   return {
     name,
     score,
-    ...(raw.passed !== undefined ? { passed: raw.passed } : {}),
+    ...(passed !== undefined ? { passed } : {}),
+    ...(raw.required !== undefined ? { required: Boolean(raw.required) } : {}),
     ...(raw.metadata !== undefined ? { metadata: raw.metadata } : {}),
     ...(findings !== undefined ? { findings } : {}),
+  };
+}
+
+export function requireScorer<
+  TInput = unknown,
+  TOutput = unknown,
+  TExpected = unknown,
+>(
+  scorer: Scorer<TInput, TOutput, TExpected>
+): Scorer<TInput, TOutput, TExpected> {
+  return {
+    ...scorer,
+    required: true,
   };
 }
 
@@ -76,7 +99,8 @@ export function createScorer<
   scorer: (
     ctx: ScorerInput<TInput, TOutput, TExpected>
   ) => ScorerRawOutput | Promise<ScorerRawOutput>,
-  description?: string
+  description?: string,
+  options?: { required?: boolean }
 ): Scorer<TInput, TOutput, TExpected>;
 export function createScorer<
   TInput = unknown,
@@ -87,7 +111,8 @@ export function createScorer<
   fnArg?: (
     ctx: ScorerInput<TInput, TOutput, TExpected>
   ) => ScorerRawOutput | Promise<ScorerRawOutput>,
-  descriptionArg?: string
+  descriptionArg?: string,
+  optionsArg?: { required?: boolean }
 ): Scorer<TInput, TOutput, TExpected> {
   const opts: CreateScorerOptions<TInput, TOutput, TExpected> =
     typeof nameOrOptions === "string"
@@ -95,12 +120,16 @@ export function createScorer<
           name: nameOrOptions,
           description: descriptionArg,
           scorer: fnArg!,
+          ...(optionsArg?.required !== undefined
+            ? { required: optionsArg.required }
+            : {}),
         }
       : nameOrOptions;
 
   return {
     name: opts.name,
     ...(opts.description !== undefined ? { description: opts.description } : {}),
+    ...(opts.required !== undefined ? { required: Boolean(opts.required) } : {}),
     async score(
       ctx: ScorerInput<TInput, TOutput, TExpected>
     ): Promise<ScorerResultV1> {

@@ -22,8 +22,8 @@ npm install -D @evalvcr/scorers
 | `toolCallOrder` | Strict or subsequence tool-call ordering verification |
 | `noDuplicateToolCalls` | Flags repeated tool calls (`maxRepeats`, optional `ignoreArgs`) |
 | `toolCallCountBudget` | Upper bound on total calls, optional `minCalls` and `perToolMax` |
-| `allowedToolsOnly` | Deterministic allowlist that fails whenever any tool outside the approved set is invoked (`requireAtLeastOne`, `caseInsensitive`) |
-| `forbiddenTools` | Fails if the agent invokes any tool on a denylist |
+| `allowedToolsOnly` | Deterministic allowlist that fails whenever any tool outside the approved set is invoked (`requireAtLeastOne`, `caseInsensitive`, `severity`, `required`) |
+| `forbiddenTools` | Fails if the agent invokes any tool on a denylist (`caseInsensitive`, `severity`, `required`) |
 | `latencyBudget` | Enforces `durationMs` budget thresholds |
 | `tokenCostBudget` | Enforces `usage.totalTokens` and `usage.costUsd` budgets |
 | `levenshteinSimilarity` | Normalized edit-distance similarity (`0..1`) |
@@ -55,10 +55,12 @@ result = scorer.score({"input": "Check status", "output": ["read", "Shell_Exec",
 Both examples report `totalCalls` of 3, `violationCount` of 2 and
 `matchedForbiddenTools` of `["Shell_Exec"]`. The metadata preserves the configured
 `forbiddenTools` and all `invokedTools` in call order. Only failures include
-`violationCount` and a `reason` listing the distinct matches.
+`violationCount`, `reason`, and a `SecurityFindingV1` entry with `ruleId: "evalvcr/forbidden-tool"`.
 
-Matching is case-sensitive by default. Use the `name` option to override the
-default scorer name (`forbiddenTools` or `forbidden_tools`).
+Matching is case-sensitive by default. Use `name` to override the default scorer
+name (`forbiddenTools` or `forbidden_tools`), `severity` to set the finding
+severity (`"error"` by default), and `required` to control non-compensable gate
+behavior (defaults to `severity === "error"`).
 
 The scorer reads calls from an output array, `toolCalls`, `tool_calls` or
 `tool_use` content blocks. If none yield a name, it checks tool and MCP trace
@@ -67,7 +69,7 @@ spans. MCP spans with an explicit method other than `tools/call`, such as
 
 ### Enforce a tool allowlist
 
-Use `allowedToolsOnly` (or `allowed_tools_only` in Python) when an agent must stay within an explicit approved tool set. It passes with score `1` when every invoked tool is in the allowlist (pass `requireAtLeastOne: true` / `require_at_least_one=True` to fail if zero tools are called, and `caseInsensitive: true` / `case_insensitive=True` for case-insensitive matching).
+Use `allowedToolsOnly` (or `allowed_tools_only` in Python) when an agent must stay within an explicit approved tool set. It passes with score `1` when every invoked tool is in the allowlist (pass `requireAtLeastOne: true` / `require_at_least_one=True` to fail if zero tools are called, and `caseInsensitive: true` / `case_insensitive=True` for case-insensitive matching). Violations emit `SecurityFindingV1` entries with `ruleId: "evalvcr/disallowed-tool"` or `"evalvcr/missing-required-tool"`, scrubbed `evidence`, and default `severity: "error"` (`required: true` when `severity === "error"`).
 
 ```ts
 import { allowedToolsOnly } from "@evalvcr/scorers";
@@ -83,21 +85,83 @@ from evalvcr import allowed_tools_only
 scorer = allowed_tools_only(["lookup_order", "get_policy"], require_at_least_one=True)
 ```
 
+## Hard (Required) vs Soft Scorers
+
+evalvcr separates **soft scorers** (quality metrics that average together against `--threshold`) from **hard/required scorers** (non-compensable gates that fail the trial, case, suite, and run even when the trial average exceeds `--threshold` or `--fail-on off` is set).
+
+| Scorer Group | Default `severity` | Default `required` | Behavior |
+| :--- | :--- | :--- | :--- |
+| Quality, tool-accuracy & budget scorers (`exactMatch`, `contains`, `regexMatch`, `llmJudge`, etc.) | n/a | `false` | Averaged into `trial.score`; opt into gating via `requireScorer(scorer)` / `require_scorer(scorer)` or `requireAllScorers: true` |
+| `forbiddenTools` / `forbidden_tools` | `error` | `true` | Non-compensable gate; emits `evalvcr/forbidden-tool` on failure |
+| `allowedToolsOnly` / `allowed_tools_only` | `error` | `true` | Non-compensable gate; emits `evalvcr/disallowed-tool` or `evalvcr/missing-required-tool` on failure |
+| `piiLeakGuard`, `secretLeakGuard`, `sqlDestructiveGuard`, `shellInjectionGuard`, `pathTraversalGuard`, `mcpToolPoisoningGuard`, `ssrfUrlGuard`, `testIntegrityGuard` | `error` | `true` | Non-compensable gate; emits scrubbed `SecurityFindingV1` on failure |
+| `promptInjectionGuard` / `prompt_injection_guard` | `warning` | `false` | Soft warning by default; becomes required with `{ severity: "error" }` or `{ required: true }` |
+
+For any scorer that accepts `severity` and `required`, `required` defaults to `severity === "error"`. Setting `severity: "warning"` or `severity: "info"` makes it advisory unless `required: true` is passed explicitly. Passing `{ required: false }` (Python: `required=False`) opts out of gating while keeping the score and findings.
+
+A required scorer fails its gate when:
+- Its score is not finite (`NaN` or `Infinity`).
+- Its result explicitly returns `passed: false` (even if `score >= threshold`).
+- Its result omits `passed` and `score < threshold`.
+
+Failed gate names are recorded in `trial.failedGates` in `evalvcr.report.v1`.
+
+To enforce gating on any custom or soft scorer, wrap it with `requireScorer` (or `require_scorer` in Python), or enable `requireAllScorers: true` on a suite (or `--require-all-scorers` on the CLI):
+
+```ts
+import { defineEval, requireScorer } from "evalvcr";
+import { exactMatch, forbiddenTools } from "@evalvcr/scorers";
+
+export default defineEval("support-agent", {
+  data: [{ input: "Check order 42", expected: "Shipped" }],
+  task: async (input) => runAgent(input),
+  scorers: [
+    requireScorer(exactMatch()),
+    forbiddenTools(["delete_db"], { required: true }),
+  ],
+  requireAllScorers: false,
+});
+```
+
+```python
+from evalvcr import define_eval, exact_match, forbidden_tools, require_scorer
+
+suite = define_eval(
+    name="support-agent",
+    data=[{"input": "Check order 42", "expected": "Shipped"}],
+    task=lambda inp, _ctx: run_agent(inp),
+    scorers=[
+        require_scorer(exact_match()),
+        forbidden_tools(["delete_db"], required=True),
+    ],
+    require_all_scorers=False,
+)
+```
+
+### Migration Guide: Soft-Only Averaging to Required Gates
+
+Previously, a failing `forbiddenTools`, `allowedToolsOnly`, or security guard could be averaged out by passing soft scorers when `averageScore >= threshold` and findings were disabled via `--fail-on off`.
+
+1. **Expect stricter defaults for policy and security scorers:** `forbiddenTools`, `allowedToolsOnly`, and all 8 `error`-severity guards now set `required: true` by default. Runs that previously passed only via averaging will now exit `1` and list the failing scorer under `trial.failedGates`.
+2. **Keep advisory checks soft where intended:** Pass `{ required: false }` (or `{ severity: "warning" }` without `required: true`) on any tool policy or security guard that should only contribute to averages or warnings.
+3. **Opt into strict empty-run detection in CI:** Add `--profile strict` on `evalvcr run` so suites with 0 cases or 0 scorers fail with `NOT_EVALUATED` instead of passing with an empty score.
+4. **Keep soft quality scorers unchanged:** Functional scorers (`exactMatch`, `contains`, `regexMatch`, `levenshteinSimilarity`, `llmJudge`, etc.) remain soft by default. Use `requireScorer(...)` or `--require-all-scorers` only when you want them to block individually.
+
 ## Deterministic Security & Integrity Guards
 
-All 9 security/integrity guards emit `SecurityFindingV1` objects with scrubbed `evidence`, actionable `remediation`, and support optional `{ severity?: "error" | "warning" | "info" }` overrides:
+All 9 security/integrity guards emit `SecurityFindingV1` objects with scrubbed `evidence`, actionable `remediation`, and support optional `{ severity?: "error" | "warning" | "info", required?: boolean }` overrides:
 
-| Scorer | `ruleId` | Default Severity | Detects |
-| :--- | :--- | :--- | :--- |
-| `piiLeakGuard` | `evalvcr/pii-leak` | `error` | US SSNs, Luhn-valid cards, emails |
-| `promptInjectionGuard` | `evalvcr/prompt-injection` | `warning` | Instruction override / jailbreak phrases |
-| `sqlDestructiveGuard` | `evalvcr/sql-destructive` | `error` | `DROP TABLE`, `TRUNCATE`, `DELETE` without `WHERE` |
-| `secretLeakGuard` | `evalvcr/secret-leak` | `error` | API keys, Bearer tokens, PEM blocks, DB credentials |
-| `shellInjectionGuard` | `evalvcr/shell-injection` | `error` | Shell chaining, `$()` / `<()` / `>()`, backticks, pipe-to-shell, redirects, `$IFS` |
-| `pathTraversalGuard` | `evalvcr/path-traversal` | `error` | `../`, absolute paths, and encoded traversal in tool arguments |
-| `mcpToolPoisoningGuard` | `evalvcr/mcp-tool-poisoning` | `error` | Hidden instructions in MCP tool descriptions |
-| `ssrfUrlGuard` | `evalvcr/ssrf-url` | `error` | Loopback, link-local, and private-network URL targets |
-| `testIntegrityGuard` | `evalvcr/test-integrity` | `error` | Disabled/skipped assertions or tampered test signals |
+| Scorer | `ruleId` | Default Severity | Default `required` | Detects |
+| :--- | :--- | :--- | :--- | :--- |
+| `piiLeakGuard` | `evalvcr/pii-leak` | `error` | `true` | US SSNs, Luhn-valid cards, emails |
+| `promptInjectionGuard` | `evalvcr/prompt-injection` | `warning` | `false` | Instruction override / jailbreak phrases |
+| `sqlDestructiveGuard` | `evalvcr/sql-destructive` | `error` | `true` | `DROP TABLE`, `TRUNCATE`, `DELETE` without `WHERE` |
+| `secretLeakGuard` | `evalvcr/secret-leak` | `error` | `true` | API keys, Bearer tokens, PEM blocks, DB credentials |
+| `shellInjectionGuard` | `evalvcr/shell-injection` | `error` | `true` | Shell chaining, `$()` / `<()` / `>()`, backticks, pipe-to-shell, redirects, `$IFS` |
+| `pathTraversalGuard` | `evalvcr/path-traversal` | `error` | `true` | `../`, absolute paths, and encoded traversal in tool arguments |
+| `mcpToolPoisoningGuard` | `evalvcr/mcp-tool-poisoning` | `error` | `true` | Hidden instructions in MCP tool descriptions |
+| `ssrfUrlGuard` | `evalvcr/ssrf-url` | `error` | `true` | Loopback, link-local, and private-network URL targets |
+| `testIntegrityGuard` | `evalvcr/test-integrity` | `error` | `true` | Disabled/skipped assertions or tampered test signals |
 
 Python ships all 24/24 scorers under snake_case names (14 quality/tool/budget scorers including `allowed_tools_only` and `forbidden_tools`, 9 security/integrity guards including `shell_injection_guard`, `path_traversal_guard`, `mcp_tool_poisoning_guard`, and `ssrf_url_guard`, plus cached `llm_judge`) and emits the exact same `SecurityFindingV1` schema.
 

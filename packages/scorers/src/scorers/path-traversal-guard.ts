@@ -15,6 +15,7 @@ import {
 export interface PathTraversalGuardOptions {
   name?: string;
   severity?: FindingSeverity;
+  required?: boolean;
   allowedRoots?: readonly string[];
 }
 
@@ -27,6 +28,7 @@ export function pathTraversalGuard(options: PathTraversalGuardOptions = {}): Sco
   return createScorer({
     name,
     description: "Flags path traversal, sensitive file access, and paths outside allowed roots",
+    required: options.required ?? (severity === "error"),
     scorer(ctx) {
       const findings: SecurityFindingV1[] = [];
       for (const leaf of collectAnnotatedGuardStrings(ctx, true, { includeKeys: true })) {

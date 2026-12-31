@@ -53,8 +53,12 @@ export function toMarkdown(report: ReportV1): string {
 
   lines.push(`## ${statusIcon} evalvcr Report — ${formatInlineCode(report.status.toUpperCase())}`);
   lines.push("");
+  const evalMeta =
+    report.evaluationState === "NOT_EVALUATED"
+      ? " | **Evaluation:** `NOT_EVALUATED`"
+      : "";
   lines.push(
-    `- **Mode:** ${formatInlineCode(String(report.mode))} | **Threshold:** ${formatInlineCode(String(report.threshold))} | **Duration:** ${formatInlineCode(`${report.durationMs}ms`)}`
+    `- **Mode:** ${formatInlineCode(String(report.mode))} | **Threshold:** ${formatInlineCode(String(report.threshold))} | **Duration:** ${formatInlineCode(`${report.durationMs}ms`)}${evalMeta}`
   );
   lines.push(
     `- **Suites:** ${report.summary.suitesPassed}/${report.summary.suitesTotal} passed | **Cases:** ${report.summary.casesPassed}/${report.summary.casesTotal} passed`

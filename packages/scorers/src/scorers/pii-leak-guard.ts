@@ -16,6 +16,7 @@ import {
 export interface SecurityGuardOptions {
   name?: string;
   severity?: FindingSeverity;
+  required?: boolean;
 }
 
 const PII_RULES = new Set(["us-ssn", "payment-card", "email-address"]);
@@ -29,6 +30,7 @@ export function piiLeakGuard(options: SecurityGuardOptions = {}): Scorer {
   return createScorer({
     name,
     description: "Detects US SSNs, Luhn-valid payment cards, and emails in output and traces",
+    required: options.required ?? (severity === "error"),
     scorer(ctx) {
       const detected = new Set<string>();
       const opts = { includeNumbers: true, includeKeys: true };

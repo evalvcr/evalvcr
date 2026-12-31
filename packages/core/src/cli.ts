@@ -23,7 +23,7 @@ import { EvalVCRInputError, runEvals, startEvalWatch } from "./runner.js";
 import { validateCassetteV1, validateReportV1 } from "./schemas.js";
 import { scrubCassette, scrubText } from "./scrub.js";
 import { startServer } from "./server.js";
-import type { CassetteV1, FailOnLevel, ReportV1, VCRMode } from "./types.js";
+import type { CassetteV1, EvalProfile, FailOnLevel, ReportV1, VCRMode } from "./types.js";
 import {
   discoverVerifyTargets,
   formatVerifyPretty,
@@ -46,6 +46,7 @@ const VALID_FORMATS = new Set<ReportFormat>([
   "otlp",
 ]);
 const VALID_MODES = new Set<VCRMode>(["record", "replay", "auto", "strict"]);
+const VALID_PROFILES = new Set<EvalProfile>(["standard", "strict"]);
 const VALID_FAIL_ON = new Set<FailOnLevel>(["error", "warning", "off"]);
 
 const HELP_TEXT = `evalvcr — Local-first AI-agent & MCP evaluation and deterministic VCR cassette CLI
@@ -68,7 +69,9 @@ Options:
   --format <fmt>        Output format: pretty | json | sarif | markdown | junit | otlp
   --json                Alias for --format json
   --mode <mode>         VCR mode: record | replay | auto | strict (default: replay)
+  --profile <profile>   Eval profile: standard | strict (default: standard)
   --threshold <num>     Score threshold 0..1 (default: 0.7)
+  --require-all-scorers Treat every scorer in the run as a non-compensable gate
   --fail-on <level>     Finding failure level: error | warning | off (default: error)
   --cassette-dir <dir>  Cassette directory (default: .evalvcr/cassettes)
   --storage-dir <dir>   Storage directory (default: .evalvcr, or EVALVCR_STORAGE_DIR)
@@ -119,6 +122,7 @@ const ALL_BOOLEAN_FLAGS = new Set([
   "ignore-response",
   "compact",
   "no-persist",
+  "require-all-scorers",
   "check",
   "include-content",
 ]);
@@ -126,6 +130,7 @@ const ALL_BOOLEAN_FLAGS = new Set([
 const ALL_VALUE_FLAGS = new Set([
   "format",
   "mode",
+  "profile",
   "threshold",
   "fail-on",
   "cassette-dir",
@@ -153,7 +158,9 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
     "version",
     "format",
     "mode",
+    "profile",
     "threshold",
+    "require-all-scorers",
     "fail-on",
     "cassette-dir",
     "storage-dir",
@@ -455,6 +462,14 @@ async function handleRun(
   }
   const mode = modeRaw as VCRMode;
 
+  const profileRaw = getStringFlag(flags, "profile") ?? "standard";
+  if (!VALID_PROFILES.has(profileRaw as EvalProfile)) {
+    throw new EvalVCRInputError(
+      `Invalid --profile "${profileRaw}". Expected standard|strict.`
+    );
+  }
+  const profile = profileRaw as EvalProfile;
+
   const failOnRaw = getStringFlag(flags, "fail-on") ?? "error";
   if (!VALID_FAIL_ON.has(failOnRaw as FailOnLevel)) {
     throw new EvalVCRInputError(
@@ -488,10 +503,13 @@ async function handleRun(
   const filter = getStringFlag(flags, "filter");
   const isWatch = flags.get("watch") === true;
   const persist = flags.get("no-persist") !== true;
+  const requireAllScorers = flags.get("require-all-scorers") === true;
   const runOptions = {
     mode,
     modeExplicit: flags.has("mode"),
+    profile,
     ...(threshold !== undefined ? { threshold } : {}),
+    requireAllScorers,
     failOn,
     ...(cassetteDir !== undefined ? { cassetteDir } : {}),
     cassetteDirExplicit: flags.has("cassette-dir"),

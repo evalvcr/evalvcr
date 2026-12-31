@@ -16,7 +16,9 @@ evalvcr run [paths...] [options]
 | `--format <pretty\|json\|sarif\|markdown\|junit\|otlp>` | `pretty` | Report output format |
 | `--json` | `false` | Alias for `--format json` |
 | `--mode <record\|replay\|auto\|strict>` | `replay` | VCR cassette mode |
+| `--profile <standard\|strict>` | `standard` | Evaluation profile; `strict` fails empty or 0-scorer runs as `NOT_EVALUATED` |
 | `--threshold <num>` | `0.7` | Minimum average score (`0..1`) |
+| `--require-all-scorers` | `false` | Treat every scorer as a non-compensable gate regardless of `required` |
 | `--fail-on <error\|warning\|off>` | `error` | Fail exit code on security/integrity findings |
 | `--cassette-dir <dir>` | `.evalvcr/cassettes` | Directory for `.evalvcr.json` cassettes |
 | `--storage-dir <dir>` | `.evalvcr` | Directory for local SQLite / JSON run history (or `EVALVCR_STORAGE_DIR`) |
@@ -27,6 +29,13 @@ evalvcr run [paths...] [options]
 
 - **TypeScript:** Matches substrings in suite or case names after trimming leading and trailing whitespace. A whitespace-only pattern runs without filtering.
 - **Python:** Keeps whitespace. Without glob metacharacters, the pattern matches a substring of the suite name, suite file path, or case name. With a glob, it must match the whole name or path. For example, use `*agent_eval*.py` to match a path such as `evals/agent_eval.py`; `agent_eval*.py` does not match that path.
+
+### Evaluation Profiles (`standard` vs `strict`) and `NOT_EVALUATED`
+
+- `--profile standard` (default) preserves backward compatibility for suites with 0 cases or trials with 0 scorers.
+- `--profile strict` sets `profile: "strict"` in `evalvcr.report.v1` and fails closed with exit code `1`, `evaluationState: "NOT_EVALUATED"`, score `0`, and an `evalvcr/not-evaluated` finding whenever a run discovers 0 suites/cases, a suite executes 0 cases (including all-skipped suites), or a trial runs with 0 scorers, even when `--fail-on off` is passed.
+- Reports also carry `notEvaluatedReason` when `strict` triggers a `NOT_EVALUATED` failure. Pretty output appends `[NOT_EVALUATED]` to the status header and `[REQUIRED GATE FAILED]` to failing required scorer lines; Markdown output appends `Evaluation: NOT_EVALUATED` to the report metadata line.
+- `--require-all-scorers` turns every scorer in the run into a non-compensable gate so no single failing scorer can be averaged out by passing scorers. See [Hard (Required) vs Soft Scorers](/scorers#hard-required-vs-soft-scorers).
 
 
 ## `evalvcr init`
@@ -208,5 +217,5 @@ evalvcr --help      # Print command reference (-h)
 | Code | Meaning |
 | :--- | :--- |
 | `0` | All suites passed threshold and `--fail-on` policy |
-| `1` | Threshold missed, strict drift/cassette miss, `evalvcr diff` drift, regression, or budget gate breach, `evalvcr verify` artifact failure, `evalvcr scrub --check` remaining redactions or stale fingerprints, unhandled trial exception, or `--fail-on` breached |
+| `1` | Threshold missed, required scorer gate failed, `NOT_EVALUATED` failure under `--profile strict`, strict drift/cassette miss, `evalvcr diff` drift, regression, or budget gate breach, `evalvcr verify` artifact failure, `evalvcr scrub --check` remaining redactions or stale fingerprints, unhandled trial exception, or `--fail-on` breached |
 | `2` | Invalid CLI usage, missing file/path, or malformed JSON/schema (concise `stderr`, no stack trace) |
