@@ -529,7 +529,7 @@ describe("Markdown PR summary & SVG badge generation", () => {
 
     // Presets and tabs render as visible 2-column grids instead of silent horizontal scroll strips
     expect(mobileBlock).toMatch(
-      /\.scenario-pills\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(140px,\s*1fr\)\)/s
+      /\.scenario-bar\.menu-open\s+\.scenario-inline-pills\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s
     );
     expect(mobileBlock).toMatch(
       /\.tabs-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s

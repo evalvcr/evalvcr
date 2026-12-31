@@ -699,7 +699,7 @@ export function renderChaosSimulatorPanel(params: {
     <section class="diag-panel" aria-label="Deterministic Chaos Fault-Injection Simulator">
       <div class="diag-panel-head">
         <div>
-          <h3 class="section-title">Chaos Fault-Injection Simulator (#189)</h3>
+          <h3 class="section-title">Chaos Fault-Injection Simulator</h3>
           <div class="section-hint">Simulate Mulberry32 PRNG faults (<code>429</code>, <code>503</code>, timeout, truncated SSE, MCP error, malformed JSON) offline with matching TS/Python rules.</div>
         </div>
         <div class="btn-group">
@@ -707,6 +707,14 @@ export function renderChaosSimulatorPanel(params: {
           <button type="button" class="btn btn-xs" data-action="copy-chaos-ts">Copy TS</button>
           <button type="button" class="btn btn-primary btn-xs" data-action="copy-chaos-py">Copy Python</button>
         </div>
+      </div>
+
+      <div class="chaos-presets-bar" role="group" aria-label="Chaos quick presets">
+        <span class="section-hint">Quick presets:</span>
+        <button type="button" class="btn btn-xs" data-chaos-preset="rate-limit-storm">Rate-Limit Storm</button>
+        <button type="button" class="btn btn-xs" data-chaos-preset="flaky-sse-mcp">Flaky SSE + MCP</button>
+        <button type="button" class="btn btn-xs" data-chaos-preset="full-chaos">Full Chaos</button>
+        <button type="button" class="btn btn-xs" data-chaos-preset="clear-all">Clear All</button>
       </div>
 
       <div class="policy-controls-grid">
@@ -791,21 +799,99 @@ export function renderDoctorHygienePanel(artifact: LoadedArtifact): string {
           )
           .join("");
 
+  const doctorBadgeClass =
+    doctor.findings.length === 0
+      ? "status-ok"
+      : doctor.counts.error > 0
+        ? "status-err"
+        : "status-warn";
+  const doctorBadgeText =
+    doctor.findings.length === 0
+      ? "clean"
+      : doctor.counts.error > 0
+        ? `${doctor.counts.error}E · ${doctor.counts.warning}W · ${doctor.counts.info}I`
+        : `${doctor.counts.warning}W · ${doctor.counts.info}I`;
+
+  const doctorSummaryStrip =
+    doctor.findings.length > 0
+      ? `
+        <div class="doctor-summary-strip" aria-label="Doctor finding counts">
+          <span class="doctor-chip ${doctor.counts.error > 0 ? "is-err" : ""}"><strong>${doctor.counts.error}</strong> errors</span>
+          <span class="doctor-chip ${doctor.counts.warning > 0 ? "is-warn" : ""}"><strong>${doctor.counts.warning}</strong> warnings</span>
+          <span class="doctor-chip"><strong>${doctor.counts.info}</strong> info</span>
+        </div>
+      `
+      : "";
+
   return `
     <section class="diag-panel" aria-label="Cassette Doctor Hygiene Linter">
       <div class="diag-panel-head">
         <div>
-          <h3 class="section-title">Cassette Doctor Hygiene Linter (#201)</h3>
+          <h3 class="section-title">Cassette Doctor Hygiene Linter</h3>
           <div class="section-hint">Detects unnormalized UUID/ISO/Unix fields, unscrubbed secrets, fingerprint mismatches, non-monotonic sequences, and duplicate fingerprints.</div>
         </div>
         <div class="btn-group">
-          <span class="status-badge ${doctor.ok ? "status-ok" : "status-err"}">${doctor.ok ? "CLEAN" : `${doctor.counts.error}E · ${doctor.counts.warning}W · ${doctor.counts.info}I`}</span>
+          <span class="status-badge ${doctorBadgeClass}">${doctorBadgeText}</span>
           <button type="button" class="btn btn-xs" data-action="copy-sarif">Copy Doctor SARIF</button>
           <button type="button" class="btn btn-primary btn-xs" data-action="download-sarif">Download .sarif</button>
         </div>
       </div>
+      ${doctorSummaryStrip}
       ${findingsHtml}
     </section>
+  `;
+}
+
+export function renderChaosAndDoctorSection(params: {
+  artifact: LoadedArtifact;
+  chaosControls: ChaosPresetControls;
+  focusPanel?: "chaos" | "doctor";
+}): string {
+  const { artifact, chaosControls, focusPanel = "chaos" } = params;
+  const chaosHtml = renderChaosSimulatorPanel({ artifact, chaosControls });
+  const doctorHtml = renderDoctorHygienePanel(artifact);
+
+  if (!chaosHtml && !doctorHtml) {
+    return `
+      <div class="tab-content">
+        <section class="diag-panel" aria-label="Chaos & Doctor Empty State">
+          <div class="diag-panel-head">
+            <div>
+              <h3 class="section-title">Chaos Fault-Injection &amp; Cassette Doctor</h3>
+              <div class="section-hint">Load an <code>evalvcr.cassette.v1</code>, <code>evalvcr.drift-pair.v1</code>, or <code>evalvcr.doctor.v1</code> artifact to simulate network/MCP faults or audit cassette hygiene offline.</div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-primary btn-xs" data-action="open-chaos-sample">Open Chaos Fault Replay</button>
+              <button type="button" class="btn btn-xs" data-action="open-doctor-sample">Open Doctor Hygiene Audit</button>
+            </div>
+          </div>
+          <div class="empty-state">The active <code>${escapeHtml(artifact.kind)}</code> artifact does not contain cassette interactions. Pick a cassette sample above or drop a <code>.evalvcr.json</code> file.</div>
+        </section>
+      </div>
+    `;
+  }
+
+  const orderedPanels =
+    focusPanel === "doctor" || artifact.kind === "doctor"
+      ? `${doctorHtml}${chaosHtml}`
+      : `${chaosHtml}${doctorHtml}`;
+
+  const focusBar =
+    chaosHtml && doctorHtml
+      ? `
+        <div class="chaos-focus-bar" role="group" aria-label="Chaos & Doctor panel focus">
+          <span class="section-hint">Focus top panel:</span>
+          <button type="button" class="btn btn-xs ${focusPanel !== "doctor" ? "btn-primary" : ""}" data-chaos-focus="chaos" aria-pressed="${focusPanel !== "doctor" ? "true" : "false"}">Fault Simulator</button>
+          <button type="button" class="btn btn-xs ${focusPanel === "doctor" ? "btn-primary" : ""}" data-chaos-focus="doctor" aria-pressed="${focusPanel === "doctor" ? "true" : "false"}">Cassette Doctor</button>
+        </div>
+      `
+      : "";
+
+  return `
+    <div class="tab-content">
+      ${focusBar}
+      ${orderedPanels}
+    </div>
   `;
 }
 
@@ -1019,8 +1105,6 @@ export function renderPolicyAndSchemaSection(params: {
         </details>
       </section>
 
-      ${renderChaosSimulatorPanel({ artifact, chaosControls })}
-      ${renderDoctorHygienePanel(artifact)}
       ${renderSchemaReportCard(activeSchemaReport, "Draft 2020-12 Schema Compliance (Active Artifact)")}
 
       <section class="diag-panel" aria-label="Draft 2020-12 Schema Checker Sandbox">

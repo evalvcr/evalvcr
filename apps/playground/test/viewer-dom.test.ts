@@ -218,9 +218,9 @@ describe("mountPlayground initial state and URL sync", () => {
 });
 
 describe("every sample preset renders every inspector tab", () => {
-  const tabs = ["timeline", "diff", "findings", "export"] as const;
+  const tabs = ["timeline", "diff", "findings", "policy", "chaos", "export"] as const;
   for (const preset of SAMPLE_PRESETS) {
-    it(`renders all four tabs for preset ${preset.id}`, () => {
+    it(`renders all six tabs for preset ${preset.id}`, () => {
       const root = mount("/");
       click(root, `[data-sample-id="${preset.id}"]`);
       expect(q(root, '.sample-pill[aria-pressed="true"]').dataset.sampleId).toBe(preset.id);
@@ -228,7 +228,7 @@ describe("every sample preset renders every inspector tab", () => {
         preset.id === "drift-pair" || preset.id === "report-regression-diff"
           ? "diff"
           : preset.id === "chaos-fault-replay" || preset.id === "doctor-hygiene-audit"
-            ? "policy"
+            ? "chaos"
             : "timeline";
       expect(activeTab(root)).toBe(expectedTab);
       for (const tab of tabs) {
@@ -518,7 +518,7 @@ describe("file drops", () => {
     ]);
     await waitFor(() => root.querySelector('[role="alert"]') !== null, "pairing error");
     const alert = q(root, '[role="alert"]').textContent ?? "";
-    expect(alert).toContain("must be two cassettes, or one cassette and one report");
+    expect(alert).toContain("must be two cassettes, two reports, or one cassette and one report");
     expect(alert).toContain("b.json failed to parse");
   });
 

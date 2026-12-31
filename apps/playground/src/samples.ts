@@ -2241,42 +2241,42 @@ export const SAMPLE_PRESETS: SamplePreset[] = [
     id: "multi-agent-handoff",
     title: "Multi-Agent Handoff",
     subtitle:
-      "Planner -> Researcher -> Reviewer offline handoff steps with MCP tool span (#173)",
+      "Planner -> Researcher -> Reviewer offline handoff steps with MCP tool span",
     payload: SAMPLE_MULTI_AGENT_HANDOFF,
   },
   {
     id: "mcp-session-resumption",
     title: "MCP Session Resume",
     subtitle:
-      "Streamable HTTP MCP Mcp-Session-Id / Last-Event-ID reconnect & tools/list schema view (#174)",
+      "Streamable HTTP MCP Mcp-Session-Id / Last-Event-ID reconnect & tools/list schema view",
     payload: SAMPLE_MCP_SESSION_RESUMPTION,
   },
   {
     id: "policy-forbidden-tools",
     title: "Forbidden Tools Policy",
     subtitle:
-      "Deterministic forbiddenTools & allowedToolsOnly violation with SecurityFindingV1 remediation (#175)",
+      "Deterministic forbiddenTools & allowedToolsOnly violation with SecurityFindingV1 remediation",
     payload: SAMPLE_POLICY_FORBIDDEN_TOOLS,
   },
   {
     id: "chaos-fault-replay",
     title: "Chaos Fault Replay",
     subtitle:
-      "Deterministic 429, truncated SSE, and MCP -32001 fault injection simulator (#189)",
+      "Deterministic 429, truncated SSE, and MCP -32001 fault injection simulator",
     payload: SAMPLE_CHAOS_CASSETTE,
   },
   {
     id: "doctor-hygiene-audit",
     title: "Doctor Hygiene Audit",
     subtitle:
-      "Unnormalized UUID/ISO, duplicate fingerprint, and non-monotonic seq linter (#201)",
+      "Unnormalized UUID/ISO, duplicate fingerprint, and non-monotonic seq linter",
     payload: SAMPLE_DOCTOR_HYGIENE,
   },
   {
     id: "report-regression-diff",
     title: "Report Regression Diff",
     subtitle:
-      "Baseline vs Current ReportV1 delta & 5 regression budget gate checks (#203)",
+      "Baseline vs Current ReportV1 delta & 5 regression budget gate checks",
     payload: SAMPLE_REPORT_DIFF_PAIR,
   },
 ];
