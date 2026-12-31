@@ -224,7 +224,13 @@ describe("every sample preset renders every inspector tab", () => {
       const root = mount("/");
       click(root, `[data-sample-id="${preset.id}"]`);
       expect(q(root, '.sample-pill[aria-pressed="true"]').dataset.sampleId).toBe(preset.id);
-      expect(activeTab(root)).toBe(preset.id === "drift-pair" ? "diff" : "timeline");
+      const expectedTab =
+        preset.id === "drift-pair" || preset.id === "report-regression-diff"
+          ? "diff"
+          : preset.id === "chaos-fault-replay" || preset.id === "doctor-hygiene-audit"
+            ? "policy"
+            : "timeline";
+      expect(activeTab(root)).toBe(expectedTab);
       for (const tab of tabs) {
         click(root, `[data-tab="${tab}"]`);
         expect(activeTab(root)).toBe(tab);

@@ -148,6 +148,65 @@ describe("server", () => {
       );
       expect(casDetail.status).toBe(200);
       expect(await casDetail.json()).toMatchObject({ name: "ui-cassette" });
+
+      const casDoctor = await fetch(
+        `${handle.url}/api/cassettes/${encodeURIComponent(casJson.cassettes[0].file)}/doctor`
+      );
+      expect(casDoctor.status).toBe(200);
+      expect(await casDoctor.json()).toMatchObject({
+        schemaVersion: "evalvcr.doctor.v1",
+        ok: true,
+        checked: 1,
+      });
+
+      const casOtlp = await fetch(
+        `${handle.url}/api/cassettes/${encodeURIComponent(casJson.cassettes[0].file)}/otlp?includeContent=1`
+      );
+      expect(casOtlp.status).toBe(200);
+      const casOtlpJson = (await casOtlp.json()) as {
+        resourceSpans: Array<{ scopeSpans: Array<{ spans: unknown[] }> }>;
+      };
+      expect(casOtlpJson.resourceSpans[0]?.scopeSpans[0]?.spans.length).toBeGreaterThan(1);
+
+      const runSarif = await fetch(`${handle.url}/api/runs/srv-run-1/sarif`);
+      expect(runSarif.status).toBe(200);
+      expect(runSarif.headers.get("content-type")).toContain("application/sarif+json");
+      expect(await runSarif.json()).toMatchObject({ version: "2.1.0" });
+
+      const runOtlp = await fetch(`${handle.url}/api/runs/srv-run-1/otlp`);
+      expect(runOtlp.status).toBe(200);
+      const runOtlpJson = (await runOtlp.json()) as {
+        resourceSpans: Array<{ scopeSpans: Array<{ spans: unknown[] }> }>;
+      };
+      expect(runOtlpJson.resourceSpans[0]?.scopeSpans[0]?.spans.length).toBeGreaterThanOrEqual(1);
+
+      const missingReportDiff = await fetch(`${handle.url}/api/report-diff`);
+      expect(missingReportDiff.status).toBe(400);
+
+      const notFoundReportDiff = await fetch(
+        `${handle.url}/api/report-diff?baseline=srv-run-1&current=missing-run`
+      );
+      expect(notFoundReportDiff.status).toBe(404);
+
+      const selfReportDiff = await fetch(
+        `${handle.url}/api/report-diff?baseline=srv-run-1&current=srv-run-1&maxScoreDrop=0.05&failOnNewFinding=WARNING`
+      );
+      expect(selfReportDiff.status).toBe(200);
+      expect(await selfReportDiff.json()).toMatchObject({
+        schemaVersion: "evalvcr.report-diff.v1",
+        hasRegression: false,
+        budgetPassed: true,
+      });
+
+      const badBudgetScore = await fetch(
+        `${handle.url}/api/report-diff?baseline=srv-run-1&current=srv-run-1&maxScoreDrop=1.1`
+      );
+      expect(badBudgetScore.status).toBe(400);
+
+      const badBudgetGate = await fetch(
+        `${handle.url}/api/report-diff?baseline=srv-run-1&current=srv-run-1&failOnNewFinding=critical`
+      );
+      expect(badBudgetGate.status).toBe(400);
     } finally {
       await handle.close();
     }

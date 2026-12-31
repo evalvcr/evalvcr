@@ -6,7 +6,15 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { diffCassettes } from "./diff.js";
+import {
+  diffCassettes,
+  diffReports,
+  type ReportDiffBudgetOptions,
+  type ReportDiffFindingGate,
+} from "./diff.js";
+import { doctorCassette } from "./doctor.js";
+import { cassetteToOtlp, reportToOtlp } from "./reporters/otlp.js";
+import { toSarif } from "./reporters/sarif.js";
 import { validateCassetteV1 } from "./schemas.js";
 import { createLocalStorage } from "./storage/index.js";
 import type { CassetteV1, EvalStorage } from "./types.js";
@@ -371,7 +379,12 @@ const DASHBOARD_SCRIPT = `
       }
       if (currentData.schemaVersion === "evalvcr.report.v1") {
         const s = currentData.summary || {};
+        const runEnc = encodeURIComponent(currentData.runId || "");
         let html = '<h3 style="margin:0 0 10px">Run ' + esc(currentData.runId) + ' <span class="badge ' + esc(currentData.status) + '">' + esc(currentData.status) + '</span></h3>';
+        html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px">'
+          + '<a class="item-btn" style="width:auto;padding:4px 10px;border:1px solid var(--border)" href="/api/runs/' + runEnc + '/sarif" download="evalvcr.sarif">Download SARIF</a>'
+          + '<a class="item-btn" style="width:auto;padding:4px 10px;border:1px solid var(--border)" href="/api/runs/' + runEnc + '/otlp" download="evalvcr.otlp.json">Download OTLP</a>'
+          + '</div>';
         html += '<div class="kpi-row">'
           + '<div class="kpi-cell"><div class="meta">MODE</div><div class="kpi-val">' + esc(currentData.mode) + '</div></div>'
           + '<div class="kpi-cell"><div class="meta">AVG SCORE</div><div class="kpi-val">' + esc(((s.averageScore || 0) * 100).toFixed(1)) + '%</div></div>'
@@ -426,8 +439,14 @@ const DASHBOARD_SCRIPT = `
         }
         detailPane.innerHTML = html;
       } else {
+        const casFile = activeKey && activeKey.startsWith("cas:") ? activeKey.slice(4) : (currentData.name || "");
+        const casEnc = encodeURIComponent(casFile);
         let html = '<h3 style="margin:0 0 8px">Cassette: ' + esc(currentData.name) + '</h3>';
         html += '<p class="meta">Interactions: ' + esc((currentData.interactions || []).length) + ' · Redacted: ' + esc(currentData.scrubbing?.redactedCount || 0) + '</p>';
+        html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px">'
+          + '<a class="item-btn" style="width:auto;padding:4px 10px;border:1px solid var(--border)" href="/api/cassettes/' + casEnc + '/doctor" target="_blank" rel="noopener noreferrer">Doctor JSON</a>'
+          + '<a class="item-btn" style="width:auto;padding:4px 10px;border:1px solid var(--border)" href="/api/cassettes/' + casEnc + '/otlp" download="cassette.otlp.json">Download OTLP</a>'
+          + '</div>';
         for (const ix of currentData.interactions || []) {
           html += '<div class="card-row">';
           html += '<div><strong>#' + esc(ix.seq) + ' ' + esc(ix.kind) + '</strong> <span class="meta">(' + esc(ix.provider) + ') · ' + esc(fmtMs(ix.durationMs)) + '</span></div>';
@@ -802,6 +821,79 @@ export async function startServer(
           return;
         }
 
+        if (method === "GET" && pathname === "/api/report-diff") {
+          const baseId = urlObj.searchParams.get("baseline");
+          const currId = urlObj.searchParams.get("current");
+          if (!baseId || !currId) {
+            sendJson(res, 400, { error: "Missing baseline and current run IDs" });
+            return;
+          }
+          const baseRun = await storage.getRun(baseId);
+          const currRun = await storage.getRun(currId);
+          if (!baseRun || !currRun) {
+            sendJson(res, 404, { error: "Run not found" });
+            return;
+          }
+          const budget: ReportDiffBudgetOptions = {};
+          const parseOptNum = (
+            paramName: string,
+            maxLimit?: number
+          ): { ok: true; value: number | undefined } | { ok: false; error: string } => {
+            const raw = urlObj.searchParams.get(paramName);
+            if (raw === null || raw.trim() === "") return { ok: true, value: undefined };
+            const n = Number(raw);
+            if (!Number.isFinite(n) || n < 0 || (maxLimit !== undefined && n > maxLimit)) {
+              return {
+                ok: false,
+                error: `Invalid ${paramName}: expected finite number ${maxLimit !== undefined ? `in 0..${maxLimit}` : ">= 0"}`,
+              };
+            }
+            return { ok: true, value: n };
+          };
+          const scoreRes = parseOptNum("maxScoreDrop", 1);
+          if (!scoreRes.ok) {
+            sendJson(res, 400, { error: scoreRes.error });
+            return;
+          }
+          const latRes = parseOptNum("maxLatencyIncreasePct");
+          if (!latRes.ok) {
+            sendJson(res, 400, { error: latRes.error });
+            return;
+          }
+          const tokRes = parseOptNum("maxTokenIncreasePct");
+          if (!tokRes.ok) {
+            sendJson(res, 400, { error: tokRes.error });
+            return;
+          }
+          const costRes = parseOptNum("maxCostIncreaseUsd");
+          if (!costRes.ok) {
+            sendJson(res, 400, { error: costRes.error });
+            return;
+          }
+          const rawGate = urlObj.searchParams.get("failOnNewFinding");
+          if (rawGate !== null && rawGate.trim() !== "") {
+            const normGate = rawGate.trim().toLowerCase();
+            if (
+              normGate !== "error" &&
+              normGate !== "warning" &&
+              normGate !== "info" &&
+              normGate !== "off"
+            ) {
+              sendJson(res, 400, {
+                error: "Invalid failOnNewFinding: expected error|warning|info|off",
+              });
+              return;
+            }
+            budget.failOnNewFinding = normGate as ReportDiffFindingGate;
+          }
+          if (scoreRes.value !== undefined) budget.maxScoreDrop = scoreRes.value;
+          if (latRes.value !== undefined) budget.maxLatencyIncreasePct = latRes.value;
+          if (tokRes.value !== undefined) budget.maxTokenIncreasePct = tokRes.value;
+          if (costRes.value !== undefined) budget.maxCostIncreaseUsd = costRes.value;
+          sendJson(res, 200, diffReports(baseRun, currRun, budget));
+          return;
+        }
+
         if (method === "GET" && pathname === "/api/runs") {
           const limitParam = urlObj.searchParams.get("limit");
           const branchParam = urlObj.searchParams.get("branch") ?? undefined;
@@ -821,7 +913,17 @@ export async function startServer(
         }
 
         if (method === "GET" && pathname.startsWith("/api/runs/")) {
-          const runId = safeDecodeParam(pathname.slice("/api/runs/".length));
+          const rest = pathname.slice("/api/runs/".length);
+          let rawRunId = rest;
+          let subRoute: "sarif" | "otlp" | null = null;
+          if (rest.endsWith("/sarif")) {
+            rawRunId = rest.slice(0, -"/sarif".length);
+            subRoute = "sarif";
+          } else if (rest.endsWith("/otlp")) {
+            rawRunId = rest.slice(0, -"/otlp".length);
+            subRoute = "otlp";
+          }
+          const runId = safeDecodeParam(rawRunId);
           if (runId === null) {
             sendJson(res, 400, { error: "Invalid URL encoding in run ID" });
             return;
@@ -829,6 +931,21 @@ export async function startServer(
           const run = await storage.getRun(runId);
           if (!run) {
             sendJson(res, 404, { error: `Run not found: ${runId}` });
+            return;
+          }
+          if (subRoute === "sarif") {
+            const sarifBody = JSON.stringify(toSarif(run), null, 2);
+            res.writeHead(200, {
+              ...SECURITY_HEADERS,
+              "content-type": "application/sarif+json; charset=utf-8",
+              "cache-control": "no-store",
+            });
+            res.end(sarifBody);
+            return;
+          }
+          if (subRoute === "otlp") {
+            const includeContent = urlObj.searchParams.get("includeContent") === "1";
+            sendJson(res, 200, reportToOtlp(run, { includeContent }));
             return;
           }
           sendJson(res, 200, run);
@@ -842,7 +959,16 @@ export async function startServer(
         }
 
         if (method === "GET" && pathname.startsWith("/api/cassettes/")) {
-          const rawName = pathname.slice("/api/cassettes/".length);
+          const rest = pathname.slice("/api/cassettes/".length);
+          let rawName = rest;
+          let subRoute: "doctor" | "otlp" | null = null;
+          if (rest.endsWith("/doctor")) {
+            rawName = rest.slice(0, -"/doctor".length);
+            subRoute = "doctor";
+          } else if (rest.endsWith("/otlp")) {
+            rawName = rest.slice(0, -"/otlp".length);
+            subRoute = "otlp";
+          }
           const decodedName = safeDecodeParam(rawName);
           if (decodedName === null) {
             sendJson(res, 400, { error: "Invalid URL encoding in cassette name" });
@@ -851,6 +977,15 @@ export async function startServer(
           const cassette = readCassetteByName(cassetteDir, decodedName);
           if (!cassette) {
             sendJson(res, 404, { error: `Cassette not found: ${decodedName}` });
+            return;
+          }
+          if (subRoute === "doctor") {
+            sendJson(res, 200, doctorCassette(cassette, decodedName));
+            return;
+          }
+          if (subRoute === "otlp") {
+            const includeContent = urlObj.searchParams.get("includeContent") === "1";
+            sendJson(res, 200, cassetteToOtlp(cassette, { includeContent }));
             return;
           }
           sendJson(res, 200, cassette);

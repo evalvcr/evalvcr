@@ -3,7 +3,12 @@
 // apps/playground/src/samples.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | built-in Cassette v1, Report v1 & Drift Pair samples
 
-import type { CassetteV1, DriftPairPayload, ReportV1 } from "./types";
+import type {
+  CassetteV1,
+  DriftPairPayload,
+  ReportDiffPairPayload,
+  ReportV1,
+} from "./types";
 
 export const SAMPLE_CASSETTE_MCP_LLM: CassetteV1 = {
   schemaVersion: "evalvcr.cassette.v1",
@@ -1366,7 +1371,7 @@ export const SAMPLE_MCP_SESSION_RESUMPTION: CassetteV1 = {
       kind: "mcp.http",
       provider: "search-mcp",
       fingerprint:
-        "4b207e89bbed490143893227c53d0001bf9ef97faa31277acefe6b3d25881cda",
+        "9bb2fc44aa66762e0caa9e6c065c327e6168121d1fa1af3ffc872db221e30f37",
       timestamp: "2026-12-18T20:21:30.010Z",
       durationMs: 42,
       request: {
@@ -1383,7 +1388,7 @@ export const SAMPLE_MCP_SESSION_RESUMPTION: CassetteV1 = {
           params: {
             protocolVersion: "2025-11-25",
             capabilities: {},
-            clientInfo: { name: "evalvcr-client", version: "0.6.0" },
+            clientInfo: { name: "evalvcr-client", version: "0.7.0" },
           },
           transport: "streamable-http",
         },
@@ -1591,7 +1596,7 @@ export const SAMPLE_MCP_SESSION_RESUMPTION: CassetteV1 = {
       kind: "mcp.http",
       provider: "search-mcp",
       fingerprint:
-        "2a4ef332ccfcdd7dfe63dbb16cee96f84b08ebc78c420a6d941ea37eefd1c078",
+        "2d93d9e6fd1f582052e6a5d11b9f2f332c0c66e1d991fc5b33bd1cedd2f46369",
       timestamp: "2026-12-18T20:21:30.480Z",
       durationMs: 49,
       request: {
@@ -1608,7 +1613,7 @@ export const SAMPLE_MCP_SESSION_RESUMPTION: CassetteV1 = {
           params: {
             protocolVersion: "2025-11-25",
             capabilities: { experimental: { sessionResume: true } },
-            clientInfo: { name: "evalvcr-client", version: "0.6.0" },
+            clientInfo: { name: "evalvcr-client", version: "0.7.0" },
           },
           transport: "streamable-http",
         },
@@ -1957,6 +1962,226 @@ export const SAMPLE_POLICY_FORBIDDEN_TOOLS: ReportV1 = {
   ],
 };
 
+export const SAMPLE_CHAOS_CASSETTE: CassetteV1 = {
+  schemaVersion: "evalvcr.cassette.v1",
+  id: "cas-chaos-replay-070",
+  name: "chaos-fault-recovery",
+  createdAt: "2026-12-31T10:00:00.000Z",
+  updatedAt: "2026-12-31T10:00:03.200Z",
+  runtime: {
+    language: "typescript",
+    sdkVersion: "0.7.0",
+    nodeVersion: "v22.12.0",
+  },
+  scrubbing: {
+    enabled: true,
+    redactedCount: 1,
+    rulesApplied: ["auth-header"],
+  },
+  interactions: [
+    {
+      seq: 0,
+      kind: "llm.chat",
+      provider: "openai",
+      fingerprint: "631e6879dae11bfc12906d8937968908e9504c63c108394953bfa8c01893883f",
+      timestamp: "2026-12-31T10:00:00.100Z",
+      durationMs: 420,
+      request: {
+        method: "POST",
+        target: "https://api.openai.com/v1/chat/completions",
+        headers: { authorization: "[REDACTED:SECRET]" },
+        body: {
+          model: "gpt-4.1-mini",
+          messages: [{ role: "user", content: "Fetch invoice INV-902 status" }],
+        },
+        sdk: { adapter: "openai", model: "gpt-4.1-mini", operation: "chat.completions.create" },
+      },
+      response: {
+        status: 200,
+        sdk: {
+          text: "",
+          finishReason: "tool_calls",
+          toolCalls: [{ id: "tc_1", name: "get_invoice_status", args: { id: "INV-902" } }],
+        },
+      },
+      usage: { inputTokens: 96, outputTokens: 28, totalTokens: 124, costUsd: 0.0004 },
+    },
+    {
+      seq: 1,
+      kind: "mcp.http",
+      provider: "mcp",
+      fingerprint: "86aff294d65c4c74fbe105ad3839903c40807e974d46f4594eaba2a34d11c797",
+      timestamp: "2026-12-31T10:00:00.600Z",
+      durationMs: 180,
+      request: {
+        method: "POST",
+        target: "https://mcp.billing.local/rpc",
+        mcp: {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          transport: "streamable-http",
+          params: { name: "get_invoice_status", arguments: { id: "INV-902" } },
+        },
+      },
+      response: {
+        status: 200,
+        mcp: {
+          jsonrpc: "2.0",
+          id: 2,
+          result: { invoiceId: "INV-902", status: "paid", amountUsd: 49 },
+        },
+      },
+    },
+    {
+      seq: 2,
+      kind: "llm.chat",
+      provider: "openai",
+      fingerprint: "8a937eafae41e7724b63849c45d2de2ca888cf4344082476e3d905864fed28ff",
+      timestamp: "2026-12-31T10:00:00.850Z",
+      durationMs: 510,
+      request: {
+        method: "POST",
+        target: "https://api.openai.com/v1/chat/completions",
+        body: {
+          model: "gpt-4.1-mini",
+          messages: [
+            { role: "user", content: "Fetch invoice INV-902 status" },
+            { role: "tool", content: "{\"invoiceId\":\"INV-902\",\"status\":\"paid\"}" },
+          ],
+        },
+        sdk: { adapter: "openai", model: "gpt-4.1-mini", operation: "chat.completions.create" },
+      },
+      response: {
+        status: 200,
+        sdk: {
+          text: "Invoice INV-902 is marked paid ($49).",
+          finishReason: "stop",
+        },
+      },
+      usage: { inputTokens: 132, outputTokens: 20, totalTokens: 152, costUsd: 0.0005 },
+    },
+  ],
+};
+
+export const SAMPLE_DOCTOR_HYGIENE: CassetteV1 = {
+  schemaVersion: "evalvcr.cassette.v1",
+  id: "cas-doctor-hygiene-070",
+  name: "doctor-hygiene-audit",
+  createdAt: "2026-12-31T11:00:00.000Z",
+  updatedAt: "2026-12-31T11:00:01.000Z",
+  runtime: {
+    language: "python",
+    sdkVersion: "0.7.0",
+    pythonVersion: "3.12.4",
+  },
+  scrubbing: {
+    enabled: true,
+    redactedCount: 0,
+    rulesApplied: [],
+  },
+  interactions: [
+    {
+      seq: 0,
+      kind: "http.fetch",
+      provider: "http",
+      fingerprint: "16ac1e4f4e716d9603eab686267317bddfa3c0979e91a1ae7805950133ad4f29",
+      timestamp: "2026-12-31T11:00:00.100Z",
+      durationMs: 95,
+      request: {
+        method: "POST",
+        target: "https://api.example.local/v1/sessions",
+        body: {
+          request_id: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+          created: "2026-12-31T11:00:00.100Z",
+          query: "list active runs",
+        },
+      },
+      response: { status: 200, body: { ok: true } },
+    },
+    {
+      seq: 2,
+      kind: "http.fetch",
+      provider: "http",
+      fingerprint: "16ac1e4f4e716d9603eab686267317bddfa3c0979e91a1ae7805950133ad4f29",
+      timestamp: "2026-12-31T11:00:00.300Z",
+      durationMs: 88,
+      request: {
+        method: "POST",
+        target: "https://api.example.local/v1/sessions",
+        body: {
+          request_id: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+          created: "2026-12-31T11:00:00.100Z",
+          query: "list active runs",
+        },
+      },
+      response: { status: 200, body: { ok: true } },
+    },
+  ],
+};
+
+export const SAMPLE_REPORT_DIFF_PAIR: ReportDiffPairPayload = {
+  schemaVersion: "evalvcr.report-diff-pair.v1",
+  name: "Release Gate v0.7.0 vs Candidate",
+  budget: {
+    maxScoreDrop: 0.05,
+    maxLatencyIncreasePct: 20,
+    maxTokenIncreasePct: 15,
+    maxCostIncreaseUsd: 0.01,
+    failOnNewFinding: "warning",
+  },
+  baseline: SAMPLE_REPORT_PASSING,
+  current: {
+    ...SAMPLE_REPORT_PASSING,
+    runId: "run-20261231-candidate-070",
+    createdAt: "2026-12-31T12:00:00.000Z",
+    durationMs: 2650,
+    status: "failed",
+    exitCode: 1,
+    summary: {
+      ...SAMPLE_REPORT_PASSING.summary,
+      suitesPassed: 1,
+      casesPassed: 2,
+      casesFailed: 1,
+      averageScore: 0.842,
+      passRate: 0.667,
+      totalDurationMs: 2650,
+      totalTokens: 1620,
+      totalCostUsd: 0.0195,
+      findingsCount: 1,
+      findingsBySeverity: { error: 0, warning: 1, info: 0 },
+    },
+    suites: [
+      {
+        ...SAMPLE_REPORT_PASSING.suites[0]!,
+        passed: false,
+        averageScore: 0.78,
+        cases: [
+          ...SAMPLE_REPORT_PASSING.suites[0]!.cases.slice(0, 1),
+          {
+            ...SAMPLE_REPORT_PASSING.suites[0]!.cases[1]!,
+            passed: false,
+            averageScore: 0.64,
+            durationMs: 1450,
+          },
+        ],
+      },
+      ...SAMPLE_REPORT_PASSING.suites.slice(1),
+    ],
+    findings: [
+      {
+        ruleId: "evalvcr/latency-budget",
+        severity: "warning",
+        message: "Replay latency increased by 46% over baseline budget.",
+        file: "evals/mcp-triage.eval.py",
+        suite: "MCP Triage Suite",
+        caseName: "handles timeout fallback",
+        remediation: "Inspect prompt length and tool retries in candidate branch.",
+      },
+    ],
+  },
+};
+
 export type SampleId =
   | "report-findings"
   | "report-passing"
@@ -1965,13 +2190,16 @@ export type SampleId =
   | "streaming-gemini-guard"
   | "multi-agent-handoff"
   | "mcp-session-resumption"
-  | "policy-forbidden-tools";
+  | "policy-forbidden-tools"
+  | "chaos-fault-replay"
+  | "doctor-hygiene-audit"
+  | "report-regression-diff";
 
 export interface SamplePreset {
   id: SampleId;
   title: string;
   subtitle: string;
-  payload: ReportV1 | CassetteV1 | DriftPairPayload;
+  payload: ReportV1 | CassetteV1 | DriftPairPayload | ReportDiffPairPayload;
   findings?: ReportV1;
 }
 
@@ -2029,5 +2257,26 @@ export const SAMPLE_PRESETS: SamplePreset[] = [
     subtitle:
       "Deterministic forbiddenTools & allowedToolsOnly violation with SecurityFindingV1 remediation (#175)",
     payload: SAMPLE_POLICY_FORBIDDEN_TOOLS,
+  },
+  {
+    id: "chaos-fault-replay",
+    title: "Chaos Fault Replay",
+    subtitle:
+      "Deterministic 429, truncated SSE, and MCP -32001 fault injection simulator (#189)",
+    payload: SAMPLE_CHAOS_CASSETTE,
+  },
+  {
+    id: "doctor-hygiene-audit",
+    title: "Doctor Hygiene Audit",
+    subtitle:
+      "Unnormalized UUID/ISO, duplicate fingerprint, and non-monotonic seq linter (#201)",
+    payload: SAMPLE_DOCTOR_HYGIENE,
+  },
+  {
+    id: "report-regression-diff",
+    title: "Report Regression Diff",
+    subtitle:
+      "Baseline vs Current ReportV1 delta & 5 regression budget gate checks (#203)",
+    payload: SAMPLE_REPORT_DIFF_PAIR,
   },
 ];

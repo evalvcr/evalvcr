@@ -76,7 +76,7 @@ See [VCR Cassettes & Chaos Replay](https://evalvcr.mintlify.site/vcr-cassettes#d
 
 ## Interactive Playground
 
-Inspect `.evalvcr.json` cassettes, trace waterfalls, strict replay drift diffs, SARIF findings, CSV/Markdown/JSON exports, and SVG badges directly in your browser at **[evalvcr.vercel.app](https://evalvcr.vercel.app)** (`connect-src 'none'`: files never leave your machine):
+Inspect `.evalvcr.json` cassettes, trace waterfalls, strict replay drift diffs, deterministic chaos fault simulation, cassette doctor hygiene checks, 2-report regression budget gates, SARIF 2.1.0 diagnostics, OTLP/JSON GenAI trace exports, CSV/Markdown/JSON exports, and SVG badges directly in your browser at **[evalvcr.vercel.app](https://evalvcr.vercel.app)** (`connect-src 'none'`: files never leave your machine):
 
 [![evalvcr Playground: Passing Run trace waterfall across MCP, LLM, and tool spans](docs/assets/playground-passing.png)](https://evalvcr.vercel.app)
 
@@ -315,7 +315,7 @@ Exit codes: `0` = passed, `1` = evaluation threshold / drift / regression / budg
 | Atomic Scorers | `@evalvcr/scorers` (`packages/scorers`) | [npm](https://www.npmjs.com/package/@evalvcr/scorers) | 24 scorers (14 quality/tool/budget, 9 SARIF security/integrity guards, cached `llmJudge`) |
 | Neon Adapter | `@evalvcr/storage-neon` (`packages/storage-neon`) | [npm](https://www.npmjs.com/package/@evalvcr/storage-neon) | Optional [Neon](https://neon.com) Postgres PR-branch evaluation run history storage |
 | Python SDK | `evalvcr` (`python/evalvcr`) | [PyPI](https://pypi.org/project/evalvcr/) | Pure-Python stdlib VCR engine, chaos replay, 24/24 scorers, Report v1 diff + budget gates, MCP server, CLI, and `pytest11` plugin |
-| Playground | `@evalvcr/playground` (`apps/playground`) | [Live App](https://evalvcr.vercel.app) | Browser-isolated (`connect-src 'none'`) trace waterfall, drift diff, security findings, CSV/Markdown/SVG studio |
+| Playground | `@evalvcr/playground` (`apps/playground`) | [Live App](https://evalvcr.vercel.app) | Browser-isolated (`connect-src 'none'`) trace waterfall, chaos simulator, doctor linter, regression budget gates, SARIF 2.1.0 & OTLP/JSON studio |
 | GitHub Action | `action.yml` (`action/`) | [Source](action.yml) | Composite action writing Step Summary, SARIF 2.1.0, outputs, and opt-in sticky PR comments |
 | Container | `Dockerfile` | [Docker Hub](https://hub.docker.com/r/evalvcr/evalvcr) | Multi-arch `node:22-alpine` non-root CLI image |
 | MCP Container | `Dockerfile.mcp` | [Source](Dockerfile.mcp) | Non-root `node:22-alpine` read-only MCP `stdio` server image (`mcp --root /workspace`) |

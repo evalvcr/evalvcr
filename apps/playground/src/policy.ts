@@ -3,7 +3,16 @@
 // apps/playground/src/policy.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | Draft 2020-12 schema inspector (#176) & offline policy scorers (#175)
 
-import { validateCassetteV1, validateDiffV1, validateDriftPair, validateReportV1 } from "./schema";
+import {
+  validateCassetteV1,
+  validateDiffV1,
+  validateDoctorV1,
+  validateDriftPair,
+  validateReportDiffPair,
+  validateReportDiffV1,
+  validateReportV1,
+  validateVerifyV1,
+} from "./schema";
 import type {
   CassetteV1,
   LoadedArtifact,
@@ -69,6 +78,10 @@ export interface SchemaInspectionReport {
     | "evalvcr.report.v1"
     | "evalvcr.diff.v1"
     | "evalvcr.drift-pair.v1"
+    | "evalvcr.verify.v1"
+    | "evalvcr.report-diff.v1"
+    | "evalvcr.doctor.v1"
+    | "evalvcr.report-diff-pair.v1"
     | "unknown";
   metaSchema: string;
   typedDefRef: string;
@@ -813,6 +826,98 @@ export function inspectDraft202012Schema(input: unknown): SchemaInspectionReport
     );
   }
 
+  if (input.schemaVersion === "evalvcr.verify.v1") {
+    const runtimeRes = validateVerifyV1(input);
+    const runtimeIssues = runtimeRes.valid ? [] : toRuntimeIssues(runtimeRes.errors);
+    return buildSchemaReport(
+      "evalvcr.verify.v1",
+      "#/evalvcr.verify.v1",
+      runtimeIssues,
+      [],
+      [
+        {
+          id: "verify-runtime",
+          label: "evalvcr.verify.v1 contract check",
+          boundary: "runtime",
+          passed: runtimeIssues.length === 0,
+          detail:
+            runtimeIssues.length === 0
+              ? "checked, passed, failed, and files[] entries valid"
+              : `${runtimeIssues.length} validation error(s)`,
+        },
+      ]
+    );
+  }
+
+  if (input.schemaVersion === "evalvcr.report-diff.v1") {
+    const runtimeRes = validateReportDiffV1(input);
+    const runtimeIssues = runtimeRes.valid ? [] : toRuntimeIssues(runtimeRes.errors);
+    return buildSchemaReport(
+      "evalvcr.report-diff.v1",
+      "#/evalvcr.report-diff.v1",
+      runtimeIssues,
+      [],
+      [
+        {
+          id: "report-diff-runtime",
+          label: "evalvcr.report-diff.v1 contract check",
+          boundary: "runtime",
+          passed: runtimeIssues.length === 0,
+          detail:
+            runtimeIssues.length === 0
+              ? "baseline, current, deltas, counts, and regression lists valid"
+              : `${runtimeIssues.length} validation error(s)`,
+        },
+      ]
+    );
+  }
+
+  if (input.schemaVersion === "evalvcr.doctor.v1") {
+    const runtimeRes = validateDoctorV1(input);
+    const runtimeIssues = runtimeRes.valid ? [] : toRuntimeIssues(runtimeRes.errors);
+    return buildSchemaReport(
+      "evalvcr.doctor.v1",
+      "#/evalvcr.doctor.v1",
+      runtimeIssues,
+      [],
+      [
+        {
+          id: "doctor-runtime",
+          label: "evalvcr.doctor.v1 contract check",
+          boundary: "runtime",
+          passed: runtimeIssues.length === 0,
+          detail:
+            runtimeIssues.length === 0
+              ? "ok, checked, counts, and findings[] entries valid"
+              : `${runtimeIssues.length} validation error(s)`,
+        },
+      ]
+    );
+  }
+
+  if (input.schemaVersion === "evalvcr.report-diff-pair.v1") {
+    const runtimeRes = validateReportDiffPair(input);
+    const runtimeIssues = runtimeRes.valid ? [] : toRuntimeIssues(runtimeRes.errors);
+    return buildSchemaReport(
+      "evalvcr.report-diff-pair.v1",
+      "#/evalvcr.report-diff-pair.v1",
+      runtimeIssues,
+      [],
+      [
+        {
+          id: "report-diff-pair-runtime",
+          label: "evalvcr.report-diff-pair.v1 contract check",
+          boundary: "runtime",
+          passed: runtimeIssues.length === 0,
+          detail:
+            runtimeIssues.length === 0
+              ? "baseline and current ReportV1 payloads valid"
+              : `${runtimeIssues.length} validation error(s)`,
+        },
+      ]
+    );
+  }
+
   return buildSchemaReport(
     "unknown",
     "#",
@@ -846,6 +951,15 @@ export function inspectArtifactSchema(artifact: LoadedArtifact): SchemaInspectio
   }
   if (artifact.kind === "diff") {
     return inspectDraft202012Schema(artifact.diff);
+  }
+  if (artifact.kind === "doctor") {
+    return inspectDraft202012Schema(artifact.doctor);
+  }
+  if (artifact.kind === "verify") {
+    return inspectDraft202012Schema(artifact.verify);
+  }
+  if (artifact.kind === "report-diff") {
+    return inspectDraft202012Schema(artifact.reportDiff);
   }
   return inspectDraft202012Schema({
     schemaVersion: "evalvcr.drift-pair.v1",
