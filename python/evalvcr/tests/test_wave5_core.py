@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_wave5_core.py
 from __future__ import annotations
 

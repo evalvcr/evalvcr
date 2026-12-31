@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/streaming.test.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | Vitest suite for OpenAI & Anthropic streaming replay + benchmark
 

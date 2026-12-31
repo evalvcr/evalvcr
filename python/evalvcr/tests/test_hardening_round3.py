@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_hardening_round3.py
 # language: Python >= 3.10 | unittest | cassette wipe, fingerprint parity, miss diffs, discovery, replay objects
 

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_pytest_integration.py
 # language: Python >= 3.10 | real pytest11 fixture + marker end-to-end integration test
 

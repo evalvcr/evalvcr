@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/challenger-regression.test.ts
 // language: TypeScript | runtime: Node >= 20 (Vitest) | Gate 2 Challenger regression tests
 

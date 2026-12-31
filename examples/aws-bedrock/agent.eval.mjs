@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // examples/aws-bedrock/agent.eval.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | runnable offline AWS Bedrock Converse VCR eval demo
 

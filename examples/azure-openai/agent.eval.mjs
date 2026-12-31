@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // examples/azure-openai/agent.eval.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | runnable offline Azure OpenAI chat/completions VCR eval demo
 

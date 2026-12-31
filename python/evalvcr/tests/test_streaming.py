@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_streaming.py
 # language: Python >= 3.10 | unittest suite for OpenAI & Anthropic streaming VCR replay
 

@@ -52,8 +52,8 @@ jobs:
       - name: Verify reproducible npm and Python package builds
         run: pnpm run verify:reproducible
 
-      - name: Run workspace unit & integration tests
-        run: pnpm test
+      - name: Run workspace unit & integration tests with coverage thresholds
+        run: pnpm run test:coverage
 
       - name: Run offline TypeScript MCP+LLM demo
         run: pnpm demo

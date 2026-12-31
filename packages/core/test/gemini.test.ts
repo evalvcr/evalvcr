@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/gemini.test.ts
 // language: TypeScript | runtime: Vitest | unit & cross-language tests for `wrapGoogleGenAI`
 

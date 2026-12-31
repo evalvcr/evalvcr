@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/hardening.test.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | adversarial security, ReDoS & interceptor hardening tests
 

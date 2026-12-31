@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # examples/python-async-httpx/stream_chat.py
 # language: Python >= 3.10 | zero required external deps | async httpx SSE streaming VCR example
 

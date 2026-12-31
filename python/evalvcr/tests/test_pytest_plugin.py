@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_pytest_plugin.py
 # language: Python >= 3.10 | unittest suite mocking pytest config/request/item for pytest_plugin
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // examples/benchmark-ci-replay/run-benchmark.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | zero-dep Offline CI Speed & Determinism Benchmark
 

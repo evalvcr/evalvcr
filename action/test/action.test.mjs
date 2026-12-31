@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // action/test/action.test.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | unit & subprocess tests for GitHub Action helpers
 

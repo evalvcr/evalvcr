@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // examples/anthropic-messages/agent.eval.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | runnable offline Anthropic Messages VCR eval demo
 

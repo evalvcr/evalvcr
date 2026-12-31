@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/scorers/test/scorers.test.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | unit tests for all 24 atomic scorers
 

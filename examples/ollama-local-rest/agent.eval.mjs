@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // examples/ollama-local-rest/agent.eval.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | runnable offline Ollama REST VCR eval demo
 

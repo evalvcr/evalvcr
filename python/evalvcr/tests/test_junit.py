@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_junit.py
 # language: Python >= 3.10 | unittest suite for the JUnit XML formatter and CLI
 

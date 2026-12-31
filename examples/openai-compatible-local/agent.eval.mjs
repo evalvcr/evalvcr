@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // examples/openai-compatible-local/agent.eval.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | runnable offline OpenAI-compatible local server VCR eval demo
 

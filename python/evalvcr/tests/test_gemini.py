@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_gemini.py
 # language: Python >= 3.10 | unittest suite for `wrap_google_genai` & `wrap_client` Gemini support
 

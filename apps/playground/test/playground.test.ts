@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // apps/playground/test/playground.test.ts
 // language: TypeScript | runtime: Vitest | unit tests for @evalvcr/playground
 

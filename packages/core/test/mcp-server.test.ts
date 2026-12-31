@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/mcp-server.test.ts
 // language: TypeScript | runtime: Node >= 20 (Vitest) | unit + real stdio E2E tests for evalvcr MCP server
 

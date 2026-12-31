@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { canonicalJson, computeFingerprint, validateCassetteV1, validateReportV1 } from "../src/schemas.js";

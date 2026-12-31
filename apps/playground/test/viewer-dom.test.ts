@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // @vitest-environment happy-dom
 // apps/playground/test/viewer-dom.test.ts
 // language: TypeScript | runtime: Vitest + happy-dom | behavioral tests for mountPlayground()

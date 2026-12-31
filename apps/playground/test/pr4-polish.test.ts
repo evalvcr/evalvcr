@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
 import { escapeXml } from "../src/badge";
 import { SAMPLE_CASSETTE_MCP_LLM, SAMPLE_PRESETS } from "../src/samples";

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/storage-neon/test/neon.test.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | tests for @evalvcr/storage-neon
 

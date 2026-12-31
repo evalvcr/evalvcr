@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // examples/benchmark-ci-replay/agent.eval.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | 25-turn offline CI replay benchmark eval suite
 

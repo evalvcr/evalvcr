@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # examples/python-pytest/test_support_agent.py
 # language: Python >= 3.10 | pure stdlib offline VCR replay demo + pytest11 plugin example
 

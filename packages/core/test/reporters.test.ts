@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/reporters.test.ts
 import { describe, expect, it } from "vitest";
 import { join, resolve } from "node:path";

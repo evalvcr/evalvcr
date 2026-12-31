@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/cli-inprocess.test.ts
 // In-process behavioral tests for runCli(): every command, flag validation, output files,
 // and the exit-code contract (0 ok, 1 evaluation/drift failure, 2 invalid usage).

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_scrub.py
 # language: Python >= 3.10 | unittest suite for 7-step ASCII scrubber
 

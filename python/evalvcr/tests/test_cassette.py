@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_cassette.py
 # language: Python >= 3.10 | unittest suite for canonical JSON, fingerprint, and VCR modes
 

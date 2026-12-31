@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_challenger.py
 # language: Python >= 3.10 | Gate 2 Challenger regression tests
 

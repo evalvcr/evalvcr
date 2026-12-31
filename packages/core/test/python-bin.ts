@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 import { spawnSync } from "node:child_process";
 
 let cached: string | null | undefined;

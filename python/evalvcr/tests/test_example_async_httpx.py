@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_example_async_httpx.py
 # language: Python >= 3.10 | end-to-end verification of examples/python-async-httpx
 

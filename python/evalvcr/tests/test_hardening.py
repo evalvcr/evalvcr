@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_hardening.py
 # language: Python >= 3.10 | adversarial security, ReDoS, interceptor & mutant-killing unittest suite
 

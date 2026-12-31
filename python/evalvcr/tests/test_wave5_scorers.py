@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_wave5_scorers.py
 # language: Python >= 3.10 | Wave 5 scorer parity regressions
 

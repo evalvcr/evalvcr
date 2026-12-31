@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/diff.test.ts
 // language: TypeScript | runtime: Vitest | unit, CLI E2E & cross-language parity tests for `evalvcr diff`
 

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 evalvcr contributors
+# SPDX-License-Identifier: MIT
 # python/evalvcr/tests/test_scorers.py
 # language: Python >= 3.10 | unittest suite for all 19 scorers
 

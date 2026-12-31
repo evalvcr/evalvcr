@@ -1,8 +1,8 @@
 # Security Review (STRIDE)
 
-- **Project:** `evalvcr` (`v0.4.1`, MIT)
-- **Scope:** Core VCR engine, 7-step scrubber, JCS canonicalization, security guard scorers, local Web UI (`evalvcr serve`), browser Playground, and OIDC release pipeline
-- **Review date:** 2026-12-16
+- **Project:** `evalvcr` (`v0.7.0+`, MIT)
+- **Scope:** Core VCR engine, 7-step scrubber, JCS canonicalization, security guard scorers, local Web UI (`evalvcr serve`), browser Playground, `evalvcr mcp` stdio server, `doctor`, deterministic fault injection, OTLP/JSON export, and OIDC release pipeline
+- **Review date:** 2026-12-31
 - **Methodology:** STRIDE threat modeling (Spoofing, Tampering, Repudiation, Information Disclosure, Denial of Service, Elevation of Privilege) mapped to line-referenced code controls and residual risks.
 
 ## 1. System Boundaries & Trust Assumptions
@@ -54,6 +54,17 @@
   - **PyPI (`publish-pypi`, L253-281):** Uses `id-token: write` + `attestations: write`, `actions/attest-build-provenance` (L271-274), and `pypa/gh-action-pypi-publish` (L276-280) generating PEP 740 attestations.
   - **GitHub Release (`github-release`, L282-329):** Attests release tarballs/wheels and stages Sigstore provenance bundles alongside release assets.
   - **Container (`Dockerfile`):** Digest-pinned `node:22-alpine` non-root runtime image; zero third-party runtime dependencies verified automatically by `scripts/lint-check.mjs` (`zero-runtime-deps`).
+
+### 2.6 MCP Stdio Server, Doctor, Fault Injection & Offline OTLP/JSON Export (`v0.5.0–v0.7.0+`)
+- **Offline MCP Stdio Server (`packages/core/src/mcp-server.ts`, `python/evalvcr/src/evalvcr/mcp_server.py`):**
+  - Exposes read-only local inspection tools (`createMcpServer` at `mcp-server.ts:1128`, `startMcpStdioServer` at `mcp-server.ts:1372`; `handleEvalvcrInspectCassette`, `handleEvalvcrVerifyCassette`, `handleEvalvcrScrubCheck`, `handleEvalvcrDiffReports` at L1070-1103).
+  - Python server enforces path containment (`_safe_realpath` L278, `_is_within_root` L285, `_nearest_existing_realpath` L301) and rejects non-finite JSON tokens (`_reject_json_constant` L219).
+- **Diagnostic Doctor (`packages/core/src/doctor.ts`, `python/evalvcr/src/evalvcr/doctor.py`):**
+  - Audits cassette hygiene (`doctorCassette` L628 / `doctor_cassette` L601, `doctorSummaryToSarif` L852 / `doctor_summary_to_sarif` L858) with strict positive-integer option validation (`_validate_positive_safe_int` L69) and SARIF 2.1.0 output.
+- **Deterministic Fault Injection (`packages/core/src/faults.ts`):**
+  - Replays failures offline via seeded PRNG (`createSeededRng` L289) and validated rule sets (`validateFaultRules` L796) without outbound calls.
+- **Zero-Dependency OTLP/JSON Export (`packages/core/src/reporters/otlp.ts`, `python/evalvcr/src/evalvcr/otlp.py`):**
+  - Exports `CassetteV1` and `ReportV1` (`cassetteToOtlp` L306 / `cassette_to_otlp` L267, `reportToOtlp` L408 / `report_to_otlp` L372) completely offline, keeping `includeContent` false by default and scrubbing all string attributes.
 
 ## 3. STRIDE Threat Matrix
 

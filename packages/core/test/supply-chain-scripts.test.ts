@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/supply-chain-scripts.test.ts
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

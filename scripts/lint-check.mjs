@@ -29,11 +29,17 @@ Checks:
 
 const SOURCE_ROOTS = [
   "packages/core/src",
+  "packages/core/test",
   "packages/scorers/src",
+  "packages/scorers/test",
   "packages/storage-neon/src",
+  "packages/storage-neon/test",
   "apps/playground/src",
+  "apps/playground/test",
   "action",
   "python/evalvcr/src",
+  "python/evalvcr/tests",
+  "examples",
   "scripts",
 ];
 
@@ -130,25 +136,22 @@ function lintSourceFile(absPath, issues) {
   const raw = readFileSync(absPath, "utf8");
   const lines = raw.split(/\r?\n/);
 
-  const requiresSpdxHeader = !rel.startsWith("action/test/");
-  if (requiresSpdxHeader) {
-    const headerWindow = lines.slice(0, 6).join("\n");
-    if (!headerWindow.includes("SPDX-License-Identifier: MIT")) {
-      issues.push({
-        file: rel,
-        line: 1,
-        rule: "spdx-license-header",
-        message: 'Missing "SPDX-License-Identifier: MIT" header in top lines',
-      });
-    }
-    if (!headerWindow.includes("Copyright")) {
-      issues.push({
-        file: rel,
-        line: 1,
-        rule: "copyright-header",
-        message: 'Missing "Copyright" header in top lines',
-      });
-    }
+  const headerWindow = lines.slice(0, 6).join("\n");
+  if (!headerWindow.includes("SPDX-License-Identifier: MIT")) {
+    issues.push({
+      file: rel,
+      line: 1,
+      rule: "spdx-license-header",
+      message: 'Missing "SPDX-License-Identifier: MIT" header in top lines',
+    });
+  }
+  if (!headerWindow.includes("Copyright")) {
+    issues.push({
+      file: rel,
+      line: 1,
+      rule: "copyright-header",
+      message: 'Missing "Copyright" header in top lines',
+    });
   }
 
   const checkConsoleLog =

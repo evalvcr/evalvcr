@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // examples/benchmark-ci-replay/turns.mjs
 // language: JavaScript (ESM) | runtime: Node >= 20 | 25-turn synthetic agent+MCP workflow definition
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 // packages/core/test/init.test.ts
 // language: TypeScript | runtime: Vitest | unit & E2E tests for `evalvcr init`
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 evalvcr contributors
+// SPDX-License-Identifier: MIT
 import { describe, expect, it } from "vitest";
 import { toSarif } from "../src/reporters/sarif.js";
 import { reportToSarif as playgroundReportToSarif } from "../../../apps/playground/src/viewer.js";
