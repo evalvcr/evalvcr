@@ -134,7 +134,7 @@ function normalizeSarifUri(rawFile: unknown): string {
   }
 }
 
-export function reportToSarif(report: ReportV1, toolVersion = "0.6.0") {
+export function reportToSarif(report: ReportV1, toolVersion = "0.7.0") {
   const findings = collectReportFindings(report);
   const rulesMap = new Map<string, {
     id: string;

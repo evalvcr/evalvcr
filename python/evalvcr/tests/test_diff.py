@@ -372,6 +372,53 @@ class TestDiffLeakRegression(unittest.TestCase):
                 self.assertNotIn(secret, format_cassette_diff(report, fmt))
                 self.assertNotIn(secret, format_cassette_diff(report, fmt, compact=True))
 
+    def test_report_diff_no_collision_with_hash_suffix_case_ids(self) -> None:
+        from evalvcr.diff import diff_reports
+
+        def _make_rep(cases: list[dict[str, object]]) -> dict[str, object]:
+            return {
+                "schemaVersion": "evalvcr.report.v1",
+                "runId": "run-1",
+                "createdAt": "2026-12-31T00:00:00Z",
+                "mode": "strict",
+                "status": "passed",
+                "passed": True,
+                "threshold": 0.7,
+                "summary": {
+                    "suitesTotal": 1,
+                    "suitesPassed": 1,
+                    "suitesFailed": 0,
+                    "casesTotal": len(cases),
+                    "casesPassed": len(cases),
+                    "casesFailed": 0,
+                    "averageScore": 0.9,
+                    "passRate": 1.0,
+                    "findingsCount": 0,
+                    "totalDurationMs": 1,
+                    "totalTokens": 0,
+                    "totalCostUsd": 0.0,
+                },
+                "suites": [{"id": "s1", "name": "suite", "passed": True, "threshold": 0.7, "averageScore": 0.9, "durationMs": 1, "cases": cases}],
+                "findings": [],
+            }
+
+        base = _make_rep([
+            {"id": "a", "name": "a", "passed": True, "averageScore": 1.0},
+            {"id": "a#1", "name": "a#1", "passed": True, "averageScore": 1.0},
+            {"id": "a", "name": "a", "passed": True, "averageScore": 0.8},
+        ])
+        curr = _make_rep([
+            {"id": "a", "name": "a", "passed": True, "averageScore": 1.0},
+            {"id": "a", "name": "a", "passed": True, "averageScore": 0.8},
+            {"id": "a#1", "name": "a#1", "passed": True, "averageScore": 1.0},
+        ])
+        diff = diff_reports(base, curr)
+        self.assertFalse(diff["hasRegression"])
+        self.assertEqual(diff["regressions"], [])
+        self.assertEqual(diff["addedCases"], [])
+        self.assertEqual(diff["removedCases"], [])
+        self.assertEqual(diff["counts"]["unchangedCases"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

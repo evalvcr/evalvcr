@@ -4,6 +4,12 @@ This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along wi
 
 ## Shipped Releases
 
+### v0.7.0 (2026-12-31) - Chaos Replay, `doctor` Hygiene, Baseline Diff Gates, Python MCP & Playground v2
+
+- **Deterministic Fault Injection & `evalvcr doctor`:** Added Mulberry32 PRNG chaos fault-injection engine (#189), `evalvcr doctor` hygiene linter + `.pre-commit-hooks.yaml` (#201, #209), and SARIF 2.1.0 diagnostics for `verify`, drift, and misses (#200).
+- **Python Companion, Conformance & Schemas:** Added zero-dependency Python `evalvcr mcp [--root <dir>]` stdio server parity (#184), `evalvcr diff --compact` parity (#177), Streamable HTTP MCP `Mcp-Session-Id` resumption conformance (#174), `forbiddenTools` / `forbidden_tools` (#175), baseline Report v1 diff & budget gates (#203), Draft 2020-12 v1 JSON Schemas (#176, #202), and offline multi-agent handoff `pytest` VCR recipe (#173).
+- **Playground v2 & Assurance Hardening:** Shipped Playground v2 normalizer sandbox, closest-candidate diff, and client-side schema/policy inspector (#185, #187), plus record-time scrub collision detection and assurance boundary docs (#198).
+
 ### v0.6.0 (2026-12-18) - Framework Recipes, Volatile-Field Normalizers, Miss Diagnostics & Signed Tags
 
 - **Framework Recipes & MCP Conformance:** Added runnable offline VCR recipes for Claude Agent SDK over MCP `stdio` (#152), Vercel AI SDK tool calls (#164), and PydanticAI structured tool calls with `pytest` (#165), plus shared TS/Python MCP edge-case and streaming normalization conformance vectors (#163).
@@ -29,11 +35,10 @@ This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along wi
 
 ## Upcoming Releases
 
-### v0.7.0 - OpenSSF Gold Governance, Python MCP Parity & Playground v2 Diagnostics
+### v0.8.0 - OpenSSF Gold Governance & Offline OpenTelemetry Trace Export
 
-- **OpenSSF Gold Governance (`bus_factor >= 2` & `two_person_review`):** Onboard at least one repeat external co-maintainer with commit and release review rights under `GOVERNANCE.md` and sustain `>= 50%` independent peer review across pre-release changes.
-- **Python & MCP Parity:** Zero-dependency Python `evalvcr mcp [--root <dir>]` stdio server parity (#184), `evalvcr diff --compact` CLI parity (#177), and Streamable HTTP MCP session resumption conformance fixtures across TypeScript and Python (#174).
-- **Diagnostics, Scorers & Playground v2:** Deterministic `forbiddenTools` / `forbidden_tools` denylist scorer alongside `toolCallCountBudget` and `toolCallOrder` (#175), Draft 2020-12 JSON Schema exports for `evalvcr.cassette.v1` and `evalvcr.report.v1` (#176), offline CrewAI-style multi-agent handoff `pytest` VCR recipe (#173), and Playground v2 with volatile normalizer sandbox, closest-candidate diff, MCP/multi-agent presets, and client-side schema/policy inspector (#185).
+- **OpenSSF Gold Governance (`bus_factor >= 2` & `two_person_review`):** Onboard at least one repeat external co-maintainer with commit and release review rights under `GOVERNANCE.md` and sustain `>= 50%` independent peer review across pre-release changes (#167).
+- **OpenTelemetry GenAI OTLP/JSON Export:** Add zero-dependency offline OTLP/JSON trace export (`ExportTraceServiceRequest`) for `CassetteV1` and `ReportV1` across TypeScript and Python (#179).
 
 ### v1.0.0 - Schema Stability & Long-Term Support
 

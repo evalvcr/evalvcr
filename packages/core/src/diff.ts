@@ -641,6 +641,7 @@ interface NormalizedCaseRecord {
 
 function indexReportCases(report: ReportV1): Map<string, NormalizedCaseRecord> {
   const out = new Map<string, NormalizedCaseRecord>();
+  const seen = new Map<string, number>();
   const suites = Array.isArray(report.suites) ? report.suites : [];
   for (let sIdx = 0; sIdx < suites.length; sIdx += 1) {
     const suite = suites[sIdx];
@@ -668,12 +669,9 @@ function indexReportCases(report: ReportV1): Map<string, NormalizedCaseRecord> {
         typeof tc.name === "string" && tc.name.length > 0 ? tc.name : caseId
       );
       const baseKey = `${suiteId}\0${caseId}`;
-      let uniqueKey = baseKey;
-      let dup = 1;
-      while (out.has(uniqueKey)) {
-        uniqueKey = `${baseKey}#${dup}`;
-        dup += 1;
-      }
+      const occurrence = seen.get(baseKey) ?? 0;
+      seen.set(baseKey, occurrence + 1);
+      const uniqueKey = `${baseKey}\0${occurrence}`;
       out.set(uniqueKey, {
         key: uniqueKey,
         suite: suiteDisplay,

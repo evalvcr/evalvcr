@@ -5,6 +5,21 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+### Added
+- **Deterministic Fault-Injection & Chaos Replay Engine:** Added repeatable HTTP `429`/`503` rate-limit, timeout (bounded by `maxTotalDelayMs`), truncated SSE stream, malformed JSON, and MCP tool-error fault injection backed by identical Mulberry32 PRNG sequences across TypeScript and Python ([#178](https://github.com/evalvcr/evalvcr/issues/178), [#189](https://github.com/evalvcr/evalvcr/pull/189)).
+- **`evalvcr doctor` Cassette Hygiene Linter & Pre-Commit Hooks:** Added `evalvcr doctor` (`evalvcr.doctor.v1` JSON, pretty, and SARIF 2.1.0 output) across TypeScript and Python alongside `.pre-commit-hooks.yaml` (`evalvcr-verify`, `evalvcr-doctor`) to catch unnormalized volatile fields, oversized cassettes, duplicate fingerprints, non-monotonic sequences, and unscrubbed secrets ([#201](https://github.com/evalvcr/evalvcr/pull/201), [#209](https://github.com/evalvcr/evalvcr/pull/209) thanks `@JayDev-27`).
+- **Baseline Report Diff & Regression Budget Gates:** Added `evalvcr.report-diff.v1` comparison, `--max-score-drop`, `--max-latency-increase-pct`, `--max-token-increase-pct`, `--max-cost-increase-usd`, `--fail-on-new-finding`, and GitHub Action `baseline-report` inputs across TypeScript, Python, and the Composite Action ([#203](https://github.com/evalvcr/evalvcr/pull/203) thanks `@osirisnasbre`).
+- **SARIF 2.1.0 Diagnostics for Verify, Drift & Misses:** Emitted SARIF 2.1.0 results for `evalvcr verify`, cassette drift, and strict replay misses across TypeScript, Python, Playground, and the Composite GitHub Action ([#200](https://github.com/evalvcr/evalvcr/pull/200)).
+- **Python `evalvcr mcp` Stdio Server & Containerized MCP Distribution:** Added zero-dependency Python `evalvcr mcp [--root <dir>]` stdio server parity (`evalvcr_inspect_cassette`, `evalvcr_verify_cassette`, `evalvcr_scrub_check`, `evalvcr_diff_reports`), plus `glama.json` and `Dockerfile.mcp` ([#184](https://github.com/evalvcr/evalvcr/pull/184), [#190](https://github.com/evalvcr/evalvcr/pull/190), [#191](https://github.com/evalvcr/evalvcr/pull/191) thanks `@wilsonccccc`).
+- **Playground v2 (`@evalvcr/playground`):** Added live volatile-field normalizer sandbox, closest-candidate miss diff inspector, multi-agent / MCP session-resumption / `forbiddenTools` presets, and client-side Draft 2020-12 schema and policy scorer inspector ([#185](https://github.com/evalvcr/evalvcr/pull/185)).
+- **Full Draft 2020-12 Schema Bundle & Unified Cross-Language Conformance Suite:** Published Draft 2020-12 JSON Schemas for `evalvcr.cassette.v1`, `evalvcr.report.v1`, and remaining `v1` artifacts alongside `pnpm run verify:conformance` (`34/34` checks) and `24/24` scorer parity across TypeScript and Python ([#175](https://github.com/evalvcr/evalvcr/pull/175), [#176](https://github.com/evalvcr/evalvcr/pull/176), [#202](https://github.com/evalvcr/evalvcr/pull/202) thanks `@osirisnasbre`).
+- **Compact Cassette Diff, Streamable HTTP MCP Session Resumption & Multi-Agent Recipe:** Added Python `evalvcr diff --compact` parity ([#177](https://github.com/evalvcr/evalvcr/pull/177) thanks `@osirisnasbre`), Streamable HTTP MCP `Mcp-Session-Id` / `Last-Event-ID` conformance vectors ([#174](https://github.com/evalvcr/evalvcr/pull/174) thanks `@osirisnasbre`), and offline multi-agent handoff `pytest` VCR recipe (`examples/multi-agent-offline-vcr`, [#173](https://github.com/evalvcr/evalvcr/pull/173) thanks `@osirisnasbre`).
+
+### Fixed
+- **Cross-Runtime Hardening, Scrub Collision Detection & Windows LF Parity:** Added record-time scrub collision detection, fallback tracking documentation, assurance boundary clarifications ([#187](https://github.com/evalvcr/evalvcr/pull/187), [#188](https://github.com/evalvcr/evalvcr/pull/188), [#193](https://github.com/evalvcr/evalvcr/pull/193), [#198](https://github.com/evalvcr/evalvcr/pull/198), [#199](https://github.com/evalvcr/evalvcr/pull/199)), SonarCloud cleanup ([#192](https://github.com/evalvcr/evalvcr/pull/192)), collision-free duplicate report case indexing across `diff.ts` and `diff.py`, and consistent LF (`\n`) stdio output on Windows Python CLI invocations.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

@@ -598,8 +598,8 @@ describe("Draft 2020-12 Schema Inspector (#176)", () => {
           schemaVersion: "evalvcr.diff.v1",
           hasDrift: false,
           ignoreResponse: false,
-          baseline: { name: "a", language: "typescript", sdkVersion: "0.6.0", interactions: 0 },
-          actual: { name: "b", language: "typescript", sdkVersion: "0.6.0", interactions: 0 },
+          baseline: { name: "a", language: "typescript", sdkVersion: "0.7.0", interactions: 0 },
+          actual: { name: "b", language: "typescript", sdkVersion: "0.7.0", interactions: 0 },
           summary: {
             baselineInteractions: 0,
             actualInteractions: 0,
@@ -743,8 +743,8 @@ describe("Draft 2020-12 Schema Inspector (#176)", () => {
           schemaVersion: "evalvcr.diff.v1",
           hasDrift: false,
           ignoreResponse: false,
-          baseline: { name: "a", language: "typescript", sdkVersion: "0.6.0", interactions: 0 },
-          actual: { name: "b", language: "typescript", sdkVersion: "0.6.0", interactions: 0 },
+          baseline: { name: "a", language: "typescript", sdkVersion: "0.7.0", interactions: 0 },
+          actual: { name: "b", language: "typescript", sdkVersion: "0.7.0", interactions: 0 },
           summary: {
             baselineInteractions: 0,
             actualInteractions: 0,

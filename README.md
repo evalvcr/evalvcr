@@ -277,7 +277,8 @@ evalvcr migrate-evalite [dir] [--dry-run|--write] [--native] [--format json|--js
 evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--cassette-dir <dir>]
 evalvcr mcp [--root <dir>]
 evalvcr inspect <file.json> [--format pretty|json] [--json] [--output <file>]
-evalvcr verify [paths...] [--format pretty|json] [--json]
+evalvcr verify [paths...] [--format pretty|json|sarif] [--json] [--fail-on error|warning|off] [--output <file>]
+evalvcr doctor [paths...] [--format pretty|json|sarif] [--json] [--fail-on error|warning|off] [--max-bytes <n>] [--max-interactions <n>] [--max-age-days <n>] [--output <file>]
 evalvcr scrub <path...> [--write]
 evalvcr scrub <path...> --check [--format pretty|json] [--json]
 evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--output <file>]
@@ -335,7 +336,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: evalvcr/evalvcr@v0.6.0
+      - uses: evalvcr/evalvcr@v0.7.0
         with:
           paths: ./evals
           mode: strict

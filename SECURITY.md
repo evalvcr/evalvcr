@@ -69,7 +69,7 @@ for GHCR and GitHub Releases — with cryptographic attestations:
 - **Signed Git Version Tags (`v0.6.0+`):**
   Release tags are cryptographically signed with SSH (`git tag -s`). Verify tags offline against [`.github/allowed_signers`](.github/allowed_signers):
   ```bash
-  git -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v v0.6.0
+  git -c gpg.ssh.allowedSignersFile=.github/allowed_signers tag -v v0.7.0
   ```
 
 Private signing keys never reside on public distribution servers; all

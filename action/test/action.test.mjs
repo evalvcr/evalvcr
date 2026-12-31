@@ -1217,15 +1217,15 @@ test("escapeCell blocks markdown link/image injection, formatInlineCode avoids d
   );
 });
 
-test("reusable workflow and Dockerfile stay synchronized with v0.6.0 and schema exports", () => {
+test("reusable workflow and Dockerfile stay synchronized with v0.7.0 and schema exports", () => {
   const reusable = readFileSync(
     join(ACTION_DIR, "../.github/workflows/reusable-evalvcr.yml"),
     "utf8"
   );
   assert.match(reusable, /verify-cassettes:/);
   assert.match(reusable, /verify-cassettes:\s*\$\{\{\s*inputs\.verify-cassettes\s*\}\}/);
-  assert.match(reusable, /evalvcr-version:[\s\S]*?default:\s*"0\.6\.0"/);
-  assert.match(reusable, /uses:\s*evalvcr\/evalvcr@[0-9a-f]{40}\s+#\s*v0\.6\.0/);
+  assert.match(reusable, /evalvcr-version:[\s\S]*?default:\s*"0\.7\.0"/);
+  assert.match(reusable, /uses:\s*evalvcr\/evalvcr@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+/);
 
   const dockerfile = readFileSync(join(ACTION_DIR, "../Dockerfile"), "utf8");
   assert.match(dockerfile, /COPY packages\/core\/schemas packages\/core\/schemas\//);

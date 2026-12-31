@@ -21,7 +21,7 @@ function resolveRealpathOrParent(targetPath) {
   return join(resolveRealpathOrParent(parent), basename(abs));
 }
 
-export const ACTION_EVALVCR_VERSION = "0.6.0";
+export const ACTION_EVALVCR_VERSION = "0.7.0";
 export const PR_COMMENT_MAX_CHARS = 65000;
 export const STEP_SUMMARY_MAX_BYTES = 999_000;
 

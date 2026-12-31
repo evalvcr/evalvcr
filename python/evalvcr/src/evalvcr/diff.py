@@ -459,6 +459,7 @@ def _severity_count(report: dict[str, Any], sev: str) -> int | float:
 
 def _index_report_cases(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
+    seen: dict[str, int] = {}
     suites = report.get("suites")
     if not isinstance(suites, list):
         return out
@@ -494,11 +495,9 @@ def _index_report_cases(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 raw_cname if isinstance(raw_cname, str) and len(raw_cname) > 0 else case_id
             )
             base_key = f"{suite_id}\0{case_id}"
-            unique_key = base_key
-            dup = 1
-            while unique_key in out:
-                unique_key = f"{base_key}#{dup}"
-                dup += 1
+            occurrence = seen.get(base_key, 0)
+            seen[base_key] = occurrence + 1
+            unique_key = f"{base_key}\0{occurrence}"
             raw_score = tc.get("averageScore")
             score: int | float = (
                 raw_score

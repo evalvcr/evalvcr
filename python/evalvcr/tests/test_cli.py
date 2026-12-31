@@ -541,5 +541,31 @@ class TestSarifPathRegression(unittest.TestCase):
             )
 
 
+class TestWindowsLfStdioRegression(unittest.TestCase):
+    def test_cli_help_emits_lf_only_and_handles_stringio(self) -> None:
+        import io
+        import subprocess
+        import sys
+        from unittest.mock import patch
+        from evalvcr import cli
+
+        buf = io.StringIO()
+        err = io.StringIO()
+        with patch.object(sys, "stdout", buf), patch.object(sys, "stderr", err):
+            rc = cli.main(["--version"])
+        self.assertEqual(rc, 0)
+        self.assertNotIn("\r\n", buf.getvalue())
+
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+        proc = subprocess.run(
+            [sys.executable, "-m", "evalvcr", "--help"],
+            capture_output=True,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertNotIn(b"\r\n", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

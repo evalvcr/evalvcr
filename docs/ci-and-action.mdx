@@ -26,7 +26,7 @@ jobs:
 
       - name: Run deterministic VCR evals
         id: eval
-        uses: evalvcr/evalvcr@v0.6.0
+        uses: evalvcr/evalvcr@v0.7.0
         with:
           paths: ./evals
           mode: strict
@@ -48,7 +48,7 @@ jobs:
 - **Optional verification:** Set `verify-cassettes: "true"` (default `"false"`) to run `evalvcr verify` on `cassette-dir` before evaluation. Unscrubbed secrets, stale fingerprints or malformed recordings stop the action before it generates a report, even with `fail-on: off`. Set `verify-sarif-file` (for example `evalvcr-verify.sarif`) to emit a SARIF 2.1.0 file for cassette verification failures even when the verification step exits non-zero. Supplying `report-file` skips both verification and evaluation.
 - **Outputs:** `passed`, `score`, `findings-count`, `sarif-file`, `verify-sarif-file`, `status` (`passed` | `failed` | `error` after `fail-on` and `threshold`), `report-file`.
 
-The composite Action is published on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval) (`evalvcr/evalvcr@v0.6.0`).
+The composite Action is published on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval) (`evalvcr/evalvcr@v0.7.0`).
 
 ### Compare with a baseline report
 
@@ -85,7 +85,7 @@ permissions:
 
 jobs:
   evals:
-    uses: evalvcr/evalvcr/.github/workflows/reusable-evalvcr.yml@v0.6.0
+    uses: evalvcr/evalvcr/.github/workflows/reusable-evalvcr.yml@v0.7.0
     with:
       paths: ./evals
       mode: strict
@@ -95,7 +95,7 @@ jobs:
       package-manager: auto
 ```
 
-*(Pin to a commit SHA or release tag such as `@v0.6.0`. Use `evalvcr/evalvcr@v0.6.0` directly in your own job if you need custom build steps before running evals, opt-in `pull-requests: write` sticky PR comments, or `security-events: write` SARIF upload.)*
+*(Pin to a commit SHA or release tag such as `@v0.7.0`. Use `evalvcr/evalvcr@v0.7.0` directly in your own job if you need custom build steps before running evals, opt-in `pull-requests: write` sticky PR comments, or `security-events: write` SARIF upload.)*
 
 ## Docker Container
 

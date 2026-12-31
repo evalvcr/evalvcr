@@ -649,4 +649,23 @@ describe("evalvcr diff --compact", () => {
       expect(formatReportDiff(diff, fmt, { compact: true })).not.toContain(secret);
     }
   });
+
+  it("does not collide when case IDs contain #1 alongside duplicate IDs", () => {
+    const base = makeReport("run-1", [
+      { id: "a", name: "a", score: 1.0, passed: true },
+      { id: "a#1", name: "a#1", score: 1.0, passed: true },
+      { id: "a", name: "a", score: 0.8, passed: true },
+    ]);
+    const curr = makeReport("run-1", [
+      { id: "a", name: "a", score: 1.0, passed: true },
+      { id: "a", name: "a", score: 0.8, passed: true },
+      { id: "a#1", name: "a#1", score: 1.0, passed: true },
+    ]);
+    const diff = diffReports(base, curr);
+    expect(diff.hasRegression).toBe(false);
+    expect(diff.regressions).toHaveLength(0);
+    expect(diff.addedCases).toHaveLength(0);
+    expect(diff.removedCases).toHaveLength(0);
+    expect(diff.counts.unchangedCases).toBe(3);
+  });
 });

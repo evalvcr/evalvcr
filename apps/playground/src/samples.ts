@@ -13,7 +13,7 @@ export const SAMPLE_CASSETTE_MCP_LLM: CassetteV1 = {
   updatedAt: "2026-12-05T17:10:02.420Z",
   runtime: {
     language: "typescript",
-    sdkVersion: "0.6.0",
+    sdkVersion: "0.7.0",
     nodeVersion: "v22.12.0",
   },
   scrubbing: {
@@ -218,7 +218,7 @@ export const SAMPLE_DRIFT_PAIR: DriftPairPayload = {
     updatedAt: "2026-12-05T16:40:01.000Z",
     runtime: {
       language: "typescript",
-      sdkVersion: "0.6.0",
+      sdkVersion: "0.7.0",
       nodeVersion: "v22.12.0",
     },
     scrubbing: {
@@ -308,7 +308,7 @@ export const SAMPLE_DRIFT_PAIR: DriftPairPayload = {
     updatedAt: "2026-12-05T17:15:01.000Z",
     runtime: {
       language: "python",
-      sdkVersion: "0.6.0",
+      sdkVersion: "0.7.0",
       pythonVersion: "3.12.4",
     },
     scrubbing: {
@@ -418,7 +418,7 @@ export const SAMPLE_REPORT_WITH_FINDINGS: ReportV1 = {
   mode: "strict",
   runtime: {
     language: "typescript",
-    version: "0.6.0",
+    version: "0.7.0",
     branch: "feat/mcp-support-v2",
     gitSha: "4c9a12e",
   },
@@ -769,7 +769,7 @@ export const SAMPLE_REPORT_PASSING: ReportV1 = {
   mode: "strict",
   runtime: {
     language: "python",
-    version: "0.6.0",
+    version: "0.7.0",
     branch: "main",
     gitSha: "9d21f0b",
   },
@@ -926,7 +926,7 @@ export const SAMPLE_STREAMING_GEMINI_GUARD: ReportV1 = {
   mode: "strict",
   runtime: {
     language: "typescript",
-    version: "0.6.0",
+    version: "0.7.0",
     branch: "feat/streaming-gemini",
     gitSha: "b31c8aa",
   },
@@ -1082,7 +1082,7 @@ export const SAMPLE_STREAMING_CASSETTE: CassetteV1 = {
   updatedAt: "2026-12-06T09:15:01.186Z",
   runtime: {
     language: "typescript",
-    sdkVersion: "0.6.0",
+    sdkVersion: "0.7.0",
     nodeVersion: "v22.12.0",
   },
   scrubbing: {
@@ -1198,7 +1198,7 @@ export const SAMPLE_MULTI_AGENT_HANDOFF: CassetteV1 = {
   updatedAt: "2026-12-18T23:11:05.640Z",
   runtime: {
     language: "python",
-    sdkVersion: "0.6.0",
+    sdkVersion: "0.7.0",
     pythonVersion: "3.14.10",
   },
   scrubbing: {
@@ -1347,7 +1347,7 @@ export const SAMPLE_MCP_SESSION_RESUMPTION: CassetteV1 = {
   updatedAt: "2026-12-18T20:21:30.920Z",
   runtime: {
     language: "typescript",
-    sdkVersion: "0.6.0",
+    sdkVersion: "0.7.0",
     nodeVersion: "v22.12.0",
   },
   scrubbing: {
@@ -1641,7 +1641,7 @@ export const SAMPLE_POLICY_FORBIDDEN_TOOLS: ReportV1 = {
   mode: "strict",
   runtime: {
     language: "typescript",
-    version: "0.6.0",
+    version: "0.7.0",
     branch: "feat/tool-policy-guards",
     gitSha: "7f9931e",
   },
