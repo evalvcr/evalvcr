@@ -305,6 +305,72 @@ describe("OTLP/JSON offline trace exporter", () => {
     expect(repParsed.resourceSpans[0].scopeSpans[0].spans).toHaveLength(6);
   });
 
+  it.each([false, true])("exports the offline example through both CLIs (includeContent=%s)", (includeContent) => {
+    if (!pythonBin) {
+      throw new Error("Python interpreter is required for the offline OTLP example");
+    }
+    const fixture = resolve(repoRoot, "examples/otlp-export/cassettes/offline-demo.evalvcr.json");
+    const original = readFileSync(fixture, "utf8");
+    const dir = makeTempDir();
+    const tsOut = join(dir, "ts.otlp.json");
+    const pyOut = join(dir, "py.otlp.json");
+    const options = ["export", fixture, "--format", "otlp", ...(includeContent ? ["--include-content"] : [])];
+    const ts = spawnSync(process.execPath, [
+      resolve(repoRoot, "packages/core/dist/cli.js"), ...options, "--output", tsOut,
+    ], { cwd: repoRoot, encoding: "utf8" });
+    expect(ts.status, ts.stderr).toBe(0);
+    const py = spawnSync(pythonBin, ["-m", "evalvcr", ...options, "--output", pyOut], {
+      cwd: repoRoot,
+      env: { ...process.env, PYTHONPATH: pythonSrcDir, PYTHONIOENCODING: "utf-8" },
+      encoding: "utf8",
+    });
+    expect(py.status, py.stderr).toBe(0);
+    const rendered = readFileSync(tsOut, "utf8");
+    expect(rendered).toBe(readFileSync(pyOut, "utf8"));
+    expect(readFileSync(fixture, "utf8")).toBe(original);
+    expect(JSON.parse(original).interactions[0].request.headers.authorization).toBe("[REDACTED:SECRET]");
+    expect(rendered).not.toContain("authorization");
+    const spans = JSON.parse(rendered).resourceSpans[0].scopeSpans[0].spans;
+    expect(spans).toHaveLength(3);
+    for (const span of spans) {
+      expect(span.traceId).toMatch(/^[0-9a-f]{32}$/);
+      expect(span.spanId).toMatch(/^[0-9a-f]{16}$/);
+    }
+    expect(spans[1].attributes).toContainEqual({
+      key: "gen_ai.request.model",
+      value: { stringValue: "demo-model" },
+    });
+    expect(spans[2].attributes).toContainEqual({
+      key: "gen_ai.tool.name",
+      value: { stringValue: "lookup_parcel" },
+    });
+    if (includeContent) {
+      expect(rendered).toContain("evalvcr.request.body");
+      expect(rendered).toContain("evalvcr.response.body");
+      expect(rendered).toContain("Summarize the fictional parcel status.");
+      expect(rendered).toContain("The fictional parcel is ready.");
+    } else {
+      expect(rendered).not.toContain("evalvcr.request.body");
+      expect(rendered).not.toContain("evalvcr.response.body");
+      expect(rendered).not.toContain("Summarize the fictional parcel status.");
+      expect(rendered).not.toContain("The fictional parcel is ready.");
+    }
+  });
+
+  it("scrubs a synthetic secret in opt-in CLI content", async () => {
+    const dir = makeTempDir();
+    const input = join(dir, "synthetic.json");
+    const output = join(dir, "trace.json");
+    const cassette = buildSampleCassette();
+    writeFileSync(input, JSON.stringify(cassette), "utf8");
+    expect(await runCli(["export", input, "--format", "otlp", "--include-content", "--output", output])).toBe(0);
+    const rendered = readFileSync(output, "utf8");
+    expect(rendered).toContain("evalvcr.request.body");
+    expect(rendered).toContain("[REDACTED:SECRET]");
+    expect(rendered).not.toContain(FAKE_OPENAI);
+    expect(rendered).not.toContain(FAKE_OPENAI_2);
+  });
+
   it("produces byte-identical OTLP/JSON across TypeScript and Python", () => {
     if (!pythonBin) {
       throw new Error("Python interpreter is required for TS<->Python OTLP parity test");

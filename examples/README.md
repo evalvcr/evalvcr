@@ -171,3 +171,9 @@ PYTHONPATH=python/evalvcr/src pytest -p evalvcr.pytest_plugin examples/pydantic-
 [Replay a CrewAI-style handoff](multi-agent-offline-vcr/README.md) from a
 researcher to a reviewer. Check the order and count of local tool calls and
 see how strict replay catches a change to the reviewer's instructions.
+
+## 17. Offline OTLP/JSON trace export
+
+[Export a synthetic redacted cassette](otlp-export/README.md) with both
+the TypeScript and Python CLIs, compare byte-identical default and opt-in
+content exports, and inspect trace metadata without contacting a collector.

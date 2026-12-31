@@ -24,6 +24,7 @@ In addition to the PR-scoped suites above, earlier `v0.1.2`, `v0.2.0`, and `v0.2
 | `packages/scorers/test/hardening.test.ts` | Security guard bypass regressions across all 9 SARIF-emitting guards (zero-width NFKC obfuscation, SQL comment `WHERE` bypasses, `$IFS` shell splitting, SSRF literal edge cases). |
 | `packages/core/test/fuzz.test.ts` | Property-based `fast-check` fuzzing of canonical JSON JCS serialization, scrubber idempotency, and schema validators. |
 | `packages/core/test/interop.test.ts` & `python/evalvcr/tests/test_interop.py` | Bidirectional TS <-> Python Cassette v1, Report v1, Diff v1, Verify v1, and JUnit XML byte-level parity regressions. |
+| `packages/core/test/otlp.test.ts` | OTLP export CLI accepts `--include-content`, preserves default metadata-only output, redacts synthetic credentials and produces byte-identical TS/Python output for the offline example. |
 
 ## 3. Running All Regression Suites Locally
 

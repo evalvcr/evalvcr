@@ -76,6 +76,7 @@ Options:
   --no-persist          Do not write the run to local storage
   --watch               Watch eval files and re-run on change
   --output <file>       Write formatted output to file
+  --include-content     Include scrubbed request/response content in OTLP exports
   --ci                  Also generate .github/workflows/evalvcr.yml (init)
   --force               Overwrite existing scaffolded files (init)
   --compact                     Show only totals and regressed, newly failing, or drifted cases (diff)
@@ -119,6 +120,7 @@ const ALL_BOOLEAN_FLAGS = new Set([
   "compact",
   "no-persist",
   "check",
+  "include-content",
 ]);
 
 const ALL_VALUE_FLAGS = new Set([
@@ -204,7 +206,7 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
     "max-age-days",
     "output",
   ]),
-  export: new Set(["help", "version", "format", "output"]),
+  export: new Set(["help", "version", "format", "output", "include-content"]),
 };
 
 function parseCliArgs(argv: string[]): ParsedArgs {

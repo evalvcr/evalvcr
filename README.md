@@ -281,9 +281,11 @@ evalvcr verify [paths...] [--format pretty|json|sarif] [--json] [--fail-on error
 evalvcr doctor [paths...] [--format pretty|json|sarif] [--json] [--fail-on error|warning|off] [--max-bytes <n>] [--max-interactions <n>] [--max-age-days <n>] [--output <file>]
 evalvcr scrub <path...> [--write]
 evalvcr scrub <path...> --check [--format pretty|json] [--json]
-evalvcr export <report.json> --format <sarif|markdown|json|junit> [--json] [--output <file>]
+evalvcr export <report-or-cassette.json> --format <sarif|markdown|json|junit|otlp> [--include-content] [--json] [--output <file>]
 evalvcr --version
 ```
+
+For local OpenTelemetry OTLP/JSON, see the [offline export example](examples/otlp-export/README.md), including TypeScript/Python parity and optional scrubbed content.
 
 `evalvcr diff` compares two `evalvcr.cassette.v1` files (emitting `evalvcr.diff.v1`, exiting `1` on drift) or two `evalvcr.report.v1` files (emitting `evalvcr.report-diff.v1`, exiting `1` on regression) in both TypeScript and Python. For Report v1 diffs, pass optional regression budget gates (`--max-score-drop <0..1>`, `--max-latency-increase-pct <num>`, `--max-token-increase-pct <num>`, `--max-cost-increase-usd <num>`, `--fail-on-new-finding <error|warning|info|off>`) to enforce explicit CI budgets (`budget.passed` / `budget.breaches`). Pass `--compact` to keep totals and show only drifted, missing, extra, or regressed entries. For MCP `tools/list` comparisons, `evalvcr diff` summarizes added and removed names and changes to `inputSchema`. Pretty and Markdown views show the summary alongside field differences. JSON v1 entries include an optional `toolSummary` string only when a change is detected. The summary is omitted with `--ignore-response` or when tool names are ambiguous.
 

@@ -1,0 +1,89 @@
+{
+  "schemaVersion": "evalvcr.cassette.v1",
+  "id": "otlp-offline-demo",
+  "name": "offline-otlp-demo",
+  "createdAt": "2026-12-01T12:00:00.000Z",
+  "updatedAt": "2026-12-01T12:00:01.000Z",
+  "runtime": {
+    "language": "typescript",
+    "sdkVersion": "0.7.0"
+  },
+  "scrubbing": {
+    "enabled": true,
+    "redactedCount": 1,
+    "rulesApplied": [
+      "sensitive-header"
+    ]
+  },
+  "interactions": [
+    {
+      "seq": 0,
+      "kind": "llm.chat",
+      "provider": "openai",
+      "timestamp": "2026-12-01T12:00:00.000Z",
+      "durationMs": 120,
+      "request": {
+        "method": "POST",
+        "target": "https://api.example.invalid/chat/completions",
+        "headers": {
+          "authorization": "[REDACTED:SECRET]"
+        },
+        "sdk": {
+          "adapter": "openai",
+          "model": "demo-model"
+        },
+        "body": {
+          "prompt": "Summarize the fictional parcel status."
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "answer": "The fictional parcel is ready."
+        }
+      },
+      "usage": {
+        "inputTokens": 8,
+        "outputTokens": 6,
+        "totalTokens": 14,
+        "costUsd": 0.0001
+      },
+      "fingerprint": "26db064ddb5b7b3e23b7b8c7e2e436815363be7a64bf4cb7539f0e7ba82da7db",
+      "scrubbedFields": [
+        "request.headers.authorization"
+      ]
+    },
+    {
+      "seq": 1,
+      "kind": "mcp.stdio",
+      "provider": "mcp",
+      "timestamp": "2026-12-01T12:00:00.500Z",
+      "durationMs": 40,
+      "request": {
+        "target": "mcp://demo",
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "tools/call",
+          "params": {
+            "name": "lookup_parcel",
+            "arguments": {
+              "parcel": "demo-001"
+            }
+          },
+          "transport": "stdio"
+        }
+      },
+      "response": {
+        "mcp": {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "result": {
+            "status": "ready"
+          }
+        }
+      },
+      "fingerprint": "4a0a6bf6df8240a02306bdf65ba29c93428140e1bc95ac2ee10bb03a565adc37"
+    }
+  ]
+}
