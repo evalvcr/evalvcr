@@ -179,7 +179,7 @@ jobs:
 
       - name: Run evalvcr strict replay
         id: eval
-        uses: evalvcr/evalvcr@9ab9c3d2e85d2e45058a2055aaadedf710e497dc # v0.6.0
+        uses: evalvcr/evalvcr@401b61017e320cccb8292c18722d76a083347be0 # v0.7.0
         with:
           paths: ${{ inputs.paths }}
           mode: ${{ inputs.mode }}
