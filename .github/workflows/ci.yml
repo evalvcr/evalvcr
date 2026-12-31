@@ -175,10 +175,10 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/python/evalvcr/src
         run: python -m unittest discover -s python/evalvcr/tests -t python/evalvcr/tests -v
 
-      - name: Run Python pytest suite & examples (including pytest11 plugin)
+      - name: Run Python pytest suite with coverage & examples (including pytest11 plugin)
         env:
           PYTHONPATH: ${{ github.workspace }}/python/evalvcr/src
-        run: pytest python/evalvcr/tests examples/python-pytest/test_support_agent.py -v
+        run: pytest --cov=evalvcr --cov-branch --cov-report=term-missing python/evalvcr/tests examples/python-pytest/test_support_agent.py -v
 
       - name: Python CLI smoke & exit code check
         run: |

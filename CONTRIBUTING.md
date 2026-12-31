@@ -167,6 +167,12 @@ To measure statement coverage locally:
 pnpm run test:coverage
 ```
 
+To measure Python statement and branch coverage locally (requires `pytest-cov`):
+
+```bash
+PYTHONPATH=python/evalvcr/src pytest --cov=evalvcr --cov-branch --cov-report=term-missing python/evalvcr/tests
+```
+
 ## Contribution Licensing & Developer Certificate of Origin (DCO)
 
 By submitting a pull request, you agree that your contributions are licensed under the project's [MIT License](LICENSE) (inbound = outbound per GitHub Terms of Service) and that you have the right to submit them. We encourage signing commits with `git commit -s` (`Signed-off-by:`) per the [Developer Certificate of Origin (DCO 1.1)](https://developercertificate.org/).
