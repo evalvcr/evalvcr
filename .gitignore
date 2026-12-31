@@ -12,6 +12,8 @@ dist/
 packages/*/dist/
 apps/*/dist/
 coverage/
+.coverage
+.coverage.*
 *.tsbuildinfo
 .turbo/
 .vercel/
