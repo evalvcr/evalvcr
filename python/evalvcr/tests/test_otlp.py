@@ -13,10 +13,10 @@ from pathlib import Path
 from evalvcr.cli import main as cli_main
 from evalvcr.otlp import cassette_to_otlp, report_to_otlp
 
-FAKE_SECRET = "sk-" + ("1234567890abcdef" * 2)
+DUMMY_API_KEY = "sk-" + ("1234567890abcdef" * 2)
 
 
-def _sample_cassette() -> dict:
+def _sample_cassette(include_api_key: bool = False) -> dict:
     return {
         "schemaVersion": "evalvcr.cassette.v1",
         "id": "cas-py-otlp-1",
@@ -36,7 +36,7 @@ def _sample_cassette() -> dict:
                 "request": {
                     "target": "https://api.openai.com/v1/chat/completions",
                     "sdk": {"adapter": "openai", "model": "gpt-4o-mini"},
-                    "body": {"secret": FAKE_SECRET},
+                    "body": {"auth": DUMMY_API_KEY} if include_api_key else {"prompt": "hello"},
                 },
                 "response": {"status": 200, "sdk": {"text": "ok", "finishReason": "stop"}},
                 "usage": {"inputTokens": 5, "outputTokens": 7, "totalTokens": 12, "costUsd": 0.0002},
@@ -136,10 +136,10 @@ def _sample_report() -> dict:
 
 class TestOtlpExporter(unittest.TestCase):
     def test_cassette_to_otlp_and_scrub(self) -> None:
-        cas = _sample_cassette()
+        cas = _sample_cassette(include_api_key=True)
         otlp = cassette_to_otlp(cas, include_content=True)
         dumped = json.dumps(otlp)
-        self.assertNotIn(FAKE_SECRET, dumped)
+        self.assertNotIn(DUMMY_API_KEY, dumped)
         spans = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
         self.assertEqual(len(spans), 3)
         self.assertEqual(spans[2]["status"]["code"], 2)
