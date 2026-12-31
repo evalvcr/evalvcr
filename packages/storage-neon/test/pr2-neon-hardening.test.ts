@@ -44,4 +44,33 @@ describe("PR 2 storage-neon hardening", () => {
     expect(selectCall?.sql).toContain("branch = $2");
     expect(selectCall?.params).toEqual(["run-123", "feature/test"]);
   });
+
+  it("rejects invalid connectionStrings, malformed JSON envelopes, and constructs from connectionString", async () => {
+    expect(() => createHttpSqlExecutor({ connectionString: "not-a-url" })).toThrow(
+      /Invalid Neon connectionString URL/
+    );
+    expect(() =>
+      createHttpSqlExecutor({ connectionString: "https://ep-test.neon.tech/neondb" })
+    ).toThrow(/postgres:\/\/ or postgresql:\/\//);
+
+    const conn = "postgresql://user:" + "SuperSecret99@ep-test.neon.tech/neondb";
+    const badJsonExec = createHttpSqlExecutor({
+      connectionString: conn,
+      fetchImpl: async () => new Response("not-json", { status: 200 }),
+    });
+    await expect(badJsonExec.query("SELECT 1")).rejects.toThrow(/invalid JSON response/);
+
+    const badRowsExec = createHttpSqlExecutor({
+      connectionString: conn,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ rows: "not-an-array" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    await expect(badRowsExec.query("SELECT 1")).rejects.toThrow(/malformed JSON response envelope/);
+
+    const adapter = new NeonStorageAdapter({ connectionString: conn, branch: "feat/cov" });
+    expect(adapter.branchContext.branch).toBe("feat/cov");
+  });
 });
