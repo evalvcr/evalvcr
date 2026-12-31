@@ -1,6 +1,6 @@
 # Roadmap
 
-This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along with explicit non-goals. Active roadmap progress is tracked in GitHub Issues (see [Issue #167](https://github.com/evalvcr/evalvcr/issues/167)).
+This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along with explicit non-goals. Active roadmap progress is tracked in GitHub Issues (see [Issue #212](https://github.com/evalvcr/evalvcr/issues/212)).
 
 ## Shipped Releases
 
@@ -37,7 +37,7 @@ This roadmap tracks shipped milestones and upcoming work for `evalvcr`, along wi
 
 ### v0.8.0 - OpenSSF Gold Governance & Offline OpenTelemetry Trace Export
 
-- **OpenSSF Gold Governance (`bus_factor >= 2` & `two_person_review`):** Onboard at least one repeat external co-maintainer with commit and release review rights under `GOVERNANCE.md` and sustain `>= 50%` independent peer review across pre-release changes (#167).
+- **OpenSSF Gold Governance (`bus_factor >= 2` & `two_person_review`):** Onboard at least one repeat external co-maintainer with commit and release review rights under `GOVERNANCE.md` and sustain `>= 50%` independent peer review across pre-release changes (#212).
 - **OpenTelemetry GenAI OTLP/JSON Export:** Add zero-dependency offline OTLP/JSON trace export (`ExportTraceServiceRequest`) for `CassetteV1` and `ReportV1` across TypeScript and Python (#179).
 
 ### v1.0.0 - Schema Stability & Long-Term Support
