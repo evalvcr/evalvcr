@@ -110,7 +110,7 @@ Start the built-in zero-dependency local Web UI and JSON API (binds to `127.0.0.
 evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--storage-dir <dir>] [--cassette-dir <dir>]
 ```
 
-Exposes `GET /`, `GET /app.js`, `GET /api/health`, `GET /api/runs` (supports `?limit=<1..200>&branch=<name>`), `GET /api/runs/:id`, `GET /api/cassettes`, `GET /api/cassettes/:name`, and `GET /api/diff?left=<name>&right=<name>` (also accepts `baseline`/`actual` and `ignore-response=true`).
+Exposes `GET /`, `GET /app.js`, `GET /api/health`, `GET /api/runs` (supports `?limit=<1..200>&branch=<name>`), `GET /api/runs/:id`, `GET /api/runs/:id/sarif`, `GET /api/runs/:id/otlp`, `GET /api/report-diff?baseline=<id>&current=<id>`, `GET /api/cassettes`, `GET /api/cassettes/:name`, `GET /api/cassettes/:name/doctor`, `GET /api/cassettes/:name/otlp`, and `GET /api/diff?left=<name>&right=<name>` (also accepts `baseline`/`actual` and `ignore-response=true`).
 
 ## `evalvcr inspect`
 

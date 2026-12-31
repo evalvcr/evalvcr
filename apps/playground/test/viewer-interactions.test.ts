@@ -292,9 +292,9 @@ describe("imported evalvcr.diff.v1 artifact flows", () => {
     click(root, '[data-tab="timeline"]');
     expect(q(root, ".empty-state").textContent).toContain("No trace spans or interactions");
 
-    // Switch to findings tab -> imported diffs empty state
+    // Switch to findings tab -> renders SARIF drift diagnostics
     click(root, '[data-tab="findings"]');
-    expect(q(root, ".empty-state").textContent).toContain("Imported diffs have no security findings");
+    expect(q(root, ".empty-state").textContent).toContain("drift/miss entry(ies) ready for SARIF export");
 
     // Switch to export tab -> renders diff badge and markdown
     click(root, '[data-tab="export"]');

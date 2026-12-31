@@ -9,6 +9,7 @@ import {
   type NormalizerSandboxConfig,
 } from "./normalizers";
 import { computeCassetteDrift, diffValues } from "./schema";
+import { formatReportDiffMarkdown } from "./report-diff";
 import type {
   CassetteV1,
   LoadedArtifact,
@@ -330,6 +331,16 @@ export function serializeDriftExportMarkdown(
     return `${lines.join("\n").trimEnd()}\n`;
   }
 
+  if (artifact.kind === "doctor") {
+    return generateMarkdownSummary(artifact, options);
+  }
+  if (artifact.kind === "verify") {
+    return generateMarkdownSummary(artifact, options);
+  }
+  if (artifact.kind === "report-diff") {
+    return `${formatReportDiffMarkdown(artifact.reportDiff)}\n`;
+  }
+
   const summaryMd = generateMarkdownSummary(artifact, options);
   const entries =
     artifact.kind === "diff"
@@ -369,6 +380,15 @@ export function serializeDriftExportJson(
   artifact: LoadedArtifact,
   options: MarkdownSummaryOptions = {}
 ): string {
+  if (artifact.kind === "doctor") {
+    return `${JSON.stringify(artifact.doctor, null, 2)}\n`;
+  }
+  if (artifact.kind === "verify") {
+    return `${JSON.stringify(artifact.verify, null, 2)}\n`;
+  }
+  if (artifact.kind === "report-diff") {
+    return `${JSON.stringify(artifact.reportDiff, null, 2)}\n`;
+  }
   if (artifact.kind === "diff") {
     return `${JSON.stringify(artifact.diff, null, 2)}\n`;
   }
@@ -524,6 +544,28 @@ export function generateMarkdownSummary(
       );
     }
     return generateCassetteMarkdown(artifact.cassette);
+  }
+  if (artifact.kind === "doctor") {
+    const d = artifact.doctor;
+    return [
+      `## evalvcr Doctor Hygiene: ${d.ok ? "PASS" : "ISSUES FOUND"}`,
+      "",
+      `- **Checked:** ${d.checked} cassette(s)`,
+      `- **Counts:** ${d.counts.error} error(s) \u00b7 ${d.counts.warning} warning(s) \u00b7 ${d.counts.info} info`,
+      ...d.findings.slice(0, 15).map((f) => `- [${f.severity}] ${formatInlineCode(f.ruleId)}: ${escapeCell(f.message)}`),
+    ].join("\n");
+  }
+  if (artifact.kind === "verify") {
+    const v = artifact.verify;
+    return [
+      `## evalvcr Verify: ${v.ok ? "PASS" : "FAIL"}`,
+      "",
+      `- **Summary:** ${v.passed}/${v.checked} passed, ${v.failed} failed`,
+      ...v.files.slice(0, 15).map((f) => `- ${f.ok ? "PASS" : "FAIL"} ${formatInlineCode(f.file)} (${f.kind})`),
+    ].join("\n");
+  }
+  if (artifact.kind === "report-diff") {
+    return formatReportDiffMarkdown(artifact.reportDiff);
   }
   if (artifact.kind === "diff") {
     const diff = artifact.diff;
