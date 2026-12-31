@@ -3,6 +3,17 @@
 // apps/playground/src/chaos.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | deterministic fault-injection & chaos replay simulator
 
+import {
+  createSeededRng,
+  DEFAULT_FAULT_SEED,
+  DEFAULT_MAX_TOTAL_DELAY_MS,
+  MAX_FAULT_DELAY_MS,
+  type FaultAction,
+  type FaultActionType,
+  type FaultEvent,
+  type FaultMatcher,
+  type FaultRule,
+} from "../../../packages/core/src/faults.js";
 import { scrubText, scrubValue } from "./scrub";
 import type {
   CassetteInteractionRequestV1,
@@ -11,84 +22,17 @@ import type {
   InteractionKind,
 } from "./types";
 
-export const DEFAULT_FAULT_SEED = 0x6d2b79f5;
-export const MAX_FAULT_DELAY_MS = 60_000;
-export const DEFAULT_MAX_TOTAL_DELAY_MS = 120_000;
-
-export type FaultActionType =
-  | "http_status"
-  | "timeout"
-  | "truncated_stream"
-  | "mcp_error"
-  | "malformed_json";
-
-export interface FaultMatcher {
-  seq?: number | readonly number[];
-  kind?: InteractionKind | readonly InteractionKind[];
-  provider?: string;
-  httpMethod?: string;
-  targetIncludes?: string;
-  mcpMethod?: string;
-  mcpToolName?: string;
-  occurrence?: number | readonly number[];
-  probability?: number;
-}
-
-export interface HttpStatusFaultAction {
-  type: "http_status";
-  status: number;
-  headers?: Record<string, string>;
-  body?: unknown;
-}
-
-export interface TimeoutFaultAction {
-  type: "timeout";
-  message?: string;
-  delayMs?: number;
-}
-
-export interface TruncatedStreamFaultAction {
-  type: "truncated_stream";
-  keepChunks: number;
-  errorMessage?: string;
-}
-
-export interface McpErrorFaultAction {
-  type: "mcp_error";
-  code: number;
-  message: string;
-  data?: unknown;
-}
-
-export interface MalformedJsonFaultAction {
-  type: "malformed_json";
-  rawBody?: string;
-}
-
-export type FaultAction =
-  | HttpStatusFaultAction
-  | TimeoutFaultAction
-  | TruncatedStreamFaultAction
-  | McpErrorFaultAction
-  | MalformedJsonFaultAction;
-
-export interface FaultRule {
-  id?: string;
-  match: FaultMatcher;
-  action: FaultAction;
-  consumeInteraction?: boolean;
-  seed?: number;
-}
-
-export interface FaultEvent {
-  attempt: number;
-  ruleId: string;
-  faultType: FaultActionType;
-  kind: InteractionKind;
-  provider: string;
-  target: string;
-  consumedInteraction: boolean;
-}
+export {
+  createSeededRng,
+  DEFAULT_FAULT_SEED,
+  DEFAULT_MAX_TOTAL_DELAY_MS,
+  MAX_FAULT_DELAY_MS,
+  type FaultAction,
+  type FaultActionType,
+  type FaultEvent,
+  type FaultMatcher,
+  type FaultRule,
+};
 
 export interface ChaosInteractionOutcome {
   seq: number;
@@ -110,19 +54,6 @@ export interface ChaosSimulationResult {
   injectedCount: number;
   events: FaultEvent[];
   outcomes: ChaosInteractionOutcome[];
-}
-
-export function createSeededRng(seed: number = DEFAULT_FAULT_SEED): () => number {
-  if (typeof seed !== "number" || !Number.isSafeInteger(seed)) {
-    throw new Error(`Invalid fault seed: expected safe integer, got ${String(seed)}`);
-  }
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state) >>> 0;
-    t = (((t + Math.imul(t ^ (t >>> 7), 61 | t)) >>> 0) ^ t) >>> 0;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 function toSet<T>(val: T | readonly T[] | undefined): Set<T> | undefined {
