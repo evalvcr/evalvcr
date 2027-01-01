@@ -189,6 +189,22 @@ export function validateCassetteV1(input: unknown): ValidationResult<CassetteV1>
       errors.push("scrubbing.rulesApplied must be an array");
     }
   }
+  if (input.matching !== undefined) {
+    if (!isRecord(input.matching)) {
+      errors.push("matching must be an object");
+    } else if (input.matching.semanticHeaderAllowlist !== undefined) {
+      if (
+        !Array.isArray(input.matching.semanticHeaderAllowlist) ||
+        input.matching.semanticHeaderAllowlist.some(
+          (header) => typeof header !== "string" || header.trim().length === 0
+        )
+      ) {
+        errors.push(
+          "matching.semanticHeaderAllowlist must be an array of non-empty strings"
+        );
+      }
+    }
+  }
   if (!Array.isArray(input.interactions)) {
     errors.push("interactions must be an array");
   } else {

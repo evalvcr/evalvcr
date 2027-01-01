@@ -10,9 +10,12 @@ import {
   buildFingerprintEnvelope,
   buildFingerprintEnvelopeFromScrubbed,
   canonicalJson,
+  computeCassetteIntegrityDigest,
   computeFingerprint,
   computeFingerprintFromScrubbed,
+  normalizeSemanticHeaderAllowlist,
   validateCassetteV1,
+  type FingerprintOptions,
 } from "./schemas.js";
 import { applyRequestNormalizers } from "./normalizers.js";
 import {
@@ -35,6 +38,8 @@ import type {
   VCRController,
   VCRInteractionInput,
   VCRMode,
+  VCRProfile,
+  VerifyIntegrityMode,
 } from "./types.js";
 import { EVALVCR_VERSION } from "./version.js";
 
@@ -45,11 +50,17 @@ export interface VCREngineOptions {
   cassettePath?: string;
   cassetteDir?: string;
   mode?: VCRMode;
+  /** Assurance profile. "strict" defaults onScrubCollision="error" and verifyIntegrity="strict". Default: "standard". */
+  profile?: VCRProfile;
   scrub?: boolean;
   saveOnError?: boolean;
   allowFallbackMatch?: boolean;
-  /** Policy when distinct pre-scrub requests collapse to the same post-scrub fingerprint during recording. Default: "warn" (preserves Cassette v1 backward compatibility). */
+  /** Policy when distinct pre-scrub requests collapse to the same post-scrub fingerprint during recording. Default: "error" in strict profile, "warn" in standard profile. */
   onScrubCollision?: "warn" | "error" | "ignore";
+  /** Opt-in non-sensitive header names included in request fingerprint envelopes. Sensitive auth/cookie/secret headers are rejected. */
+  semanticHeaderAllowlist?: readonly string[];
+  /** Integrity digest verification mode when loading cassettes from disk. Default: "strict" in strict profile, "if-present" in standard profile. */
+  verifyIntegrity?: VerifyIntegrityMode;
   requestNormalizers?: RequestNormalizer[];
   faults?: readonly FaultRule[];
   faultSeed?: number;
@@ -243,6 +254,13 @@ export class CassetteDriftError extends Error {
     this.cassetteName = params.cassetteName;
     this.seq = params.seq;
     this.diffs = params.diffs;
+  }
+}
+
+export class InvalidCassetteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidCassetteError";
   }
 }
 
@@ -446,10 +464,14 @@ export class VCREngine implements VCRController {
   readonly name: string;
   readonly mode: VCRMode;
   readonly cassettePath: string;
+  private readonly profile: VCRProfile;
   private readonly scrubEnabled: boolean;
   private readonly saveOnError: boolean;
   private readonly allowFallbackMatch: boolean;
   private readonly onScrubCollision: "warn" | "error" | "ignore";
+  private readonly verifyIntegrity: VerifyIntegrityMode;
+  private readonly hasExplicitAllowlist: boolean;
+  private semanticHeaderAllowlist: string[];
   private readonly requestNormalizers: readonly RequestNormalizer[];
   private readonly faultEngine: FaultEngine;
   private readonly sdkVersion: string;
@@ -477,10 +499,18 @@ export class VCREngine implements VCRController {
   constructor(options: VCREngineOptions) {
     this.name = options.name;
     this.mode = options.mode ?? "replay";
+    const profile = options.profile ?? "standard";
+    if (profile !== "standard" && profile !== "strict") {
+      throw new RangeError(
+        `Invalid VCR profile: ${String(profile)} (expected "standard" or "strict")`
+      );
+    }
+    this.profile = profile;
     this.scrubEnabled = options.scrub ?? true;
     this.saveOnError = options.saveOnError ?? false;
     this.allowFallbackMatch = options.allowFallbackMatch ?? false;
-    const onScrubCollision = options.onScrubCollision ?? "warn";
+    const onScrubCollision =
+      options.onScrubCollision ?? (profile === "strict" ? "error" : "warn");
     if (
       onScrubCollision !== "warn" &&
       onScrubCollision !== "error" &&
@@ -491,6 +521,23 @@ export class VCREngine implements VCRController {
       );
     }
     this.onScrubCollision = onScrubCollision;
+    const verifyIntegrity =
+      options.verifyIntegrity ??
+      (profile === "strict" ? "strict" : "if-present");
+    if (
+      verifyIntegrity !== "if-present" &&
+      verifyIntegrity !== "strict" &&
+      verifyIntegrity !== "off"
+    ) {
+      throw new RangeError(
+        `Invalid verifyIntegrity mode: ${String(verifyIntegrity)} (expected "if-present", "strict", or "off")`
+      );
+    }
+    this.verifyIntegrity = verifyIntegrity;
+    this.hasExplicitAllowlist = options.semanticHeaderAllowlist !== undefined;
+    this.semanticHeaderAllowlist = normalizeSemanticHeaderAllowlist(
+      options.semanticHeaderAllowlist
+    );
     this.requestNormalizers = options.requestNormalizers
       ? [...options.requestNormalizers]
       : [];
@@ -516,6 +563,16 @@ export class VCREngine implements VCRController {
     this.loadFromDisk();
   }
 
+  getProfile(): VCRProfile {
+    return this.profile;
+  }
+
+  private fingerprintOptions(): FingerprintOptions | undefined {
+    return this.semanticHeaderAllowlist.length > 0
+      ? { semanticHeaderAllowlist: this.semanticHeaderAllowlist }
+      : undefined;
+  }
+
   private loadFromDisk(): void {
     if (!existsSync(this.cassettePath)) {
       this.fileExistedOnLoad = false;
@@ -537,10 +594,61 @@ export class VCREngine implements VCRController {
     const parsed: unknown = JSON.parse(rawText);
     const validated = validateCassetteV1(parsed);
     if (!validated.valid) {
-      throw new Error(
-        `Invalid cassette file "${this.cassettePath}": ${validated.errors.join("; ")}`
+      throw new InvalidCassetteError(
+        `Invalid cassette file "${scrubText(this.cassettePath)}": ${validated.errors.join("; ")}`
       );
     }
+
+    const rawMatchingAllowlist = validated.data.matching?.semanticHeaderAllowlist;
+    if (rawMatchingAllowlist !== undefined) {
+      let loadedAllowlist: string[];
+      try {
+        loadedAllowlist = normalizeSemanticHeaderAllowlist(rawMatchingAllowlist);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new InvalidCassetteError(
+          `Invalid cassette file "${scrubText(this.cassettePath)}": ${scrubText(msg)}`
+        );
+      }
+      if (!this.hasExplicitAllowlist && loadedAllowlist.length > 0) {
+        this.semanticHeaderAllowlist = loadedAllowlist;
+      }
+    }
+
+    if (this.verifyIntegrity !== "off") {
+      const rawIntegrity = (parsed as Record<string, unknown>).integrity;
+      if (rawIntegrity !== undefined) {
+        const intObj =
+          typeof rawIntegrity === "object" &&
+          rawIntegrity !== null &&
+          !Array.isArray(rawIntegrity)
+            ? (rawIntegrity as Record<string, unknown>)
+            : null;
+        const alg = intObj?.algorithm;
+        const digest = intObj?.digest;
+        if (
+          !intObj ||
+          alg !== "sha256" ||
+          typeof digest !== "string" ||
+          !/^[0-9a-f]{64}$/.test(digest)
+        ) {
+          throw new InvalidCassetteError(
+            `Invalid cassette file "${scrubText(this.cassettePath)}": integrity must be an object with algorithm "sha256" and 64-char hex digest`
+          );
+        }
+        const expectedDigest = computeCassetteIntegrityDigest(validated.data);
+        if (digest !== expectedDigest) {
+          throw new InvalidCassetteError(
+            `Invalid cassette file "${scrubText(this.cassettePath)}": Cassette integrity digest mismatch (cassette content may have been tampered)`
+          );
+        }
+      } else if (this.verifyIntegrity === "strict") {
+        throw new InvalidCassetteError(
+          `Invalid cassette file "${scrubText(this.cassettePath)}": Cassette missing required integrity.digest in strict verification mode`
+        );
+      }
+    }
+
     this.fileExistedOnLoad = true;
     this.loadedCassette = validated.data;
     this.recorded = validated.data.interactions;
@@ -594,7 +702,8 @@ export class VCREngine implements VCRController {
       fingerprint: computeFingerprintFromScrubbed(
         recordedItem.kind,
         recordedItem.provider,
-        normalized
+        normalized,
+        this.fingerprintOptions()
       ),
     };
   }
@@ -824,7 +933,8 @@ export class VCREngine implements VCRController {
       provider,
       VCREngine.normalizePreScrubValue(
         normalizedPreScrub
-      ) as CassetteInteractionRequestV1
+      ) as CassetteInteractionRequestV1,
+      this.fingerprintOptions()
     );
     return createHash("sha256")
       .update(canonicalJson(rawEnvelope), "utf8")
@@ -899,16 +1009,23 @@ export class VCREngine implements VCRController {
       input.provider,
       scrubbedReq.value
     );
+    const fpOpts = this.fingerprintOptions();
     const fingerprint =
       this.requestNormalizers.length > 0
-        ? computeFingerprintFromScrubbed(input.kind, input.provider, effectiveReq)
+        ? computeFingerprintFromScrubbed(
+            input.kind,
+            input.provider,
+            effectiveReq,
+            fpOpts
+          )
         : this.scrubEnabled
           ? computeFingerprintFromScrubbed(
               input.kind,
               input.provider,
-              scrubbedReq.value
+              scrubbedReq.value,
+              fpOpts
             )
-          : computeFingerprint(input.kind, input.provider, input.request);
+          : computeFingerprint(input.kind, input.provider, input.request, fpOpts);
 
     if (this.isRecordingEffectiveMode()) {
       const start = performance.now();
@@ -1004,7 +1121,8 @@ export class VCREngine implements VCRController {
               actual: buildFingerprintEnvelopeFromScrubbed(
                 input.kind,
                 input.provider,
-                effectiveReq
+                effectiveReq,
+                fpOpts
               ),
             },
           ],
@@ -1026,24 +1144,28 @@ export class VCREngine implements VCRController {
             ? buildFingerprintEnvelopeFromScrubbed(
                 recordedItem.kind,
                 recordedItem.provider,
-                expectedComp.request
+                expectedComp.request,
+                fpOpts
               )
             : buildFingerprintEnvelope(
                 recordedItem.kind,
                 recordedItem.provider,
-                expectedComp.request
+                expectedComp.request,
+                fpOpts
               );
         const actualEnv =
           this.requestNormalizers.length > 0
             ? buildFingerprintEnvelopeFromScrubbed(
                 input.kind,
                 input.provider,
-                effectiveReq
+                effectiveReq,
+                fpOpts
               )
             : buildFingerprintEnvelope(
                 input.kind,
                 input.provider,
-                input.request
+                input.request,
+                fpOpts
               );
         const diffs = diffValues(expectedEnv, actualEnv);
         if (diffs.length === 0) {
@@ -1116,9 +1238,15 @@ export class VCREngine implements VCRController {
           ? buildFingerprintEnvelopeFromScrubbed(
               input.kind,
               input.provider,
-              effectiveReq
+              effectiveReq,
+              fpOpts
             )
-          : buildFingerprintEnvelope(input.kind, input.provider, input.request)
+          : buildFingerprintEnvelope(
+              input.kind,
+              input.provider,
+              input.request,
+              fpOpts
+            )
       );
       const unconsumedIndices: number[] = [];
       let hasSameKind = false;
@@ -1147,9 +1275,15 @@ export class VCREngine implements VCRController {
             ? buildFingerprintEnvelopeFromScrubbed(
                 item.kind,
                 item.provider,
-                comp.request
+                comp.request,
+                fpOpts
               )
-            : buildFingerprintEnvelope(item.kind, item.provider, comp.request)
+            : buildFingerprintEnvelope(
+                item.kind,
+                item.provider,
+                comp.request,
+                fpOpts
+              )
         );
         const { exactMatches, keyMatches } = fieldOverlapScore(
           itemEnv,
@@ -1313,7 +1447,7 @@ export class VCREngine implements VCRController {
       }
     }
 
-    return {
+    const baseCassette: CassetteV1 = {
       schemaVersion: "evalvcr.cassette.v1",
       id: this.loadedCassette?.id ?? randomUUID(),
       name: cassetteName,
@@ -1329,8 +1463,28 @@ export class VCREngine implements VCRController {
         redactedCount,
         rulesApplied,
       },
+      ...(this.semanticHeaderAllowlist.length > 0
+        ? {
+            matching: {
+              semanticHeaderAllowlist: [...this.semanticHeaderAllowlist],
+            },
+          }
+        : {}),
       ...(cassetteMetadata !== undefined ? { metadata: cassetteMetadata } : {}),
       interactions,
+    };
+    let digestSource: CassetteV1 = baseCassette;
+    try {
+      digestSource = JSON.parse(JSON.stringify(baseCassette)) as CassetteV1;
+    } catch {
+      digestSource = baseCassette;
+    }
+    return {
+      ...baseCassette,
+      integrity: {
+        algorithm: "sha256",
+        digest: computeCassetteIntegrityDigest(digestSource),
+      },
     };
   }
 

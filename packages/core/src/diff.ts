@@ -4,7 +4,12 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic Cassette v1 and Report v1 diff & formatters
 
 import { diffValues } from "./cassette.js";
-import { buildFingerprintEnvelope, canonicalJson } from "./schemas.js";
+import {
+  buildFingerprintEnvelope,
+  canonicalJson,
+  normalizeSemanticHeaderAllowlist,
+  type FingerprintOptions,
+} from "./schemas.js";
 import { scrubText, scrubValue } from "./scrub.js";
 import type {
   CassetteInteractionResponseV1,
@@ -167,17 +172,21 @@ function comparePair(
   seq: number,
   expected: CassetteInteractionV1,
   actual: CassetteInteractionV1,
-  ignoreResponse: boolean
+  ignoreResponse: boolean,
+  expectedFpOpts?: FingerprintOptions,
+  actualFpOpts?: FingerprintOptions
 ): CassetteDiffEntry {
   const expectedEnv = buildFingerprintEnvelope(
     expected.kind,
     expected.provider,
-    expected.request
+    expected.request,
+    expectedFpOpts
   );
   const actualEnv = buildFingerprintEnvelope(
     actual.kind,
     actual.provider,
-    actual.request
+    actual.request,
+    actualFpOpts
   );
   const envDiffs = normalizeDiffItems(diffValues(expectedEnv, actualEnv));
   const responseDiffs = ignoreResponse
@@ -225,6 +234,20 @@ export function diffCassettes(
   options: DiffCassettesOptions = {}
 ): CassetteDiffReport {
   const ignoreResponse = options.ignoreResponse === true;
+  const baselineAllowlist = normalizeSemanticHeaderAllowlist(
+    baseline.matching?.semanticHeaderAllowlist
+  );
+  const actualAllowlist = normalizeSemanticHeaderAllowlist(
+    actual.matching?.semanticHeaderAllowlist
+  );
+  const baselineFpOpts: FingerprintOptions | undefined =
+    baselineAllowlist.length > 0
+      ? { semanticHeaderAllowlist: baselineAllowlist }
+      : undefined;
+  const actualFpOpts: FingerprintOptions | undefined =
+    actualAllowlist.length > 0
+      ? { semanticHeaderAllowlist: actualAllowlist }
+      : undefined;
   const maxLen = Math.max(
     baseline.interactions.length,
     actual.interactions.length
@@ -243,7 +266,12 @@ export function diffCassettes(
 
     if (exp && !act) {
       missingCount += 1;
-      const expectedEnv = buildFingerprintEnvelope(exp.kind, exp.provider, exp.request);
+      const expectedEnv = buildFingerprintEnvelope(
+        exp.kind,
+        exp.provider,
+        exp.request,
+        baselineFpOpts
+      );
       const entry: CassetteDiffEntry = {
         seq: i,
         status: "missing",
@@ -265,7 +293,12 @@ export function diffCassettes(
 
     if (!exp && act) {
       extraCount += 1;
-      const actualEnv = buildFingerprintEnvelope(act.kind, act.provider, act.request);
+      const actualEnv = buildFingerprintEnvelope(
+        act.kind,
+        act.provider,
+        act.request,
+        actualFpOpts
+      );
       const entry: CassetteDiffEntry = {
         seq: i,
         status: "extra",
@@ -286,7 +319,14 @@ export function diffCassettes(
     }
 
     if (exp && act) {
-      const entry = comparePair(i, exp, act, ignoreResponse);
+      const entry = comparePair(
+        i,
+        exp,
+        act,
+        ignoreResponse,
+        baselineFpOpts,
+        actualFpOpts
+      );
       if (entry.status === "match") {
         matchedCount += 1;
       } else {

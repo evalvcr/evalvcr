@@ -17,6 +17,8 @@ from evalvcr._version import __version__
 from evalvcr.cassette import (
     _HEX64_RE,
     compute_cassette_integrity_digest,
+    fingerprint_from_scrubbed,
+    normalize_semantic_header_allowlist,
     validate_cassette_v1,
     validate_report_v1,
 )
@@ -280,6 +282,20 @@ def verify_artifact_file(
                 issues.append(
                     "Cassette scrubbing is disabled (scrubbing.enabled is false); run 'evalvcr scrub <path> --write'"
                 )
+            allowlist: list[str] = []
+            raw_matching = validated.data.get("matching")
+            if (
+                isinstance(raw_matching, dict)
+                and raw_matching.get("semanticHeaderAllowlist") is not None
+            ):
+                try:
+                    allowlist = normalize_semantic_header_allowlist(
+                        raw_matching.get("semanticHeaderAllowlist")
+                    )
+                except ValueError as exc:
+                    issues.append(
+                        scrub_text(f"Invalid matching.semanticHeaderAllowlist: {exc}")
+                    )
             scrubbed, delta = scrub_cassette_detailed(validated.data)
             if delta > 0:
                 issues.append(
@@ -296,7 +312,19 @@ def verify_artifact_file(
                             f"interactions[{idx}].seq ({seq_val}) must be strictly monotonic (previous seq={prev_seq})"
                         )
                     prev_seq = seq_val
-                if scrub_item.get("fingerprint") != orig_item.get("fingerprint"):
+                expected_fp = (
+                    fingerprint_from_scrubbed(
+                        str(orig_item.get("kind") or ""),
+                        str(orig_item.get("provider") or ""),
+                        scrub_item.get("request")
+                        if isinstance(scrub_item.get("request"), dict)
+                        else {},
+                        allowlist,
+                    )
+                    if allowlist
+                    else scrub_item.get("fingerprint")
+                )
+                if expected_fp != orig_item.get("fingerprint"):
                     issues.append(
                         f"interactions[{idx}].fingerprint does not match canonical request envelope; run 'evalvcr scrub <path> --write'"
                     )

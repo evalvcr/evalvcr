@@ -10,7 +10,12 @@ import json
 import math
 from typing import Any
 
-from evalvcr.cassette import build_fingerprint_envelope, canonical_json, diff_values
+from evalvcr.cassette import (
+    build_fingerprint_envelope,
+    canonical_json,
+    diff_values,
+    normalize_semantic_header_allowlist,
+)
 from evalvcr.scrub import scrub_text, scrub_value
 
 
@@ -83,18 +88,36 @@ def _summarize_tools(before: dict[str, Any], after: dict[str, Any]) -> str | Non
     return "Tools " + "; ".join(changes) if changes else None
 
 
+def _extract_cassette_allowlist(cassette: dict[str, Any]) -> list[str]:
+    raw_matching = cassette.get("matching")
+    raw_allowlist = (
+        raw_matching.get("semanticHeaderAllowlist")
+        if isinstance(raw_matching, dict)
+        else None
+    )
+    return normalize_semantic_header_allowlist(raw_allowlist)
+
+
 def _compare_pair(
     seq: int,
     expected: dict[str, Any],
     actual: dict[str, Any],
     *,
     ignore_response: bool,
+    expected_allowlist: list[str] | None = None,
+    actual_allowlist: list[str] | None = None,
 ) -> dict[str, Any]:
     expected_env = build_fingerprint_envelope(
-        expected["kind"], expected["provider"], expected["request"]
+        expected["kind"],
+        expected["provider"],
+        expected["request"],
+        expected_allowlist,
     )
     actual_env = build_fingerprint_envelope(
-        actual["kind"], actual["provider"], actual["request"]
+        actual["kind"],
+        actual["provider"],
+        actual["request"],
+        actual_allowlist,
     )
     env_diffs = diff_values(expected_env, actual_env)
     response_diffs = (
@@ -142,6 +165,8 @@ def diff_cassettes(
     *,
     ignore_response: bool = False,
 ) -> dict[str, Any]:
+    baseline_allowlist = _extract_cassette_allowlist(baseline)
+    actual_allowlist = _extract_cassette_allowlist(actual)
     base_interactions: list[dict[str, Any]] = list(baseline.get("interactions", []))
     act_interactions: list[dict[str, Any]] = list(actual.get("interactions", []))
     max_len = max(len(base_interactions), len(act_interactions))
@@ -160,7 +185,7 @@ def diff_cassettes(
         if exp is not None and act is None:
             missing_count += 1
             expected_env = build_fingerprint_envelope(
-                exp["kind"], exp["provider"], exp["request"]
+                exp["kind"], exp["provider"], exp["request"], baseline_allowlist
             )
             entry: dict[str, Any] = {
                 "seq": idx,
@@ -183,7 +208,7 @@ def diff_cassettes(
         if exp is None and act is not None:
             extra_count += 1
             actual_env = build_fingerprint_envelope(
-                act["kind"], act["provider"], act["request"]
+                act["kind"], act["provider"], act["request"], actual_allowlist
             )
             entry = {
                 "seq": idx,
@@ -204,7 +229,14 @@ def diff_cassettes(
             continue
 
         if exp is not None and act is not None:
-            entry = _compare_pair(idx, exp, act, ignore_response=ignore_response)
+            entry = _compare_pair(
+                idx,
+                exp,
+                act,
+                ignore_response=ignore_response,
+                expected_allowlist=baseline_allowlist,
+                actual_allowlist=actual_allowlist,
+            )
             if entry["status"] == "match":
                 matched_count += 1
             else:

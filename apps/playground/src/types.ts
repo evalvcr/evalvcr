@@ -129,6 +129,9 @@ export interface CassetteV1 {
   updatedAt: string;
   runtime: CassetteRuntimeInfo;
   scrubbing: CassetteScrubbingInfo;
+  matching?: {
+    semanticHeaderAllowlist?: string[];
+  };
   metadata?: Record<string, unknown>;
   interactions: CassetteInteractionV1[];
 }

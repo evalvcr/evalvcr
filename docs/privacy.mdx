@@ -68,6 +68,12 @@ safe = scrub_text(
 )
 ```
 
+### VCR Profiles, Semantic Header Allowlists, and Integrity Boundaries
+
+- **Strict profile and scrub-collision safety:** Setting `profile: "strict"` (TypeScript `VCREngine` / `withVCR`; Python `CassetteVCR` / `with_vcr`) defaults `onScrubCollision` / `on_scrub_collision` to `"error"` and `verifyIntegrity` / `verify_integrity` to `"strict"`. Distinct pre-scrub requests that collapse to the same post-scrub fingerprint raise `CassetteScrubCollisionError` during recording. Never disable scrubbing (`scrub: false` / `scrub=False`) to avoid collisions; disambiguate requests with non-sensitive fields or separate cassettes instead.
+- **Sensitive headers blocked from semantic fingerprinting:** Opt-in `semanticHeaderAllowlist` (Python: `semantic_header_allowlist`) lets non-sensitive headers (such as `accept-language` or `x-tenant-mode`) participate in request fingerprinting and persists the normalized allowlist in `matching.semanticHeaderAllowlist`. Sensitive authentication, cookie, and API-key headers (any entry in `SENSITIVE_HEADER_NAMES` or matching `isSensitiveFieldKey` / `is_sensitive_field_key`, including `authorization`, `cookie`, `set-cookie`, `x-api-key`, `proxy-authorization`, and `x-auth-token`) are rejected immediately (`Error` in TypeScript, `ValueError` in Python).
+- **Cassette integrity threat model:** Saved cassettes automatically include an unkeyed SHA-256 `integrity.digest` that is verified on load (`"if-present"` by default in `"standard"` profile, `"strict"` in `"strict"` profile). Unkeyed SHA-256 detects accidental file corruption and single-field edits, not a full-file rewrite by an adversary who can also recompute the digest. Pair committed cassettes with Git commit signing, protected branches, or CI artifact attestation when tamper-resistant provenance is required.
+
 ### Coverage Limits
 
 Pattern- and key-name-based scrubbing reduces accidental leaks but cannot guarantee 100% detection of every secret format. Free-form prose passwords without recognizable delimiters, custom proprietary token prefixes, obfuscated/base64-encoded secrets, binary blobs, and non-US national identifiers may not match built-in rules. Use dedicated secret managers, avoid placing production credentials in test fixtures, and run `evalvcr scrub --check` or `evalvcr verify` in CI before committing cassettes or sharing reports.

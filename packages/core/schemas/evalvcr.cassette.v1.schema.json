@@ -30,6 +30,15 @@
         "rulesApplied": { "type": "array" }
       }
     },
+    "matching": {
+      "type": "object",
+      "properties": {
+        "semanticHeaderAllowlist": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "interactions": { "type": "array", "items": { "$ref": "#/$defs/interaction" } }
   },
   "$defs": {
@@ -74,6 +83,23 @@
           }
         },
         "metadata": { "type": "object" },
+        "matching": {
+          "type": "object",
+          "properties": {
+            "semanticHeaderAllowlist": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "integrity": {
+          "type": "object",
+          "required": ["algorithm", "digest"],
+          "properties": {
+            "algorithm": { "const": "sha256" },
+            "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 }
+          }
+        },
         "interactions": { "type": "array", "items": { "$ref": "#/$defs/interactionDetails" } }
       }
     },

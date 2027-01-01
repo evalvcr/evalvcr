@@ -4,7 +4,11 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | JCS canonical JSON, SHA-256 fingerprint, schema validators
 
 import { createHash } from "node:crypto";
-import { scrubValue } from "./scrub.js";
+import {
+  isSensitiveFieldKey,
+  scrubValue,
+  SENSITIVE_HEADER_NAMES,
+} from "./scrub.js";
 import type {
   CassetteInteractionRequestV1,
   CassetteV1,
@@ -169,11 +173,87 @@ function collectNonFinite(root: unknown, errors: string[]): void {
   }
 }
 
+export interface FingerprintOptions {
+  semanticHeaderAllowlist?: readonly string[];
+}
+
+export function normalizeSemanticHeaderAllowlist(
+  allowlist?: readonly string[]
+): string[] {
+  if (!allowlist || allowlist.length === 0) {
+    return [];
+  }
+  const unique = new Set<string>();
+  for (const raw of allowlist) {
+    if (typeof raw !== "string") {
+      throw new TypeError("semanticHeaderAllowlist entries must be strings");
+    }
+    const normalized = raw.trim().toLowerCase();
+    if (!normalized) {
+      continue;
+    }
+    if (SENSITIVE_HEADER_NAMES.has(normalized) || isSensitiveFieldKey(normalized)) {
+      throw new Error(
+        `Sensitive header "${normalized}" cannot be included in semanticHeaderAllowlist`
+      );
+    }
+    unique.add(normalized);
+  }
+  return Array.from(unique).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function extractSemanticHeaders(
+  headers: unknown,
+  allowlist: readonly string[]
+): Record<string, unknown> | undefined {
+  if (allowlist.length === 0 || !headers || typeof headers !== "object") {
+    return undefined;
+  }
+  const lowerMap = new Map<string, unknown>();
+  if (typeof Headers !== "undefined" && headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      lowerMap.set(key.toLowerCase(), value);
+    });
+  } else if (!Array.isArray(headers)) {
+    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+      if (value === undefined || value === null) continue;
+      lowerMap.set(key.toLowerCase(), value);
+    }
+  } else {
+    return undefined;
+  }
+
+  const matched: Record<string, unknown> = {};
+  let count = 0;
+  for (const name of allowlist) {
+    if (lowerMap.has(name)) {
+      const val = lowerMap.get(name);
+      if (name === "__proto__") {
+        Object.defineProperty(matched, name, {
+          value: val,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        matched[name] = val;
+      }
+      count += 1;
+    }
+  }
+  return count > 0 ? matched : undefined;
+}
+
 export function buildFingerprintEnvelopeFromScrubbed(
   kind: InteractionKind,
   provider: string,
-  scrubbedReq: CassetteInteractionRequestV1
+  scrubbedReq: CassetteInteractionRequestV1,
+  options?: FingerprintOptions
 ): Record<string, unknown> {
+  const allowlist = normalizeSemanticHeaderAllowlist(
+    options?.semanticHeaderAllowlist
+  );
+  const semanticHeaders = extractSemanticHeaders(scrubbedReq.headers, allowlist);
   return {
     kind,
     provider,
@@ -195,32 +275,46 @@ export function buildFingerprintEnvelopeFromScrubbed(
           operation: scrubbedReq.sdk.operation ?? null,
         }
       : null,
+    ...(semanticHeaders !== undefined ? { headers: semanticHeaders } : {}),
   };
 }
 
 export function buildFingerprintEnvelope(
   kind: InteractionKind,
   provider: string,
-  request: CassetteInteractionRequestV1
+  request: CassetteInteractionRequestV1,
+  options?: FingerprintOptions
 ): Record<string, unknown> {
-  return buildFingerprintEnvelopeFromScrubbed(kind, provider, scrubValue(request));
+  return buildFingerprintEnvelopeFromScrubbed(
+    kind,
+    provider,
+    scrubValue(request),
+    options
+  );
 }
 
 export function computeFingerprintFromScrubbed(
   kind: InteractionKind,
   provider: string,
-  scrubbedReq: CassetteInteractionRequestV1
+  scrubbedReq: CassetteInteractionRequestV1,
+  options?: FingerprintOptions
 ): string {
-  const envelope = buildFingerprintEnvelopeFromScrubbed(kind, provider, scrubbedReq);
+  const envelope = buildFingerprintEnvelopeFromScrubbed(
+    kind,
+    provider,
+    scrubbedReq,
+    options
+  );
   return createHash("sha256").update(canonicalJson(envelope), "utf8").digest("hex");
 }
 
 export function computeFingerprint(
   kind: InteractionKind,
   provider: string,
-  request: CassetteInteractionRequestV1
+  request: CassetteInteractionRequestV1,
+  options?: FingerprintOptions
 ): string {
-  const envelope = buildFingerprintEnvelope(kind, provider, request);
+  const envelope = buildFingerprintEnvelope(kind, provider, request, options);
   const serialized = canonicalJson(envelope);
   return createHash("sha256").update(serialized, "utf8").digest("hex");
 }
@@ -282,6 +376,22 @@ export function validateCassetteV1(input: unknown): ValidationResult<CassetteV1>
     }
     if (!Array.isArray(input.scrubbing.rulesApplied)) {
       errors.push("scrubbing.rulesApplied must be an array");
+    }
+  }
+  if (input.matching !== undefined) {
+    if (!isRecord(input.matching)) {
+      errors.push("matching must be an object");
+    } else if (input.matching.semanticHeaderAllowlist !== undefined) {
+      if (
+        !Array.isArray(input.matching.semanticHeaderAllowlist) ||
+        input.matching.semanticHeaderAllowlist.some(
+          (header) => typeof header !== "string" || header.trim().length === 0
+        )
+      ) {
+        errors.push(
+          "matching.semanticHeaderAllowlist must be an array of non-empty strings"
+        );
+      }
     }
   }
   if (!Array.isArray(input.interactions)) {
