@@ -14,7 +14,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass, field, is_dataclass, fields
-from typing import Any, Callable
+from typing import Any, Callable, Literal, TypedDict
 from urllib.parse import urlsplit
 
 from evalvcr.cassette import canonical_json
@@ -713,111 +713,668 @@ def _normalize_tool_args(args: Any) -> Any:
     return _parse_json_object_string(args)
 
 
-def _tool_call_from_record(item: dict[str, Any]) -> dict[str, Any] | None:
+ParsedToolEventStatus = Literal["parsed", "no_tool_calls", "unsupported", "malformed"]
+ToolEventFormat = Literal[
+    "evalvcr",
+    "openai-chat",
+    "openai-responses",
+    "anthropic",
+    "gemini",
+    "vercel-ai",
+    "mcp",
+    "traces",
+    "text",
+    "empty",
+    "unknown",
+]
+
+
+class _ExtractedToolCallRequired(TypedDict):
+    name: str
+
+
+class ExtractedToolCall(_ExtractedToolCallRequired, total=False):
+    args: Any
+    rawArguments: str
+    callId: str
+
+
+class _ParsedToolEventsRequired(TypedDict):
+    status: ParsedToolEventStatus
+    format: ToolEventFormat
+    calls: list[ExtractedToolCall]
+    malformedCount: int
+
+
+class ParsedToolEvents(_ParsedToolEventsRequired, total=False):
+    reason: str
+
+
+_NON_TOOL_METADATA_KEYS: frozenset[str] = frozenset(
+    {
+        "text",
+        "content",
+        "usage",
+        "model",
+        "id",
+        "object",
+        "created",
+        "created_at",
+        "finishReason",
+        "finish_reason",
+        "stop_reason",
+        "stop_sequence",
+        "status",
+        "durationMs",
+        "metadata",
+        "role",
+        "refusal",
+        "system_fingerprint",
+        "service_tier",
+        "response_id",
+        "modelVersion",
+        "usageMetadata",
+        "warnings",
+        "providerMetadata",
+        "experimental_providerMetadata",
+        "sources",
+        "reasoning",
+        "reasoningText",
+        "files",
+        "toolResults",
+        "toolOrder",
+    }
+)
+_OPENAI_RESPONSES_TOOL_TYPES: frozenset[str] = frozenset(
+    {"function_call", "mcp_call", "custom_tool_call", "tool_call"}
+)
+_OPENAI_RESPONSES_NON_TOOL_TYPES: frozenset[str] = frozenset(
+    {
+        "message",
+        "reasoning",
+        "refusal",
+        "item_reference",
+        "function_call_output",
+        "mcp_list_tools",
+        "output_text",
+    }
+)
+_ANTHROPIC_TOOL_TYPES: frozenset[str] = frozenset(
+    {"tool_use", "server_tool_use", "mcp_tool_use", "tool-call"}
+)
+_VERCEL_TOOL_PART_TYPES: frozenset[str] = frozenset(
+    {"tool-call", "tool_use", "server_tool_use", "mcp_tool_use"}
+)
+_MCP_DISCOVERY_METHODS: frozenset[str] = frozenset(
+    {
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "resources/list",
+        "resources/read",
+        "resources/templates/list",
+        "prompts/list",
+        "prompts/get",
+        "ping",
+    }
+)
+
+
+def _first_present(rec: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in rec and rec[key] is not None:
+            return rec[key]
+    return None
+
+
+def _parse_tool_call_record(item: dict[str, Any]) -> ExtractedToolCall | None:
     fn = item.get("function")
-    fn_rec = fn if isinstance(fn, dict) else {}
-    tool_name = str(item.get("name") or item.get("toolName") or fn_rec.get("name") or "")
-    if not tool_name:
+    fn_rec = fn if isinstance(fn, dict) else None
+    custom = item.get("custom")
+    custom_rec = custom if isinstance(custom, dict) else None
+    gemini_raw = item.get("functionCall") if isinstance(item.get("functionCall"), dict) else item.get("function_call")
+    gemini_rec = gemini_raw if isinstance(gemini_raw, dict) else None
+
+    if (
+        "function" in item
+        and item["function"] is not None
+        and fn_rec is None
+        and item.get("name") is None
+        and item.get("toolName") is None
+    ):
         return None
-    entry: dict[str, Any] = {"name": tool_name}
-    if isinstance(fn, dict) and "arguments" in fn:
-        entry["args"] = _parse_openai_arguments(fn.get("arguments"))
-        if isinstance(fn.get("arguments"), str):
-            entry["rawArguments"] = fn.get("arguments")
+
+    raw_name = _first_present(item, "name", "toolName")
+    if raw_name is None and fn_rec is not None:
+        raw_name = fn_rec.get("name")
+    if raw_name is None and custom_rec is not None:
+        raw_name = custom_rec.get("name")
+    if raw_name is None and gemini_rec is not None:
+        raw_name = gemini_rec.get("name")
+    if not isinstance(raw_name, str) or not raw_name:
+        return None
+
+    entry: ExtractedToolCall = {"name": raw_name}
+    raw_call_id = _first_present(item, "call_id", "callId", "toolCallId", "tool_call_id", "id")
+    if isinstance(raw_call_id, str) and raw_call_id:
+        entry["callId"] = raw_call_id
+
+    if fn_rec is not None and "arguments" in fn_rec:
+        entry["args"] = _parse_openai_arguments(fn_rec["arguments"])
+        if isinstance(fn_rec["arguments"], str):
+            entry["rawArguments"] = fn_rec["arguments"]
+    elif custom_rec is not None and "input" in custom_rec and custom_rec["input"] is not None:
+        entry["args"] = _parse_json_object_string(custom_rec["input"])
+        if isinstance(custom_rec["input"], str):
+            entry["rawArguments"] = custom_rec["input"]
+    elif gemini_rec is not None and "args" in gemini_rec and gemini_rec["args"] is not None:
+        entry["args"] = _parse_json_object_string(gemini_rec["args"])
     elif "args" in item and item["args"] is not None:
         entry["args"] = _parse_json_object_string(item["args"])
     elif "arguments" in item and item["arguments"] is not None:
         entry["args"] = _parse_openai_arguments(item["arguments"])
-        if isinstance(item.get("arguments"), str):
+        if isinstance(item["arguments"], str):
             entry["rawArguments"] = item["arguments"]
     elif "input" in item:
         entry["args"] = _parse_json_object_string(item["input"])
+        if isinstance(item["input"], str):
+            entry["rawArguments"] = item["input"]
     return entry
 
 
-def _tool_call_items(source: Any) -> list[Any]:
-    if isinstance(source, list):
-        return source
-    if isinstance(source, dict):
-        for key in ("toolCalls", "tool_calls"):
-            if isinstance(source.get(key), list):
-                return source[key]
-    return []
+def _make_parsed_events(
+    status: ParsedToolEventStatus,
+    fmt: ToolEventFormat,
+    calls: list[ExtractedToolCall],
+    malformed_count: int = 0,
+    reason: str | None = None,
+) -> ParsedToolEvents:
+    result: ParsedToolEvents = {
+        "status": status,
+        "format": fmt,
+        "calls": calls,
+        "malformedCount": malformed_count,
+    }
+    if reason is not None:
+        result["reason"] = reason
+    return result
 
 
-def _extract_tool_calls(
-    source: Any,
-    traces: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    parsed: list[dict[str, Any]] = []
-    for item in _tool_call_items(source):
-        if isinstance(item, str) and item:
-            parsed.append({"name": item})
-        elif isinstance(item, dict):
-            entry = _tool_call_from_record(item)
-            if entry is not None:
-                parsed.append(entry)
-
-    if not parsed and isinstance(source, dict) and isinstance(source.get("content"), list):
-        for block in source["content"]:
-            if isinstance(block, dict) and block.get("type") == "tool_use":
-                entry = _tool_call_from_record(block)
-                if entry is not None:
-                    parsed.append(entry)
-    if parsed or not traces:
-        return parsed
-
-    calls: list[dict[str, Any]] = []
+def _parse_trace_tool_calls(traces: list[dict[str, Any]] | None) -> list[ExtractedToolCall]:
+    if not isinstance(traces, list):
+        return []
+    calls: list[ExtractedToolCall] = []
     for span in traces:
-        if not isinstance(span, dict) or span.get("kind") not in ("tool", "mcp"):
-            continue
-        attrs = span.get("attributes") if isinstance(span.get("attributes"), dict) else {}
-        merged = {**attrs, "name": attrs.get("toolName") or attrs.get("name") or span.get("name")}
-        entry = _tool_call_from_record(merged)
-        if entry is not None:
-            calls.append(entry)
-        elif span.get("name"):
-            calls.append({"name": str(span["name"])})
-    return calls
-
-
-def _read_tool_name(item: Any) -> str | None:
-    if isinstance(item, dict):
-        raw = item.get("name")
-        if raw is None:
-            raw = item.get("toolName")
-        if raw is None and isinstance(item.get("function"), dict):
-            raw = item["function"].get("name")
-    else:
-        raw = item
-    return raw if isinstance(raw, str) and raw else None
-
-
-def _extract_invoked_tool_names(ctx: ScorerInput) -> list[str]:
-    # Match the TypeScript tool policies without coercing names or parsing arguments.
-    names = [name for item in _tool_call_items(ctx.output) if (name := _read_tool_name(item))]
-    if not names and isinstance(ctx.output, dict) and isinstance(ctx.output.get("content"), list):
-        for block in ctx.output["content"]:
-            if isinstance(block, dict) and block.get("type") == "tool_use":
-                if name := _read_tool_name(block):
-                    names.append(name)
-    if names or not isinstance(ctx.traces, list):
-        return names
-    for span in ctx.traces:
         if not isinstance(span, dict) or span.get("kind") not in ("tool", "mcp"):
             continue
         attrs = span.get("attributes") if isinstance(span.get("attributes"), dict) else {}
         method = attrs.get("mcpMethod")
         if span["kind"] == "mcp" and isinstance(method, str) and method != "tools/call":
             continue
-        raw = attrs.get("toolName")
-        if raw is None:
-            raw = attrs.get("name")
-        if raw is None:
-            raw = span.get("name")
-        if isinstance(raw, str) and raw:
-            names.append(raw)
-    return names
+        raw_name = attrs.get("toolName")
+        if not (isinstance(raw_name, str) and raw_name):
+            raw_name = attrs.get("name")
+        if not (isinstance(raw_name, str) and raw_name):
+            raw_name = span.get("name")
+        if not isinstance(raw_name, str) or not raw_name:
+            continue
+        merged = {**attrs, "name": raw_name}
+        entry = _parse_tool_call_record(merged)
+        calls.append(entry if entry is not None else {"name": raw_name})
+    return calls
+
+
+def _with_trace_fallback(
+    fmt: ToolEventFormat,
+    traces: list[dict[str, Any]] | None,
+) -> ParsedToolEvents:
+    trace_calls = _parse_trace_tool_calls(traces)
+    if trace_calls:
+        return _make_parsed_events("parsed", "traces", trace_calls, 0)
+    return _make_parsed_events("no_tool_calls", fmt, [], 0)
+
+
+def _parse_tool_list_entries(
+    items: list[Any],
+    *,
+    allow_strings: bool = True,
+) -> tuple[list[ExtractedToolCall], int]:
+    calls: list[ExtractedToolCall] = []
+    malformed = 0
+    for item in items:
+        if allow_strings and isinstance(item, str):
+            if item:
+                calls.append({"name": item})
+            else:
+                malformed += 1
+        elif isinstance(item, dict):
+            entry = _parse_tool_call_record(item)
+            if entry is not None:
+                calls.append(entry)
+            else:
+                malformed += 1
+        else:
+            malformed += 1
+    return calls, malformed
+
+
+def _finalize_container_result(
+    fmt: ToolEventFormat,
+    calls: list[ExtractedToolCall],
+    malformed: int,
+    explicit_reason: str | None,
+    traces: list[dict[str, Any]] | None,
+) -> ParsedToolEvents:
+    default_reason = (
+        explicit_reason
+        if explicit_reason is not None
+        else f"Malformed tool event envelope: {malformed} invalid tool call entry(s) in {fmt}."
+    )
+    if calls:
+        return _make_parsed_events(
+            "parsed",
+            fmt,
+            calls,
+            malformed,
+            default_reason if malformed > 0 else None,
+        )
+    if malformed > 0:
+        return _make_parsed_events("malformed", fmt, [], malformed, default_reason)
+    return _with_trace_fallback(fmt, traces)
+
+
+def _parse_messages_list(
+    messages: Any,
+    calls: list[ExtractedToolCall],
+) -> tuple[int, str | None]:
+    if not isinstance(messages, list):
+        return 1, 'Malformed tool event envelope: "messages" must be an array.'
+    malformed = 0
+    explicit_reason: str | None = None
+    for msg in messages:
+        if not isinstance(msg, dict):
+            malformed += 1
+            continue
+        for key in ("tool_calls", "toolCalls"):
+            if key not in msg or msg[key] is None:
+                continue
+            if not isinstance(msg[key], list):
+                malformed += 1
+                if explicit_reason is None:
+                    explicit_reason = f'Malformed tool event envelope: "{key}" must be an array.'
+            else:
+                sub_calls, sub_bad = _parse_tool_list_entries(msg[key], allow_strings=False)
+                calls.extend(sub_calls)
+                malformed += sub_bad
+        content = msg.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    malformed += 1
+                    continue
+                if isinstance(part.get("type"), str) and part["type"] in _VERCEL_TOOL_PART_TYPES:
+                    entry = _parse_tool_call_record(part)
+                    if entry is not None:
+                        calls.append(entry)
+                    else:
+                        malformed += 1
+    return malformed, explicit_reason
+
+
+def _is_openai_responses_envelope(rec: dict[str, Any]) -> bool:
+    if rec.get("object") == "response":
+        return True
+    if "output" not in rec or not isinstance(rec["output"], list):
+        return False
+    if len(rec["output"]) == 0:
+        return True
+    return any(isinstance(item, dict) and isinstance(item.get("type"), str) for item in rec["output"])
+
+
+def parse_tool_events(
+    source: Any,
+    traces: list[dict[str, Any]] | None = None,
+) -> ParsedToolEvents:
+    if source is None:
+        return _with_trace_fallback("empty", traces)
+    if isinstance(source, str):
+        return _with_trace_fallback("text", traces)
+    if isinstance(source, list):
+        if not source:
+            return _with_trace_fallback("evalvcr", traces)
+        calls, malformed = _parse_tool_list_entries(source, allow_strings=True)
+        return _finalize_container_result("evalvcr", calls, malformed, None, traces)
+    if not isinstance(source, dict):
+        trace_calls = _parse_trace_tool_calls(traces)
+        if trace_calls:
+            return _make_parsed_events("parsed", "traces", trace_calls, 0)
+        return _make_parsed_events(
+            "unsupported",
+            "unknown",
+            [],
+            0,
+            "Unsupported tool event envelope: unrecognized output shape.",
+        )
+
+    if not source:
+        return _with_trace_fallback("empty", traces)
+
+    # 1. OpenAI Chat Completions
+    if "choices" in source:
+        choices = source["choices"]
+        if not isinstance(choices, list):
+            return _make_parsed_events(
+                "malformed",
+                "openai-chat",
+                [],
+                1,
+                'Malformed tool event envelope: "choices" must be an array.',
+            )
+        calls: list[ExtractedToolCall] = []
+        malformed = 0
+        explicit_reason: str | None = None
+        for choice in choices:
+            if not isinstance(choice, dict):
+                malformed += 1
+                continue
+            for container_key in ("message", "delta"):
+                container = choice.get(container_key)
+                if container is None:
+                    continue
+                if not isinstance(container, dict):
+                    malformed += 1
+                    continue
+                for list_key in ("tool_calls", "toolCalls"):
+                    if list_key not in container or container[list_key] is None:
+                        continue
+                    raw_list = container[list_key]
+                    if not isinstance(raw_list, list):
+                        malformed += 1
+                        if explicit_reason is None:
+                            explicit_reason = f'Malformed tool event envelope: "{list_key}" must be an array.'
+                    else:
+                        sub_calls, sub_bad = _parse_tool_list_entries(raw_list, allow_strings=False)
+                        calls.extend(sub_calls)
+                        malformed += sub_bad
+                if "function_call" in container and container["function_call"] is not None:
+                    fc = container["function_call"]
+                    if not isinstance(fc, dict):
+                        malformed += 1
+                        if explicit_reason is None:
+                            explicit_reason = 'Malformed tool event envelope: "function_call" must be an object.'
+                    else:
+                        entry = _parse_tool_call_record(fc)
+                        if entry is not None:
+                            calls.append(entry)
+                        else:
+                            malformed += 1
+        return _finalize_container_result("openai-chat", calls, malformed, explicit_reason, traces)
+
+    # 2. Google Gemini
+    if "candidates" in source or "functionCalls" in source or "function_calls" in source:
+        calls = []
+        malformed = 0
+        explicit_reason = None
+        if "candidates" in source and source["candidates"] is not None:
+            if not isinstance(source["candidates"], list):
+                malformed += 1
+                explicit_reason = 'Malformed tool event envelope: "candidates" must be an array.'
+            else:
+                for cand in source["candidates"]:
+                    if not isinstance(cand, dict):
+                        malformed += 1
+                        continue
+                    content = cand.get("content")
+                    if content is None:
+                        continue
+                    if not isinstance(content, dict):
+                        malformed += 1
+                        continue
+                    parts = content.get("parts")
+                    if parts is None:
+                        continue
+                    if not isinstance(parts, list):
+                        malformed += 1
+                        if explicit_reason is None:
+                            explicit_reason = 'Malformed tool event envelope: "parts" must be an array.'
+                        continue
+                    for part in parts:
+                        if not isinstance(part, dict):
+                            malformed += 1
+                            continue
+                        if "functionCall" in part or "function_call" in part:
+                            fc = part["functionCall"] if "functionCall" in part else part["function_call"]
+                            if fc is None:
+                                continue
+                            if not isinstance(fc, dict):
+                                malformed += 1
+                            else:
+                                entry = _parse_tool_call_record(fc)
+                                if entry is not None:
+                                    calls.append(entry)
+                                else:
+                                    malformed += 1
+        for key in ("functionCalls", "function_calls"):
+            if key not in source or source[key] is None:
+                continue
+            if not isinstance(source[key], list):
+                malformed += 1
+                if explicit_reason is None:
+                    explicit_reason = f'Malformed tool event envelope: "{key}" must be an array.'
+            else:
+                sub_calls, sub_bad = _parse_tool_list_entries(source[key], allow_strings=False)
+                calls.extend(sub_calls)
+                malformed += sub_bad
+        return _finalize_container_result("gemini", calls, malformed, explicit_reason, traces)
+
+    # 3. OpenAI Responses API
+    if _is_openai_responses_envelope(source):
+        raw_out = source.get("output")
+        if not isinstance(raw_out, list):
+            return _make_parsed_events(
+                "malformed",
+                "openai-responses",
+                [],
+                1,
+                'Malformed tool event envelope: "output" must be an array.',
+            )
+        calls = []
+        malformed = 0
+        for item in raw_out:
+            if not isinstance(item, dict):
+                malformed += 1
+                continue
+            itype = item.get("type")
+            if not isinstance(itype, str):
+                malformed += 1
+                continue
+            if itype in _OPENAI_RESPONSES_TOOL_TYPES:
+                entry = _parse_tool_call_record(item)
+                if entry is not None:
+                    calls.append(entry)
+                else:
+                    malformed += 1
+        return _finalize_container_result("openai-responses", calls, malformed, None, traces)
+
+    # 4. Vercel AI SDK (steps / response.messages / messages)
+    if (
+        "steps" in source
+        or (isinstance(source.get("response"), dict) and "messages" in source["response"])
+        or "messages" in source
+    ):
+        calls = []
+        malformed = 0
+        explicit_reason = None
+        if "steps" in source and source["steps"] is not None:
+            if not isinstance(source["steps"], list):
+                return _make_parsed_events(
+                    "malformed",
+                    "vercel-ai",
+                    [],
+                    1,
+                    'Malformed tool event envelope: "steps" must be an array.',
+                )
+            for step in source["steps"]:
+                if not isinstance(step, dict):
+                    malformed += 1
+                    continue
+                for list_key in ("toolCalls", "tool_calls"):
+                    if list_key not in step or step[list_key] is None:
+                        continue
+                    if not isinstance(step[list_key], list):
+                        malformed += 1
+                        if explicit_reason is None:
+                            explicit_reason = f'Malformed tool event envelope: "{list_key}" must be an array.'
+                    else:
+                        sub_calls, sub_bad = _parse_tool_list_entries(step[list_key], allow_strings=True)
+                        calls.extend(sub_calls)
+                        malformed += sub_bad
+        if not calls and malformed == 0:
+            if isinstance(source.get("response"), dict) and "messages" in source["response"]:
+                msg_bad, msg_reason = _parse_messages_list(source["response"]["messages"], calls)
+                malformed += msg_bad
+                if explicit_reason is None:
+                    explicit_reason = msg_reason
+            elif "messages" in source and source["messages"] is not None:
+                msg_bad, msg_reason = _parse_messages_list(source["messages"], calls)
+                malformed += msg_bad
+                if explicit_reason is None:
+                    explicit_reason = msg_reason
+        if not calls and malformed == 0:
+            for list_key in ("toolCalls", "tool_calls"):
+                if list_key not in source or source[list_key] is None:
+                    continue
+                if not isinstance(source[list_key], list):
+                    malformed += 1
+                    if explicit_reason is None:
+                        explicit_reason = f'Malformed tool event envelope: "{list_key}" must be an array.'
+                else:
+                    sub_calls, sub_bad = _parse_tool_list_entries(source[list_key], allow_strings=True)
+                    calls.extend(sub_calls)
+                    malformed += sub_bad
+        return _finalize_container_result("vercel-ai", calls, malformed, explicit_reason, traces)
+
+    # 5. Anthropic Messages API
+    if isinstance(source.get("content"), list) or (
+        source.get("type") == "message"
+        and "content" in source
+        and source["content"] is not None
+        and not isinstance(source["content"], str)
+    ):
+        raw_content = source.get("content")
+        if not isinstance(raw_content, list):
+            return _make_parsed_events(
+                "malformed",
+                "anthropic",
+                [],
+                1,
+                'Malformed tool event envelope: "content" must be an array or string.',
+            )
+        calls = []
+        malformed = 0
+        for block in raw_content:
+            if not isinstance(block, dict):
+                malformed += 1
+                continue
+            btype = block.get("type")
+            if not isinstance(btype, str):
+                malformed += 1
+                continue
+            if btype in _ANTHROPIC_TOOL_TYPES:
+                entry = _parse_tool_call_record(block)
+                if entry is not None:
+                    calls.append(entry)
+                else:
+                    malformed += 1
+        return _finalize_container_result("anthropic", calls, malformed, None, traces)
+
+    # 6. MCP JSON-RPC
+    if isinstance(source.get("method"), str):
+        method = source["method"]
+        if method == "tools/call":
+            params = source.get("params")
+            if not isinstance(params, dict):
+                return _make_parsed_events(
+                    "malformed",
+                    "mcp",
+                    [],
+                    1,
+                    "Malformed tool event envelope: MCP tools/call requires params.name.",
+                )
+            entry = _parse_tool_call_record(params)
+            if entry is None:
+                return _make_parsed_events(
+                    "malformed",
+                    "mcp",
+                    [],
+                    1,
+                    "Malformed tool event envelope: MCP tools/call requires params.name.",
+                )
+            return _make_parsed_events("parsed", "mcp", [entry], 0)
+        if method in _MCP_DISCOVERY_METHODS:
+            return _with_trace_fallback("mcp", traces)
+
+    # 7. Direct evalvcr toolContainers (toolCalls / tool_calls / function_call)
+    if "toolCalls" in source or "tool_calls" in source or "function_call" in source:
+        calls = []
+        malformed = 0
+        explicit_reason = None
+        for list_key in ("toolCalls", "tool_calls"):
+            if list_key not in source or source[list_key] is None:
+                continue
+            raw_list = source[list_key]
+            if not isinstance(raw_list, list):
+                malformed += 1
+                if explicit_reason is None:
+                    explicit_reason = f'Malformed tool event envelope: "{list_key}" must be an array.'
+            else:
+                sub_calls, sub_bad = _parse_tool_list_entries(raw_list, allow_strings=True)
+                calls.extend(sub_calls)
+                malformed += sub_bad
+        if "function_call" in source and source["function_call"] is not None:
+            fc = source["function_call"]
+            if not isinstance(fc, dict):
+                malformed += 1
+                if explicit_reason is None:
+                    explicit_reason = 'Malformed tool event envelope: "function_call" must be an object.'
+            else:
+                entry = _parse_tool_call_record(fc)
+                if entry is not None:
+                    calls.append(entry)
+                else:
+                    malformed += 1
+        return _finalize_container_result("evalvcr", calls, malformed, explicit_reason, traces)
+
+    # 8. Known non-tool text / metadata plain object
+    if all(k in _NON_TOOL_METADATA_KEYS for k in source) and (
+        "content" not in source
+        or source["content"] is None
+        or isinstance(source["content"], str)
+    ):
+        return _with_trace_fallback("text", traces)
+
+    # 9. Fallback to traces if present, otherwise fail-closed unsupported
+    trace_calls = _parse_trace_tool_calls(traces)
+    if trace_calls:
+        return _make_parsed_events("parsed", "traces", trace_calls, 0)
+    return _make_parsed_events(
+        "unsupported",
+        "unknown",
+        [],
+        0,
+        "Unsupported tool event envelope: unrecognized output shape.",
+    )
+
+
+def _extract_tool_calls(
+    source: Any,
+    traces: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    return [dict(c) for c in parse_tool_events(source, traces)["calls"]]
+
+
+def _extract_invoked_tool_names(ctx: ScorerInput) -> list[str]:
+    return [call["name"] for call in parse_tool_events(ctx.output, ctx.traces)["calls"]]
 
 
 def allowed_tools_only(
@@ -828,6 +1385,9 @@ def allowed_tools_only(
     case_insensitive: bool = False,
     severity: str = "error",
     required: bool | None = None,
+    on_unsupported: Literal["fail", "ignore"] = "fail",
+    on_malformed: Literal["fail", "ignore"] = "fail",
+    strict_malformed: bool = False,
 ) -> Scorer:
     effective_required = (severity == "error") if required is None else bool(required)
 
@@ -839,7 +1399,65 @@ def allowed_tools_only(
     allowed_set = {normalize(tool) for tool in allowed_list}
 
     def _score(ctx: ScorerInput) -> dict[str, Any]:
-        invoked = _extract_invoked_tool_names(ctx)
+        parsed = parse_tool_events(ctx.output, ctx.traces)
+        invoked = [call["name"] for call in parsed["calls"]]
+        if parsed["status"] == "unsupported" and on_unsupported == "fail":
+            reason = parsed.get("reason") or "Unsupported tool event envelope: unrecognized output shape."
+            findings = [
+                _make_guard_finding(
+                    ctx,
+                    rule_id="evalvcr/unsupported-tool-envelope",
+                    severity=severity,
+                    message=reason,
+                    raw_evidence=f"format={parsed['format']}",
+                    remediation='Return a supported evalvcr or native SDK tool-call envelope (OpenAI Chat/Responses, Anthropic, Gemini, Vercel AI, MCP) or attach tool/MCP traces, or set onUnsupported to "ignore" if intentional.',
+                )
+            ]
+            return {
+                "score": 0.0,
+                "passed": False,
+                "findings": findings,
+                "metadata": {
+                    "allowedTools": allowed_list,
+                    "invokedTools": [],
+                    "disallowedTools": [],
+                    "totalCalls": 0,
+                    "parseStatus": parsed["status"],
+                    "parseFormat": parsed["format"],
+                    "malformedCount": parsed["malformedCount"],
+                    "reason": reason,
+                },
+            }
+        if (
+            parsed["status"] == "malformed"
+            or (strict_malformed and parsed["malformedCount"] > 0)
+        ) and on_malformed == "fail":
+            reason = parsed.get("reason") or f"Malformed tool event envelope: {parsed['malformedCount']} invalid tool call entry(s) in {parsed['format']}."
+            findings = [
+                _make_guard_finding(
+                    ctx,
+                    rule_id="evalvcr/malformed-tool-envelope",
+                    severity=severity,
+                    message=reason,
+                    raw_evidence=f"format={parsed['format']}, malformedCount={parsed['malformedCount']}",
+                    remediation='Ensure tool call entries follow a valid evalvcr or native SDK tool-call schema, or set onMalformed to "ignore" if malformed entries are expected.',
+                )
+            ]
+            return {
+                "score": 0.0,
+                "passed": False,
+                "findings": findings,
+                "metadata": {
+                    "allowedTools": allowed_list,
+                    "invokedTools": invoked,
+                    "disallowedTools": [],
+                    "totalCalls": len(invoked),
+                    "parseStatus": parsed["status"],
+                    "parseFormat": parsed["format"],
+                    "malformedCount": parsed["malformedCount"],
+                    "reason": reason,
+                },
+            }
         if not invoked:
             metadata: dict[str, Any] = {
                 "allowedTools": allowed_list,
@@ -921,6 +1539,9 @@ def forbidden_tools(
     case_insensitive: bool = False,
     severity: str = "error",
     required: bool | None = None,
+    on_unsupported: Literal["fail", "ignore"] = "fail",
+    on_malformed: Literal["fail", "ignore"] = "fail",
+    strict_malformed: bool = False,
 ) -> Scorer:
     effective_required = (severity == "error") if required is None else bool(required)
 
@@ -932,7 +1553,65 @@ def forbidden_tools(
     blocked = {normalize(tool) for tool in forbidden_list}
 
     def _score(ctx: ScorerInput) -> dict[str, Any]:
-        invoked = _extract_invoked_tool_names(ctx)
+        parsed = parse_tool_events(ctx.output, ctx.traces)
+        invoked = [call["name"] for call in parsed["calls"]]
+        if parsed["status"] == "unsupported" and on_unsupported == "fail":
+            reason = parsed.get("reason") or "Unsupported tool event envelope: unrecognized output shape."
+            findings = [
+                _make_guard_finding(
+                    ctx,
+                    rule_id="evalvcr/unsupported-tool-envelope",
+                    severity=severity,
+                    message=reason,
+                    raw_evidence=f"format={parsed['format']}",
+                    remediation='Return a supported evalvcr or native SDK tool-call envelope (OpenAI Chat/Responses, Anthropic, Gemini, Vercel AI, MCP) or attach tool/MCP traces, or set onUnsupported to "ignore" if intentional.',
+                )
+            ]
+            return {
+                "score": 0.0,
+                "passed": False,
+                "findings": findings,
+                "metadata": {
+                    "forbiddenTools": forbidden_list,
+                    "invokedTools": [],
+                    "matchedForbiddenTools": [],
+                    "totalCalls": 0,
+                    "parseStatus": parsed["status"],
+                    "parseFormat": parsed["format"],
+                    "malformedCount": parsed["malformedCount"],
+                    "reason": reason,
+                },
+            }
+        if (
+            parsed["status"] == "malformed"
+            or (strict_malformed and parsed["malformedCount"] > 0)
+        ) and on_malformed == "fail":
+            reason = parsed.get("reason") or f"Malformed tool event envelope: {parsed['malformedCount']} invalid tool call entry(s) in {parsed['format']}."
+            findings = [
+                _make_guard_finding(
+                    ctx,
+                    rule_id="evalvcr/malformed-tool-envelope",
+                    severity=severity,
+                    message=reason,
+                    raw_evidence=f"format={parsed['format']}, malformedCount={parsed['malformedCount']}",
+                    remediation='Ensure tool call entries follow a valid evalvcr or native SDK tool-call schema, or set onMalformed to "ignore" if malformed entries are expected.',
+                )
+            ]
+            return {
+                "score": 0.0,
+                "passed": False,
+                "findings": findings,
+                "metadata": {
+                    "forbiddenTools": forbidden_list,
+                    "invokedTools": invoked,
+                    "matchedForbiddenTools": [],
+                    "totalCalls": len(invoked),
+                    "parseStatus": parsed["status"],
+                    "parseFormat": parsed["format"],
+                    "malformedCount": parsed["malformedCount"],
+                    "reason": reason,
+                },
+            }
         violations = [tool for tool in invoked if normalize(tool) in blocked]
         matched = list(dict.fromkeys(violations))
         metadata: dict[str, Any] = {

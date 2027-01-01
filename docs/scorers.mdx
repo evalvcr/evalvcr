@@ -22,8 +22,8 @@ npm install -D @evalvcr/scorers
 | `toolCallOrder` | Strict or subsequence tool-call ordering verification |
 | `noDuplicateToolCalls` | Flags repeated tool calls (`maxRepeats`, optional `ignoreArgs`) |
 | `toolCallCountBudget` | Upper bound on total calls, optional `minCalls` and `perToolMax` |
-| `allowedToolsOnly` | Deterministic allowlist that fails whenever any tool outside the approved set is invoked (`requireAtLeastOne`, `caseInsensitive`, `severity`, `required`) |
-| `forbiddenTools` | Fails if the agent invokes any tool on a denylist (`caseInsensitive`, `severity`, `required`) |
+| `allowedToolsOnly` | Deterministic allowlist that fails whenever any tool outside the approved set is invoked (`requireAtLeastOne`, `caseInsensitive`, `severity`, `required`, `onUnsupported`, `onMalformed`, `strictMalformed`) |
+| `forbiddenTools` | Fails if the agent invokes any tool on a denylist (`caseInsensitive`, `severity`, `required`, `onUnsupported`, `onMalformed`, `strictMalformed`) |
 | `latencyBudget` | Enforces `durationMs` budget thresholds |
 | `tokenCostBudget` | Enforces `usage.totalTokens` and `usage.costUsd` budgets |
 | `levenshteinSimilarity` | Normalized edit-distance similarity (`0..1`) |
@@ -62,10 +62,10 @@ name (`forbiddenTools` or `forbidden_tools`), `severity` to set the finding
 severity (`"error"` by default), and `required` to control non-compensable gate
 behavior (defaults to `severity === "error"`).
 
-The scorer reads calls from an output array, `toolCalls`, `tool_calls` or
-`tool_use` content blocks. If none yield a name, it checks tool and MCP trace
-spans. MCP spans with an explicit method other than `tools/call`, such as
-`tools/list` and `initialize`, are ignored.
+The scorer reads calls through the typed `parseToolEvents` / `parse_tool_events`
+parser across native SDK envelopes, direct arrays, `toolCalls`/`tool_calls`, and
+tool/MCP trace spans. MCP spans with an explicit method other than `tools/call`,
+such as `tools/list` and `initialize`, are ignored.
 
 ### Enforce a tool allowlist
 
@@ -84,6 +84,29 @@ from evalvcr import allowed_tools_only
 
 scorer = allowed_tools_only(["lookup_order", "get_policy"], require_at_least_one=True)
 ```
+
+### Supported Native Tool-Call Envelopes & Fail-Closed Parsing
+
+All tool-policy scorers (`allowedToolsOnly`, `forbiddenTools`), tool-accuracy/budget scorers (`toolCallAccuracy`, `toolCallOrder`, `noDuplicateToolCalls`, `toolCallCountBudget`), and tool-argument security guards (`shellInjectionGuard`, `ssrfUrlGuard`) share a typed parser exported as `parseToolEvents(output, traces)` in TypeScript (`@evalvcr/scorers`) and `parse_tool_events(output, traces)` in Python (`evalvcr`).
+
+| Format (`parseFormat`) | Recognized Shapes |
+| :--- | :--- |
+| `evalvcr` | Direct arrays (`string` or `{ name \| toolName \| function: { name, arguments }, args \| arguments \| input }`), `{ toolCalls }`, `{ tool_calls }`, legacy `{ function_call }` |
+| `openai-chat` | `{ choices: [{ message: { tool_calls, function_call, content } \| delta: { tool_calls } }] }` (including `type: "function"` and `type: "custom"`) |
+| `openai-responses` | `{ output: [...] }` with items `type: "function_call" \| "mcp_call" \| "custom_tool_call" \| "tool_call"` (`message`/`reasoning`/`refusal`/`item_reference` classify as `no_tool_calls`) |
+| `anthropic` | `{ content: [...] }` with blocks `type: "tool_use" \| "server_tool_use" \| "mcp_tool_use"` (text/thinking/tool_result blocks classify as `no_tool_calls`) |
+| `gemini` | `{ candidates: [{ content: { parts: [{ functionCall \| function_call }] } }] }` and top-level `{ functionCalls \| function_calls }` |
+| `vercel-ai` | `{ steps: [{ toolCalls }] }`, `{ response: { messages } }`, and `{ messages }` (`tool-call` / `tool_use` parts and assistant `tool_calls`) |
+| `mcp` | JSON-RPC `{ method: "tools/call", params: { name, arguments } }` (`initialize`, `tools/list`, `resources/list`, `prompts/list`, `ping` classify as `no_tool_calls`) |
+| `traces` | Fallback to `tool` and `mcp` (`tools/call`) trace spans when `output` is empty or text-only |
+
+`parseToolEvents` returns `{ status, format, calls, malformedCount, reason? }` where `status` is one of `"parsed"`, `"no_tool_calls"`, `"unsupported"`, or `"malformed"`.
+
+To prevent silent false passes on unrecognized or corrupted tool envelopes, `allowedToolsOnly` and `forbiddenTools` fail closed by default:
+
+- **`onUnsupported: "fail" | "ignore"` (Python: `on_unsupported`, default `"fail"`):** Fails with `evalvcr/unsupported-tool-envelope` when an output is an unrecognized non-empty object or non-string primitive without tool/MCP trace spans. Known text-only responses (OpenAI Chat, OpenAI Responses, Anthropic, Gemini, plain text, empty arrays/objects) classify as `no_tool_calls` and pass unless `requireAtLeastOne` is set.
+- **`onMalformed: "fail" | "ignore"` (Python: `on_malformed`, default `"fail"`):** Fails with `evalvcr/malformed-tool-envelope` when a recognized tool container has the wrong type (for example `{ toolCalls: "not-an-array" }`) or contains entries from which zero valid tool calls could be parsed.
+- **`strictMalformed: boolean` (Python: `strict_malformed`, default `false`):** When enabled alongside `onMalformed: "fail"`, fails with `evalvcr/malformed-tool-envelope` even if a container mixes valid tool calls with malformed entries (`malformedCount > 0`).
 
 ## Hard (Required) vs Soft Scorers
 

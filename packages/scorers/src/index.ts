@@ -94,3 +94,10 @@ export {
   mcpToolPoisoningGuard,
   type McpToolPoisoningGuardOptions,
 } from "./scorers/mcp-tool-poisoning-guard.js";
+export {
+  parseToolEvents,
+  type ExtractedToolCall,
+  type ParsedToolEvents,
+  type ParsedToolEventStatus,
+  type ToolEventFormat,
+} from "./tool-events.js";
