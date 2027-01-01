@@ -4,19 +4,111 @@
 // language: TypeScript | runtime: Browser SPA (ES2022) | Markdown PR summary generator
 
 import {
+  redactExportText,
+  redactExportValue,
+  shouldRedactExport,
+  type ExportRedactionOptions,
+} from "./export-redact";
+import {
   computeNormalizedCassetteDrift,
   hasActiveNormalizers,
   type NormalizerSandboxConfig,
 } from "./normalizers";
 import { computeCassetteDrift, diffValues } from "./schema";
+import { isSensitiveFieldKey } from "./scrub";
 import { formatReportDiffMarkdown } from "./report-diff";
 import type {
   CassetteV1,
+  DriftDiffItem,
   LoadedArtifact,
   ReportV1,
   SecurityFindingV1,
   TimelineEntry,
 } from "./types";
+
+function findSensitivePathSegment(path: string): string | undefined {
+  const len = path.length;
+  const lastCloseBracket = path.lastIndexOf("]");
+  let noMoreDoubleQuote = false;
+  let noMoreSingleQuote = false;
+  let i = 0;
+
+  while (i < len) {
+    const ch = path[i];
+    if (ch === ".") {
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      if (i >= lastCloseBracket) {
+        i += 1;
+        continue;
+      }
+      const next = path[i + 1];
+      if (next === '"' || next === "'") {
+        const quoteMissing = next === '"' ? noMoreDoubleQuote : noMoreSingleQuote;
+        if (!quoteMissing) {
+          const closeQuote = path.indexOf(next, i + 2);
+          if (closeQuote === -1) {
+            if (next === '"') {
+              noMoreDoubleQuote = true;
+            } else {
+              noMoreSingleQuote = true;
+            }
+          } else if (path[closeQuote + 1] === "]") {
+            const key = path.slice(i + 2, closeQuote);
+            if (key && isSensitiveFieldKey(key)) {
+              return key;
+            }
+            i = closeQuote + 2;
+            continue;
+          }
+        }
+        i += 1;
+        continue;
+      }
+      const closeBracket = path.indexOf("]", i + 1);
+      i = closeBracket === -1 ? i + 1 : closeBracket + 1;
+      continue;
+    }
+
+    let end = i;
+    while (end < len && path[end] !== "." && path[end] !== "[") {
+      end += 1;
+    }
+    const seg = path.slice(i, end);
+    if (seg && isSensitiveFieldKey(seg)) {
+      return seg;
+    }
+    i = end;
+  }
+  return undefined;
+}
+
+function redactDiffValue(
+  path: string,
+  value: unknown,
+  options?: ExportRedactionOptions
+): unknown {
+  if (!shouldRedactExport(options)) return value;
+  const sensitiveKey = findSensitivePathSegment(path);
+  if (sensitiveKey && value !== undefined && value !== null) {
+    return redactExportValue({ [sensitiveKey]: value }, options)[sensitiveKey];
+  }
+  return redactExportValue(value, options);
+}
+
+function redactDiffItem(
+  item: DriftDiffItem,
+  options?: ExportRedactionOptions
+): DriftDiffItem {
+  if (!shouldRedactExport(options)) return item;
+  return {
+    path: redactExportText(item.path, options),
+    expected: redactDiffValue(item.path, item.expected, options),
+    actual: redactDiffValue(item.path, item.actual, options),
+  };
+}
 
 function escapeCell(value: unknown): string {
   const str = String(value ?? "");
@@ -81,7 +173,10 @@ export function collectReportFindings(report: ReportV1): SecurityFindingV1[] {
   return collected;
 }
 
-export function generateReportMarkdown(report: ReportV1): string {
+export function generateReportMarkdown(
+  report: ReportV1,
+  options?: ExportRedactionOptions
+): string {
   const icon =
     report.status === "passed"
       ? "✅"
@@ -91,7 +186,7 @@ export function generateReportMarkdown(report: ReportV1): string {
   const lines: string[] = [
     `## ${icon} evalvcr Evaluation Summary (${formatInlineCode(report.status.toUpperCase())})`,
     "",
-    `- **Run ID:** ${formatInlineCode(report.runId)} | **Mode:** ${formatInlineCode(report.mode)} | **Runtime:** ${formatInlineCode(`${report.runtime.language} ${report.runtime.version}`)}`,
+    `- **Run ID:** ${formatInlineCode(redactExportText(report.runId, options))} | **Mode:** ${formatInlineCode(report.mode)} | **Runtime:** ${formatInlineCode(`${report.runtime.language} ${report.runtime.version}`)}`,
     `- **Score:** **${formatPct(report.summary.averageScore)}** (threshold ${formatPct(report.threshold)}) | **Pass Rate:** ${formatPct(report.summary.passRate)} (${report.summary.casesPassed}/${report.summary.casesTotal} cases)`,
     `- **Usage:** ${report.summary.totalTokens.toLocaleString("en-US")} tokens · ${formatCost(report.summary.totalCostUsd)} · ${Math.round(report.summary.totalDurationMs)} ms`,
     "",
@@ -103,7 +198,7 @@ export function generateReportMarkdown(report: ReportV1): string {
     const passedCases = suite.cases.filter((c) => c.passed).length;
     const statusBadge = suite.passed ? "PASS" : "FAIL";
     lines.push(
-      `| ${escapeCell(suite.name)} | ${passedCases}/${suite.cases.length} | ${formatPct(suite.averageScore)} | ${formatPct(suite.threshold)} | ${Math.round(suite.durationMs)} ms | **${statusBadge}** |`
+      `| ${escapeCell(redactExportText(suite.name, options))} | ${passedCases}/${suite.cases.length} | ${formatPct(suite.averageScore)} | ${formatPct(suite.threshold)} | ${Math.round(suite.durationMs)} ms | **${statusBadge}** |`
     );
   }
 
@@ -120,12 +215,15 @@ export function generateReportMarkdown(report: ReportV1): string {
     lines.push("| Severity | Rule | Location | Message |");
     lines.push("| :--- | :--- | :--- | :--- |");
     for (const finding of allFindings.slice(0, 15)) {
+      const cleanSuite = finding.suite ? redactExportText(finding.suite, options) : "";
+      const cleanCase = finding.caseName ? redactExportText(finding.caseName, options) : "";
+      const cleanFile = finding.file ? redactExportText(finding.file, options) : "";
       const location =
-        [finding.suite, finding.caseName].filter(Boolean).join(" / ") ||
-        finding.file ||
+        [cleanSuite, cleanCase].filter(Boolean).join(" / ") ||
+        cleanFile ||
         "-";
       lines.push(
-        `| ${formatInlineCode(finding.severity)} | ${formatInlineCode(finding.ruleId)} | ${escapeCell(location)} | ${escapeCell(finding.message)} |`
+        `| ${formatInlineCode(finding.severity)} | ${formatInlineCode(redactExportText(finding.ruleId, options))} | ${escapeCell(location)} | ${escapeCell(redactExportText(finding.message, options))} |`
       );
     }
   } else {
@@ -136,7 +234,10 @@ export function generateReportMarkdown(report: ReportV1): string {
   return lines.join("\n");
 }
 
-export function generateCassetteMarkdown(cassette: CassetteV1): string {
+export function generateCassetteMarkdown(
+  cassette: CassetteV1,
+  options?: ExportRedactionOptions
+): string {
   let totalTokens = 0;
   let totalCost = 0;
   for (const item of cassette.interactions) {
@@ -152,7 +253,7 @@ export function generateCassetteMarkdown(cassette: CassetteV1): string {
       : "none";
 
   const lines: string[] = [
-    `## 📼 evalvcr Cassette Summary: ${formatInlineCode(cassette.name)}`,
+    `## 📼 evalvcr Cassette Summary: ${formatInlineCode(redactExportText(cassette.name, options))}`,
     "",
     `- **Schema:** ${formatInlineCode(cassette.schemaVersion)} | **Runtime:** ${formatInlineCode(`${cassette.runtime.language} ${cassette.runtime.sdkVersion}`)}`,
     `- **Interactions:** ${cassette.interactions.length} | **Scrubbed Secrets/PII:** ${cassette.scrubbing.redactedCount} (${rulesSummary})`,
@@ -168,21 +269,21 @@ export function generateCassetteMarkdown(cassette: CassetteV1): string {
       item.request.sdk?.operation ??
       item.request.target;
     lines.push(
-      `| ${item.seq} | ${formatInlineCode(item.kind)} | ${escapeCell(item.provider)} | ${formatInlineCode(target)} | ${Math.round(item.durationMs)} ms | ${item.scrubbedFields?.length ?? 0} |`
+      `| ${item.seq} | ${formatInlineCode(item.kind)} | ${escapeCell(redactExportText(item.provider, options))} | ${formatInlineCode(redactExportText(target, options))} | ${Math.round(item.durationMs)} ms | ${item.scrubbedFields?.length ?? 0} |`
     );
   }
 
   return lines.join("\n");
 }
 
-export interface MarkdownSummaryOptions {
+export interface MarkdownSummaryOptions extends ExportRedactionOptions {
   ignoreResponse?: boolean;
   customBaselineCassette?: CassetteV1 | null;
   customActualCassette?: CassetteV1 | null;
   normalizerConfig?: NormalizerSandboxConfig;
 }
 
-export interface TimelineExportOptions {
+export interface TimelineExportOptions extends ExportRedactionOptions {
   label?: string;
   spanFilter?: string;
   spanQuery?: string;
@@ -207,14 +308,16 @@ export function serializeTimelineMarkdown(
 ): string {
   const total = options.totalCount ?? entries.length;
   const heading = options.label
-    ? `## evalvcr Trace Timeline: ${formatInlineCode(options.label)}`
+    ? `## evalvcr Trace Timeline: ${formatInlineCode(redactExportText(options.label, options))}`
     : "## evalvcr Trace Timeline";
   const filterParts = [`Showing ${entries.length}/${total} spans`];
   if (options.spanFilter && options.spanFilter !== "all") {
     filterParts.push(`filter=${formatInlineCode(options.spanFilter)}`);
   }
   if (options.spanQuery && options.spanQuery.trim()) {
-    filterParts.push(`query=${formatInlineCode(options.spanQuery.trim())}`);
+    filterParts.push(
+      `query=${formatInlineCode(redactExportText(options.spanQuery.trim(), options))}`
+    );
   }
   const lines: string[] = [heading, "", `- ${filterParts.join(" | ")}`, ""];
   if (entries.length === 0) {
@@ -225,9 +328,11 @@ export function serializeTimelineMarkdown(
   lines.push("| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: |");
   entries.forEach((entry, idx) => {
     const indent = entry.depth > 0 ? `${"↳ ".repeat(Math.min(entry.depth, 4))}` : "";
-    const spanTitle = entry.sublabel
-      ? `${indent}${escapeCell(entry.label)} (${escapeCell(entry.sublabel)})`
-      : `${indent}${escapeCell(entry.label)}`;
+    const safeLabel = redactExportText(entry.label, options);
+    const safeSublabel = entry.sublabel ? redactExportText(entry.sublabel, options) : "";
+    const spanTitle = safeSublabel
+      ? `${indent}${escapeCell(safeLabel)} (${escapeCell(safeSublabel)})`
+      : `${indent}${escapeCell(safeLabel)}`;
     const tokens = typeof entry.tokens === "number" ? String(entry.tokens) : "-";
     const cost = typeof entry.costUsd === "number" ? formatCost(entry.costUsd) : "-";
     lines.push(
@@ -265,7 +370,7 @@ export function serializeTimelineJson(
       detail: e.detail,
     })),
   };
-  return `${JSON.stringify(payload, null, 2)}\n`;
+  return `${JSON.stringify(redactExportValue(payload, options), null, 2)}\n`;
 }
 
 function computeEffectiveDrift(
@@ -302,14 +407,19 @@ export function serializeDriftExportMarkdown(
   options: MarkdownSummaryOptions = {}
 ): string {
   if (artifact.kind === "report") {
-    const lines: string[] = [`## evalvcr Report Diff: ${formatInlineCode(artifact.label)}`, ""];
+    const lines: string[] = [
+      `## evalvcr Report Diff: ${formatInlineCode(redactExportText(artifact.label, options))}`,
+      "",
+    ];
     let baselineCount = 0;
     for (const suite of artifact.report.suites) {
       for (const c of suite.cases) {
         if (c.expected === undefined) continue;
         baselineCount += 1;
         const diffs = diffValues(c.expected, c.output, "output");
-        lines.push(`### ${escapeCell(suite.name)} / ${escapeCell(c.name)}`);
+        lines.push(
+          `### ${escapeCell(redactExportText(suite.name, options))} / ${escapeCell(redactExportText(c.name, options))}`
+        );
         lines.push("");
         if (diffs.length === 0) {
           lines.push("_Exact match._");
@@ -317,8 +427,11 @@ export function serializeDriftExportMarkdown(
           lines.push("| Path | Expected | Actual |");
           lines.push("| :--- | :--- | :--- |");
           for (const d of diffs) {
+            const safePath = redactExportText(d.path, options);
+            const safeExpected = redactDiffValue(d.path, d.expected, options);
+            const safeActual = redactDiffValue(d.path, d.actual, options);
             lines.push(
-              `| ${formatInlineCode(d.path)} | ${formatInlineCode(formatDiffCell(d.expected))} | ${formatInlineCode(formatDiffCell(d.actual))} |`
+              `| ${formatInlineCode(safePath)} | ${formatInlineCode(formatDiffCell(safeExpected))} | ${formatInlineCode(formatDiffCell(safeActual))} |`
             );
           }
         }
@@ -338,7 +451,7 @@ export function serializeDriftExportMarkdown(
     return generateMarkdownSummary(artifact, options);
   }
   if (artifact.kind === "report-diff") {
-    return `${formatReportDiffMarkdown(artifact.reportDiff)}\n`;
+    return `${formatReportDiffMarkdown(artifact.reportDiff, options)}\n`;
   }
 
   const summaryMd = generateMarkdownSummary(artifact, options);
@@ -361,15 +474,21 @@ export function serializeDriftExportMarkdown(
   const lines = [summaryMd];
   for (const entry of entries) {
     if (!Array.isArray(entry.diffs) || entry.diffs.length === 0) continue;
-    const target = entry.actualTarget ?? entry.expectedTarget ?? "-";
+    const target = redactExportText(
+      entry.actualTarget ?? entry.expectedTarget ?? "-",
+      options
+    );
     lines.push("");
     lines.push(`### seq #${entry.seq} (${formatInlineCode(target)})`);
     lines.push("");
     lines.push("| Field Path | Expected | Actual |");
     lines.push("| :--- | :--- | :--- |");
     for (const d of entry.diffs) {
+      const safePath = redactExportText(d.path, options);
+      const safeExpected = redactDiffValue(d.path, d.expected, options);
+      const safeActual = redactDiffValue(d.path, d.actual, options);
       lines.push(
-        `| ${formatInlineCode(d.path)} | ${formatInlineCode(formatDiffCell(d.expected))} | ${formatInlineCode(formatDiffCell(d.actual))} |`
+        `| ${formatInlineCode(safePath)} | ${formatInlineCode(formatDiffCell(safeExpected))} | ${formatInlineCode(formatDiffCell(safeActual))} |`
       );
     }
   }
@@ -381,16 +500,28 @@ export function serializeDriftExportJson(
   options: MarkdownSummaryOptions = {}
 ): string {
   if (artifact.kind === "doctor") {
-    return `${JSON.stringify(artifact.doctor, null, 2)}\n`;
+    return `${JSON.stringify(redactExportValue(artifact.doctor, options), null, 2)}\n`;
   }
   if (artifact.kind === "verify") {
-    return `${JSON.stringify(artifact.verify, null, 2)}\n`;
+    return `${JSON.stringify(redactExportValue(artifact.verify, options), null, 2)}\n`;
   }
   if (artifact.kind === "report-diff") {
-    return `${JSON.stringify(artifact.reportDiff, null, 2)}\n`;
+    return `${JSON.stringify(redactExportValue(artifact.reportDiff, options), null, 2)}\n`;
   }
   if (artifact.kind === "diff") {
-    return `${JSON.stringify(artifact.diff, null, 2)}\n`;
+    const payload =
+      shouldRedactExport(options) && Array.isArray(artifact.diff.entries)
+        ? {
+            ...artifact.diff,
+            entries: artifact.diff.entries.map((entry) => ({
+              ...entry,
+              ...(Array.isArray(entry.diffs)
+                ? { diffs: entry.diffs.map((d) => redactDiffItem(d, options)) }
+                : {}),
+            })),
+          }
+        : artifact.diff;
+    return `${JSON.stringify(redactExportValue(payload, options), null, 2)}\n`;
   }
   if (artifact.kind === "report") {
     const cases = artifact.report.suites.flatMap((suite) =>
@@ -398,19 +529,21 @@ export function serializeDriftExportJson(
         suite: suite.name,
         caseName: c.name,
         hasExpected: c.expected !== undefined,
-        diffs: c.expected !== undefined ? diffValues(c.expected, c.output, "output") : [],
+        diffs:
+          c.expected !== undefined
+            ? diffValues(c.expected, c.output, "output").map((d) =>
+                redactDiffItem(d, options)
+              )
+            : [],
       }))
     );
-    return `${JSON.stringify(
-      {
-        schemaVersion: "evalvcr.report-diff.v1",
-        runId: artifact.report.runId,
-        label: artifact.label,
-        cases,
-      },
-      null,
-      2
-    )}\n`;
+    const payload = {
+      schemaVersion: "evalvcr.report-diff.v1",
+      runId: artifact.report.runId,
+      label: artifact.label,
+      cases,
+    };
+    return `${JSON.stringify(redactExportValue(payload, options), null, 2)}\n`;
   }
   const expected =
     artifact.kind === "drift-pair"
@@ -435,7 +568,7 @@ export function serializeDriftExportJson(
     ...(entry.actualKind !== undefined ? { actualKind: entry.actualKind } : {}),
     ...(entry.expectedTarget !== undefined ? { expectedTarget: entry.expectedTarget } : {}),
     ...(entry.actualTarget !== undefined ? { actualTarget: entry.actualTarget } : {}),
-    diffs: entry.diffs,
+    diffs: entry.diffs.map((d) => redactDiffItem(d, options)),
   }));
   const payload = {
     schemaVersion: "evalvcr.diff.v1",
@@ -473,7 +606,7 @@ export function serializeDriftExportJson(
     },
     entries: serializedEntries,
   };
-  return `${JSON.stringify(payload, null, 2)}\n`;
+  return `${JSON.stringify(redactExportValue(payload, options), null, 2)}\n`;
 }
 
 export function generateDriftMarkdown(
@@ -481,7 +614,8 @@ export function generateDriftMarkdown(
   expected: CassetteV1,
   actual: CassetteV1,
   ignoreResponse = false,
-  normalizerConfig?: NormalizerSandboxConfig
+  normalizerConfig?: NormalizerSandboxConfig,
+  options?: ExportRedactionOptions
 ): string {
   const drift = computeEffectiveDrift(expected, actual, {
     ignoreResponse,
@@ -489,7 +623,7 @@ export function generateDriftMarkdown(
   });
   const icon = drift.hasDrift ? "❌" : "✅";
   const lines: string[] = [
-    `## ${icon} evalvcr Strict Replay Drift Report: ${formatInlineCode(name)}`,
+    `## ${icon} evalvcr Strict Replay Drift Report: ${formatInlineCode(redactExportText(name, options))}`,
     "",
     `- **Matched:** ${drift.matchedCount} | **Drifted:** ${drift.driftedCount} | **Missing:** ${drift.missingCount} | **Extra:** ${drift.extraCount}`,
   ];
@@ -505,7 +639,10 @@ export function generateDriftMarkdown(
   );
 
   for (const entry of drift.entries) {
-    const target = entry.actualTarget ?? entry.expectedTarget ?? "-";
+    const target = redactExportText(
+      entry.actualTarget ?? entry.expectedTarget ?? "-",
+      options
+    );
     const resolvedByNorm =
       "resolvedByNormalizer" in entry && entry.resolvedByNormalizer === true;
     let diffSummary = resolvedByNorm
@@ -514,7 +651,7 @@ export function generateDriftMarkdown(
     if (entry.diffs.length > 0) {
       diffSummary = entry.diffs
         .slice(0, 3)
-        .map((d) => formatInlineCode(d.path))
+        .map((d) => formatInlineCode(redactExportText(d.path, options)))
         .join(", ");
     }
     lines.push(
@@ -530,7 +667,7 @@ export function generateMarkdownSummary(
   options: MarkdownSummaryOptions = {}
 ): string {
   if (artifact.kind === "report") {
-    return generateReportMarkdown(artifact.report);
+    return generateReportMarkdown(artifact.report, options);
   }
   if (artifact.kind === "cassette") {
     if (options.customActualCassette) {
@@ -540,10 +677,11 @@ export function generateMarkdownSummary(
         baseline,
         options.customActualCassette,
         options.ignoreResponse === true,
-        options.normalizerConfig
+        options.normalizerConfig,
+        options
       );
     }
-    return generateCassetteMarkdown(artifact.cassette);
+    return generateCassetteMarkdown(artifact.cassette, options);
   }
   if (artifact.kind === "doctor") {
     const d = artifact.doctor;
@@ -552,7 +690,12 @@ export function generateMarkdownSummary(
       "",
       `- **Checked:** ${d.checked} cassette(s)`,
       `- **Counts:** ${d.counts.error} error(s) \u00b7 ${d.counts.warning} warning(s) \u00b7 ${d.counts.info} info`,
-      ...d.findings.slice(0, 15).map((f) => `- [${f.severity}] ${formatInlineCode(f.ruleId)}: ${escapeCell(f.message)}`),
+      ...d.findings
+        .slice(0, 15)
+        .map(
+          (f) =>
+            `- [${f.severity}] ${formatInlineCode(redactExportText(f.ruleId, options))}: ${escapeCell(redactExportText(f.message, options))}`
+        ),
     ].join("\n");
   }
   if (artifact.kind === "verify") {
@@ -561,32 +704,40 @@ export function generateMarkdownSummary(
       `## evalvcr Verify: ${v.ok ? "PASS" : "FAIL"}`,
       "",
       `- **Summary:** ${v.passed}/${v.checked} passed, ${v.failed} failed`,
-      ...v.files.slice(0, 15).map((f) => `- ${f.ok ? "PASS" : "FAIL"} ${formatInlineCode(f.file)} (${f.kind})`),
+      ...v.files
+        .slice(0, 15)
+        .map(
+          (f) =>
+            `- ${f.ok ? "PASS" : "FAIL"} ${formatInlineCode(redactExportText(f.file, options))} (${f.kind})`
+        ),
     ].join("\n");
   }
   if (artifact.kind === "report-diff") {
-    return formatReportDiffMarkdown(artifact.reportDiff);
+    return formatReportDiffMarkdown(artifact.reportDiff, options);
   }
   if (artifact.kind === "diff") {
     const diff = artifact.diff;
     const lines = [
       `## evalvcr Cassette Diff: ${diff.hasDrift ? "DRIFT DETECTED" : "CLEAN"}`,
       "",
-      `- **Baseline:** ${formatInlineCode(diff.baseline.name)} (${diff.summary.baselineInteractions} interactions)`,
-      `- **Actual:** ${formatInlineCode(diff.actual.name)} (${diff.summary.actualInteractions} interactions)`,
+      `- **Baseline:** ${formatInlineCode(redactExportText(diff.baseline.name, options))} (${diff.summary.baselineInteractions} interactions)`,
+      `- **Actual:** ${formatInlineCode(redactExportText(diff.actual.name, options))} (${diff.summary.actualInteractions} interactions)`,
       `- **Summary:** ${diff.summary.matchedCount} matched \u00b7 ${diff.summary.driftedCount} drifted \u00b7 ${diff.summary.missingCount} missing \u00b7 ${diff.summary.extraCount} extra (${diff.summary.totalDiffs} field diff(s))`,
       "",
       "| Seq | Status | Kind / Target | Diff Paths |",
       "| :---: | :---: | :--- | :--- |",
     ];
     for (const entry of diff.entries ?? []) {
-      const target = entry.actualTarget ?? entry.expectedTarget ?? "-";
+      const target = redactExportText(
+        entry.actualTarget ?? entry.expectedTarget ?? "-",
+        options
+      );
       const diffs = Array.isArray(entry.diffs) ? entry.diffs : [];
       const diffSummary =
         diffs.length > 0
           ? diffs
               .slice(0, 3)
-              .map((d) => formatInlineCode(d.path))
+              .map((d) => formatInlineCode(redactExportText(d.path, options)))
               .join(", ")
           : "exact fingerprint match";
       lines.push(
@@ -600,6 +751,7 @@ export function generateMarkdownSummary(
     artifact.expected,
     artifact.actual,
     options.ignoreResponse === true,
-    options.normalizerConfig
+    options.normalizerConfig,
+    options
   );
 }

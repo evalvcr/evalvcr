@@ -3,8 +3,8 @@
 // apps/playground/src/sarif.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | SARIF 2.1.0 exporters for report, doctor, verify & drift
 
+import { redactExportText, type ExportRedactionOptions } from "./export-redact";
 import { collectReportFindings } from "./markdown";
-import { scrubText } from "./scrub";
 import { sha256Hex as sha256SyncHex } from "./sha256";
 import type {
   DoctorSummaryV1,
@@ -130,7 +130,7 @@ function wrapSarif(toolVersion: string, rules: SarifRule[], results: SarifResult
   };
 }
 
-export interface ToSarifOptions {
+export interface ToSarifOptions extends ExportRedactionOptions {
   includeDrift?: boolean;
 }
 
@@ -148,7 +148,7 @@ export function reportToSarif(
   const findings = collectReportFindings(report);
   const rulesMap = new Map<string, SarifRule>();
   for (const finding of findings) {
-    const ruleId = String(finding.ruleId || "evalvcr/finding");
+    const ruleId = redactExportText(String(finding.ruleId || "evalvcr/finding"), options);
     const level = mapSeverityToSarifLevel(finding.severity);
     const rank = level === "error" ? 3 : level === "warning" ? 2 : 1;
     const existing = rulesMap.get(ruleId);
@@ -167,7 +167,7 @@ export function reportToSarif(
         help: {
           text:
             typeof finding.remediation === "string" && finding.remediation.trim().length > 0
-              ? finding.remediation
+              ? redactExportText(finding.remediation, options)
               : stableRuleText(ruleId),
         },
         defaultConfiguration: { level },
@@ -179,12 +179,27 @@ export function reportToSarif(
     }
   }
   const results: SarifResult[] = findings.map((finding) => {
-    const uri = normalizeSarifUri(finding.file);
-    const ruleId = String(finding.ruleId || "evalvcr/finding");
-    const message = String(finding.message || "Finding detected");
+    const cleanFile =
+      typeof finding.file === "string" ? redactExportText(finding.file, options) : finding.file;
+    const uri = normalizeSarifUri(cleanFile);
+    const ruleId = redactExportText(String(finding.ruleId || "evalvcr/finding"), options);
+    const message = redactExportText(String(finding.message || "Finding detected"), options);
+    const cleanEvidence = finding.evidence
+      ? redactExportText(String(finding.evidence), options)
+      : undefined;
+    const cleanRemediation =
+      typeof finding.remediation === "string" && finding.remediation.trim().length > 0
+        ? redactExportText(finding.remediation, options)
+        : undefined;
+    const cleanSuite = finding.suite
+      ? redactExportText(String(finding.suite), options)
+      : undefined;
+    const cleanCaseName = finding.caseName
+      ? redactExportText(String(finding.caseName), options)
+      : undefined;
     const textParts = [message];
-    if (finding.evidence) textParts.push(`Evidence: ${String(finding.evidence)}`);
-    if (finding.remediation) textParts.push(`Remediation: ${String(finding.remediation)}`);
+    if (cleanEvidence) textParts.push(`Evidence: ${cleanEvidence}`);
+    if (cleanRemediation) textParts.push(`Remediation: ${cleanRemediation}`);
     return {
       ruleId,
       level: mapSeverityToSarifLevel(finding.severity),
@@ -201,16 +216,16 @@ export function reportToSarif(
         primaryLocationLineHash: lineHash(
           ruleId,
           uri,
-          finding.suite ?? "",
-          finding.caseName ?? "",
+          cleanSuite ?? "",
+          cleanCaseName ?? "",
           message
         ),
       },
-      ...(finding.suite || finding.caseName
+      ...(cleanSuite || cleanCaseName
         ? {
             properties: {
-              ...(finding.suite ? { suite: String(finding.suite) } : {}),
-              ...(finding.caseName ? { caseName: String(finding.caseName) } : {}),
+              ...(cleanSuite ? { suite: cleanSuite } : {}),
+              ...(cleanCaseName ? { caseName: cleanCaseName } : {}),
             },
           }
         : {}),
@@ -241,17 +256,21 @@ export function reportToSarif(
               properties: { tags: ["reliability", "vcr-drift"], "security-severity": "5.0" },
             });
           }
-          const suiteName = scrubText(suite.name ?? "");
-          const caseName = scrubText(evalCase.name ?? "");
+          const suiteName = redactExportText(suite.name ?? "", options);
+          const caseName = redactExportText(evalCase.name ?? "", options);
           const uri = normalizeSarifUri(
-            evalCase.cassettePath ? scrubText(evalCase.cassettePath) : scrubText(suite.file ?? "")
+            evalCase.cassettePath
+              ? redactExportText(evalCase.cassettePath, options)
+              : redactExportText(suite.file ?? "", options)
           );
           const baseMsg = rawError
-            ? scrubText(rawError)
+            ? redactExportText(rawError, options)
             : isStrictDrift
               ? "Strict VCR cassette drift detected"
               : "VCR cassette replay miss detected";
-          const cleanFirstDiffPath = drift?.firstDiffPath ? scrubText(drift.firstDiffPath) : undefined;
+          const cleanFirstDiffPath = drift?.firstDiffPath
+            ? redactExportText(drift.firstDiffPath, options)
+            : undefined;
           const msgText =
             cleanFirstDiffPath && !baseMsg.includes(cleanFirstDiffPath)
               ? `${baseMsg} | First diff: ${cleanFirstDiffPath}`
@@ -268,7 +287,7 @@ export function reportToSarif(
             properties: {
               suite: suiteName,
               caseName,
-              ...(drift?.cassette ? { cassette: scrubText(drift.cassette) } : {}),
+              ...(drift?.cassette ? { cassette: redactExportText(drift.cassette, options) } : {}),
               ...(drift?.seq !== undefined ? { seq: drift.seq } : {}),
               ...(cleanFirstDiffPath ? { firstDiffPath: cleanFirstDiffPath } : {}),
             },
@@ -281,18 +300,23 @@ export function reportToSarif(
   return wrapSarif(toolVersion, Array.from(rulesMap.values()), results);
 }
 
-export function doctorToSarif(summary: DoctorSummaryV1, toolVersion = "0.7.0"): SarifLog {
+export function doctorToSarif(
+  summary: DoctorSummaryV1,
+  toolVersion = "0.7.0",
+  options?: ExportRedactionOptions
+): SarifLog {
   const rulesMap = new Map<string, SarifRule>();
   const results: SarifResult[] = [];
   for (const finding of summary.findings) {
-    const ruleId = scrubText(finding.ruleId);
+    const ruleId = redactExportText(finding.ruleId, options);
     const level = mapSeverityToSarifLevel(finding.severity);
+    const rem = redactExportText(finding.remediation, options);
     if (!rulesMap.has(ruleId)) {
       rulesMap.set(ruleId, {
         id: ruleId,
         name: ruleId,
         shortDescription: { text: stableRuleText(ruleId) },
-        help: { text: scrubText(finding.remediation) },
+        help: { text: rem },
         defaultConfiguration: { level },
         properties: {
           tags: ["reliability", "determinism"],
@@ -300,25 +324,29 @@ export function doctorToSarif(summary: DoctorSummaryV1, toolVersion = "0.7.0"): 
         },
       });
     }
-    const uri = normalizeSarifUri(finding.file, "cassette.evalvcr.json");
-    const msg = scrubText(finding.message);
-    const rem = scrubText(finding.remediation);
+    const uri = normalizeSarifUri(
+      redactExportText(finding.file, options),
+      "cassette.evalvcr.json"
+    );
+    const msg = redactExportText(finding.message, options);
+    const cleanPath = finding.path ? redactExportText(finding.path, options) : "";
+    const cleanNormalizer = finding.suggestedNormalizer
+      ? redactExportText(finding.suggestedNormalizer, options)
+      : "";
     results.push({
       ruleId,
       level,
       message: { text: `${msg} Remediation: ${rem}` },
       locations: [{ physicalLocation: { artifactLocation: { uri }, region: { startLine: 1 } } }],
       partialFingerprints: {
-        primaryLocationLineHash: lineHash(ruleId, uri, "doctor", finding.path ?? "", msg),
+        primaryLocationLineHash: lineHash(ruleId, uri, "doctor", cleanPath, msg),
       },
-      ...(finding.interactionSeq !== undefined || finding.path || finding.suggestedNormalizer
+      ...(finding.interactionSeq !== undefined || cleanPath || cleanNormalizer
         ? {
             properties: {
               ...(finding.interactionSeq !== undefined ? { interactionSeq: finding.interactionSeq } : {}),
-              ...(finding.path ? { path: scrubText(finding.path) } : {}),
-              ...(finding.suggestedNormalizer
-                ? { suggestedNormalizer: scrubText(finding.suggestedNormalizer) }
-                : {}),
+              ...(cleanPath ? { path: cleanPath } : {}),
+              ...(cleanNormalizer ? { suggestedNormalizer: cleanNormalizer } : {}),
             },
           }
         : {}),
@@ -327,13 +355,20 @@ export function doctorToSarif(summary: DoctorSummaryV1, toolVersion = "0.7.0"): 
   return wrapSarif(toolVersion, Array.from(rulesMap.values()), results);
 }
 
-export function verifyToSarif(summary: VerifySummaryV1, toolVersion = "0.7.0"): SarifLog {
+export function verifyToSarif(
+  summary: VerifySummaryV1,
+  toolVersion = "0.7.0",
+  options?: ExportRedactionOptions
+): SarifLog {
   const rulesMap = new Map<string, SarifRule>();
   const results: SarifResult[] = [];
   for (const entry of summary.files) {
-    const uri = normalizeSarifUri(entry.file, "artifact.evalvcr.json");
+    const uri = normalizeSarifUri(
+      redactExportText(entry.file, options),
+      "artifact.evalvcr.json"
+    );
     for (const rawIssue of entry.issues) {
-      const issue = scrubText(rawIssue);
+      const issue = redactExportText(rawIssue, options);
       const ruleId = /unscrubbed secret or pii|scrubbing is disabled/i.test(issue)
         ? "evalvcr/verify-unscrubbed-secret"
         : /fingerprint|integrity digest/i.test(issue)
@@ -364,10 +399,17 @@ export function verifyToSarif(summary: VerifySummaryV1, toolVersion = "0.7.0"): 
   return wrapSarif(toolVersion, Array.from(rulesMap.values()), results);
 }
 
-export function driftToSarif(diff: EvalVcrDiffV1, toolVersion = "0.7.0"): SarifLog {
+export function driftToSarif(
+  diff: EvalVcrDiffV1,
+  toolVersion = "0.7.0",
+  options?: ExportRedactionOptions
+): SarifLog {
   const rulesMap = new Map<string, SarifRule>();
   const results: SarifResult[] = [];
-  const uri = normalizeSarifUri(diff.actual.name, "cassette.evalvcr.json");
+  const uri = normalizeSarifUri(
+    redactExportText(diff.actual.name, options),
+    "cassette.evalvcr.json"
+  );
 
   for (const entry of diff.entries) {
     if (entry.status === "match") continue;
@@ -389,11 +431,12 @@ export function driftToSarif(diff: EvalVcrDiffV1, toolVersion = "0.7.0"): SarifL
         properties: { tags: ["reliability", "vcr-drift"], "security-severity": "5.0" },
       });
     }
-    const firstPath = entry.diffs[0]?.path;
+    const rawFirstPath = entry.diffs[0]?.path;
+    const cleanFirstPath = rawFirstPath ? redactExportText(rawFirstPath, options) : undefined;
     const msg =
       entry.status === "drifted"
-        ? `Seq #${entry.seq} drifted (${entry.diffs.length} field diff(s))${firstPath ? ` | First diff: ${scrubText(firstPath)}` : ""}`
-        : `Seq #${entry.seq} ${entry.status}: ${scrubText(entry.expectedTarget ?? entry.actualTarget ?? "interaction")}`;
+        ? `Seq #${entry.seq} drifted (${entry.diffs.length} field diff(s))${cleanFirstPath ? ` | First diff: ${cleanFirstPath}` : ""}`
+        : `Seq #${entry.seq} ${entry.status}: ${redactExportText(entry.expectedTarget ?? entry.actualTarget ?? "interaction", options)}`;
     results.push({
       ruleId,
       level: "error",
@@ -405,7 +448,7 @@ export function driftToSarif(diff: EvalVcrDiffV1, toolVersion = "0.7.0"): SarifL
       properties: {
         seq: entry.seq,
         status: entry.status,
-        ...(firstPath ? { firstDiffPath: scrubText(firstPath) } : {}),
+        ...(cleanFirstPath ? { firstDiffPath: cleanFirstPath } : {}),
       },
     });
   }

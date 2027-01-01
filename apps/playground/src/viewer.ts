@@ -24,6 +24,12 @@ import {
   type PolicyInputDrafts,
 } from "./diagnostics-ui";
 import { doctorCassetteInBrowser } from "./doctor";
+import {
+  redactExportJson,
+  redactExportText,
+  redactExportValue,
+  type ExportRedactionOptions,
+} from "./export-redact";
 import { escapeHtml, highlightJson, highlightRedactedText } from "./highlight";
 import {
   collectReportFindings,
@@ -95,6 +101,12 @@ import type {
 } from "./types";
 
 export { escapeHtml, reportToSarif };
+export {
+  redactExportJson,
+  redactExportText,
+  redactExportValue,
+  type ExportRedactionOptions,
+} from "./export-redact";
 export {
   serializeDriftExportJson,
   serializeDriftExportMarkdown,
@@ -265,6 +277,7 @@ interface PlaygroundState {
   reportBudget: ReportDiffBudgetOptions;
   chaosControls: ChaosPresetControls;
   otlpIncludeContent: boolean;
+  exportRawUnredacted: boolean;
   validationErrors: string[];
   findingFilter: "all" | FindingSeverity;
   spanFilter: SpanFilter;
@@ -404,17 +417,20 @@ export function escapeCsvField(
   return str;
 }
 
-export function serializeTimelineCsv(entries: readonly TimelineEntry[]): string {
+export function serializeTimelineCsv(
+  entries: readonly TimelineEntry[],
+  options?: ExportRedactionOptions
+): string {
   const header = TIMELINE_CSV_COLUMNS.join(",");
   const rows = entries.map((entry) =>
     [
-      entry.id,
-      entry.kind,
-      entry.label,
-      entry.sublabel,
+      redactExportText(entry.id, options),
+      redactExportText(entry.kind, options),
+      redactExportText(entry.label, options),
+      redactExportText(entry.sublabel, options),
       entry.startMs,
       entry.durationMs,
-      entry.status,
+      redactExportText(entry.status, options),
       entry.tokens,
       entry.costUsd,
     ]
@@ -1961,22 +1977,38 @@ function renderFindingsSection(state: PlaygroundState): string {
 }
 
 function renderExportSection(state: PlaygroundState): string {
+  const redactOpts: ExportRedactionOptions = {
+    redact: !state.exportRawUnredacted,
+  };
   const badgeOptions = {
     ignoreResponse: state.ignoreResponseDiffs,
     customBaselineCassette: state.customBaselineCassette,
     customActualCassette: state.customActualCassette,
     normalizerConfig: state.normalizerConfig,
+    ...redactOpts,
   };
   const badgeSpec = buildBadgeSpecFromArtifact(
     state.artifact,
     state.badgeLabel,
     badgeOptions
   );
-  const svg = generateSvgBadge(badgeSpec);
+  const svg = generateSvgBadge(badgeSpec, redactOpts);
   const svgDataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
   return `
     <div class="tab-content">
+      <div class="studio-card" style="margin-bottom:14px">
+        <div class="section-head" style="margin-bottom:0">
+          <div>
+            <label class="diff-ignore">
+              <input type="checkbox" data-export-toggle="rawUnredacted" ${state.exportRawUnredacted ? "checked" : ""} />
+              Export raw unredacted data (unsafe: opt-in only)
+            </label>
+            <div class="section-hint">Default: clipboard copies and file downloads scrub secrets and PII. Enable only for trusted local debugging.</div>
+          </div>
+        </div>
+      </div>
+
       <div class="export-grid">
         <div class="studio-card">
           <div class="section-head">
@@ -2294,6 +2326,7 @@ export function mountPlayground(root: HTMLElement): void {
       seed: DEFAULT_FAULT_SEED,
     },
     otlpIncludeContent: false,
+    exportRawUnredacted: false,
     validationErrors: [],
     findingFilter: "all",
     spanFilter: initialHash.filter,
@@ -2321,6 +2354,13 @@ export function mountPlayground(root: HTMLElement): void {
       ? `${ICONS.check} ${escapeHtml(state.copyStatus)}`
       : "";
   };
+
+  const exportRedactOpts = (): ExportRedactionOptions => ({
+    redact: !state.exportRawUnredacted,
+  });
+
+  const toastSuffix = (): string =>
+    state.exportRawUnredacted ? " (unredacted)" : "";
 
   const setToast = (msg: string) => {
     state.copyStatus = msg;
@@ -2399,6 +2439,7 @@ export function mountPlayground(root: HTMLElement): void {
     state.validationErrors = [];
     state.activeSampleId = "custom";
     state.sampleMenuOpen = false;
+    state.exportRawUnredacted = false;
     state.artifact = res.artifact;
     state.customBaselineCassette = null;
     state.customActualCassette = null;
@@ -2450,11 +2491,11 @@ export function mountPlayground(root: HTMLElement): void {
     setToast(`Loaded ${sourceLabel}`);
   };
 
-  const copyText = async (text: string, label: string) => {
+  const copyText = async (text: string, label: string, rawSuffix = "") => {
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
-        setToast(`${label} copied`);
+        setToast(`${label} copied${rawSuffix}`);
       } else {
         setToast(`Clipboard unavailable. Select and copy ${label}`);
       }
@@ -2495,6 +2536,7 @@ export function mountPlayground(root: HTMLElement): void {
           if (leftCassette && rightCassette) {
             state.validationErrors = [];
             state.activeSampleId = "custom";
+            state.exportRawUnredacted = false;
             state.artifact = {
               kind: "drift-pair",
               name: `${leftCassette.cassette.name} vs ${rightCassette.cassette.name}`,
@@ -2529,6 +2571,7 @@ export function mountPlayground(root: HTMLElement): void {
           if (cassette && report) {
             state.validationErrors = [];
             state.activeSampleId = "custom";
+            state.exportRawUnredacted = false;
             state.artifact = cassette;
             state.rawInput = leftCassette ? leftText : rightText;
             state.actualCassetteInput = "";
@@ -2561,6 +2604,7 @@ export function mountPlayground(root: HTMLElement): void {
             state.validationErrors = [];
             state.activeSampleId = "custom";
             state.sampleMenuOpen = false;
+            state.exportRawUnredacted = false;
             state.artifact = {
               kind: "report-diff",
               reportDiff,
@@ -2820,7 +2864,11 @@ export function mountPlayground(root: HTMLElement): void {
       const sel = resolveSelectedEntry(visible, state.selectedEntryId);
       if (sel) {
         e.preventDefault();
-        void copyText(formatJson(sel.detail), "Span JSON");
+        void copyText(
+          redactExportJson(sel.detail, exportRedactOpts()),
+          "Span JSON",
+          toastSuffix()
+        );
       }
       return;
     }
@@ -3496,6 +3544,13 @@ export function mountPlayground(root: HTMLElement): void {
       });
     });
 
+    root.querySelectorAll<HTMLInputElement>('[data-export-toggle="rawUnredacted"]').forEach((cb) => {
+      cb.addEventListener("change", () => {
+        state.exportRawUnredacted = cb.checked;
+        render();
+      });
+    });
+
     const mdOutput = root.querySelector<HTMLTextAreaElement>("#pr-markdown-output");
     if (mdOutput) {
       mdOutput.value = generateMarkdownSummary(state.artifact, {
@@ -3503,6 +3558,7 @@ export function mountPlayground(root: HTMLElement): void {
         customBaselineCassette: state.customBaselineCassette,
         customActualCassette: state.customActualCassette,
         normalizerConfig: state.normalizerConfig,
+        ...exportRedactOpts(),
       });
     }
 
@@ -3540,6 +3596,7 @@ export function mountPlayground(root: HTMLElement): void {
     if (badgeInput) {
       badgeInput.addEventListener("input", () => {
         state.badgeLabel = badgeInput.value;
+        const redactOpts = exportRedactOpts();
         const spec = buildBadgeSpecFromArtifact(
           state.artifact,
           state.badgeLabel,
@@ -3548,9 +3605,10 @@ export function mountPlayground(root: HTMLElement): void {
             customBaselineCassette: state.customBaselineCassette,
             customActualCassette: state.customActualCassette,
             normalizerConfig: state.normalizerConfig,
+            ...redactOpts,
           }
         );
-        const svg = generateSvgBadge(spec);
+        const svg = generateSvgBadge(spec, redactOpts);
         const img = root.querySelector<HTMLImageElement>(".badge-canvas img");
         if (img) {
           img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -3702,6 +3760,7 @@ export function mountPlayground(root: HTMLElement): void {
       const loaded = artifactFromPreset(id);
       state.activeSampleId = id;
       state.sampleMenuOpen = false;
+      state.exportRawUnredacted = false;
       state.artifact = loaded.artifact;
       state.rawInput = loaded.rawInput;
       state.validationErrors = [];
@@ -3993,6 +4052,7 @@ export function mountPlayground(root: HTMLElement): void {
               state.validationErrors = [];
               state.customBaselineCassette = null;
               state.customActualCassette = validated.data;
+              state.exportRawUnredacted = false;
             }
           } catch (err) {
             state.validationErrors = [
@@ -4034,7 +4094,11 @@ export function mountPlayground(root: HTMLElement): void {
           render();
           setToast("Normalizers reset");
         } else if (action === "copy-normalizer-config") {
-          void copyText(renderNormalizerTsCode(state.normalizerConfig), "Normalizer TS config");
+          void copyText(
+            redactExportText(renderNormalizerTsCode(state.normalizerConfig), exportRedactOpts()),
+            "Normalizer TS config",
+            toastSuffix()
+          );
         } else if (action === "policy-defaults") {
           state.policyConfig = defaultPolicyConfigForArtifact(
             state.artifact,
@@ -4081,7 +4145,11 @@ export function mountPlayground(root: HTMLElement): void {
           render();
           setToast("Cleared policy rules");
         } else if (action === "copy-policy-code") {
-          void copyText(generateScorerCodeSnippet(state.policyConfig), "Scorer TS code");
+          void copyText(
+            redactExportText(generateScorerCodeSnippet(state.policyConfig), exportRedactOpts()),
+            "Scorer TS code",
+            toastSuffix()
+          );
         } else if (action === "validate-schema-probe") {
           const checked = runSchemaProbe(state.schemaProbeInput);
           state.schemaProbeResult = checked.result;
@@ -4125,13 +4193,21 @@ export function mountPlayground(root: HTMLElement): void {
           );
           const sel = resolveSelectedEntry(visible, state.selectedEntryId);
           if (sel) {
-            void copyText(formatJson(sel.detail), "Span JSON");
+            void copyText(
+              redactExportJson(sel.detail, exportRedactOpts()),
+              "Span JSON",
+              toastSuffix()
+            );
           }
         } else if (action === "expand-json") {
           state.jsonExpanded = true;
           render();
         } else if (action === "copy-fp-chip") {
-          void copyText(btn.dataset.fp ?? "", "Fingerprint");
+          void copyText(
+            redactExportText(btn.dataset.fp ?? "", exportRedactOpts()),
+            "Fingerprint",
+            toastSuffix()
+          );
         } else if (action === "copy-fingerprint" || action === "copy-jcs") {
           const visible = filterEntries(
             getTimelineSummary(state.artifact).entries,
@@ -4140,9 +4216,17 @@ export function mountPlayground(root: HTMLElement): void {
           );
           const sel = resolveSelectedEntry(visible, state.selectedEntryId);
           if (sel && isCassetteInteraction(sel.detail)) {
+            const redactOpts = exportRedactOpts();
+            const text =
+              action === "copy-fingerprint"
+                ? redactExportText(sel.detail.fingerprint, redactOpts)
+                : state.exportRawUnredacted
+                  ? fingerprintEnvelope(sel.detail)
+                  : fingerprintEnvelope(redactExportValue(sel.detail, redactOpts));
             void copyText(
-              action === "copy-fingerprint" ? sel.detail.fingerprint : fingerprintEnvelope(sel.detail),
-              action === "copy-fingerprint" ? "SHA-256" : "JCS envelope"
+              text,
+              action === "copy-fingerprint" ? "SHA-256" : "JCS envelope",
+              toastSuffix()
             );
           }
         } else if (action === "jump-finding") {
@@ -4203,6 +4287,7 @@ export function mountPlayground(root: HTMLElement): void {
               return;
             }
             state.customCurrentReport = res.data;
+            state.exportRawUnredacted = false;
             state.validationErrors = [];
             render();
             setToast("Computed baseline vs candidate report diff");
@@ -4260,6 +4345,7 @@ export function mountPlayground(root: HTMLElement): void {
             setToast("Downloaded evalvcr.otlp.json");
           }
         } else if (action === "copy-sarif" || action === "download-sarif") {
+          const redactOpts = exportRedactOpts();
           let sarifObj: unknown = null;
           const report =
             state.companionFindings?.kind === "report"
@@ -4270,29 +4356,33 @@ export function mountPlayground(root: HTMLElement): void {
                   ? state.artifact.current ?? null
                   : null;
           if (report) {
-            sarifObj = reportToSarif(report);
+            sarifObj = reportToSarif(report, undefined, redactOpts);
           } else if (state.artifact.kind === "doctor") {
-            sarifObj = doctorToSarif(state.artifact.doctor);
+            sarifObj = doctorToSarif(state.artifact.doctor, undefined, redactOpts);
           } else if (state.artifact.kind === "verify") {
-            sarifObj = verifyToSarif(state.artifact.verify);
+            sarifObj = verifyToSarif(state.artifact.verify, undefined, redactOpts);
           } else if (state.artifact.kind === "diff") {
-            sarifObj = driftToSarif(state.artifact.diff);
+            sarifObj = driftToSarif(state.artifact.diff, undefined, redactOpts);
           } else if (state.artifact.kind === "cassette") {
             sarifObj = doctorToSarif(
-              doctorCassetteInBrowser(state.artifact.cassette, `${state.artifact.cassette.name}.evalvcr.json`)
+              doctorCassetteInBrowser(state.artifact.cassette, `${state.artifact.cassette.name}.evalvcr.json`),
+              undefined,
+              redactOpts
             );
           } else if (state.artifact.kind === "drift-pair") {
             sarifObj = doctorToSarif(
-              doctorCassetteInBrowser(state.artifact.actual, `${state.artifact.actual.name}.evalvcr.json`)
+              doctorCassetteInBrowser(state.artifact.actual, `${state.artifact.actual.name}.evalvcr.json`),
+              undefined,
+              redactOpts
             );
           }
           if (!sarifObj) {
             setToast("No findings to export as SARIF");
             return;
           }
-          const sarif = JSON.stringify(sarifObj, null, 2);
+          const sarif = redactExportJson(sarifObj, redactOpts);
           if (action === "copy-sarif") {
-            void copyText(sarif, "SARIF");
+            void copyText(sarif, "SARIF", toastSuffix());
           } else {
             const blob = new Blob([sarif], { type: "application/sarif+json" });
             const url = URL.createObjectURL(blob);
@@ -4303,7 +4393,7 @@ export function mountPlayground(root: HTMLElement): void {
             link.click();
             document.body.removeChild(link);
             window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-            setToast("Downloaded evalvcr.sarif");
+            setToast(`Downloaded evalvcr.sarif${toastSuffix()}`);
           }
         } else if (action === "copy-markdown") {
           void copyText(
@@ -4312,19 +4402,24 @@ export function mountPlayground(root: HTMLElement): void {
               customBaselineCassette: state.customBaselineCassette,
               customActualCassette: state.customActualCassette,
               normalizerConfig: state.normalizerConfig,
+              ...exportRedactOpts(),
             }),
-            "Markdown"
+            "Markdown",
+            toastSuffix()
           );
         } else if (action === "copy-svg") {
-            const svg = generateSvgBadge(
-              buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel, {
-                ignoreResponse: state.ignoreResponseDiffs,
-                customBaselineCassette: state.customBaselineCassette,
-                customActualCassette: state.customActualCassette,
-                normalizerConfig: state.normalizerConfig,
-              })
-            );
-          void copyText(svg, "SVG");
+          const redactOpts = exportRedactOpts();
+          const svg = generateSvgBadge(
+            buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel, {
+              ignoreResponse: state.ignoreResponseDiffs,
+              customBaselineCassette: state.customBaselineCassette,
+              customActualCassette: state.customActualCassette,
+              normalizerConfig: state.normalizerConfig,
+              ...redactOpts,
+            }),
+            redactOpts
+          );
+          void copyText(svg, "SVG", toastSuffix());
         } else if (action === "export-csv" || action === "copy-timeline-md" || action === "export-timeline-md" || action === "export-timeline-json") {
           const summary = getTimelineSummary(state.artifact);
           const visible = filterEntries(
@@ -4336,14 +4431,20 @@ export function mountPlayground(root: HTMLElement): void {
             setToast("No spans to export");
             return;
           }
+          const redactOpts = exportRedactOpts();
           const timelineOpts = {
             label: state.artifact.label,
             spanFilter: state.spanFilter,
             spanQuery: state.spanQuery,
             totalCount: summary.entries.length,
+            ...redactOpts,
           };
           if (action === "copy-timeline-md") {
-            void copyText(serializeTimelineMarkdown(visible, timelineOpts), "Timeline Markdown");
+            void copyText(
+              serializeTimelineMarkdown(visible, timelineOpts),
+              "Timeline Markdown",
+              toastSuffix()
+            );
             return;
           }
           const isJson = action === "export-timeline-json";
@@ -4358,8 +4459,8 @@ export function mountPlayground(root: HTMLElement): void {
             ? serializeTimelineJson(visible, timelineOpts)
             : isMd
               ? serializeTimelineMarkdown(visible, timelineOpts)
-              : serializeTimelineCsv(visible);
-          const filename = `evalvcr-${slugifyFilename(state.artifact.label)}-timeline.${ext}`;
+              : serializeTimelineCsv(visible, redactOpts);
+          const filename = `evalvcr-${slugifyFilename(redactExportText(state.artifact.label, redactOpts))}-timeline.${ext}`;
           const blob = new Blob([content], { type: mime });
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");
@@ -4370,7 +4471,7 @@ export function mountPlayground(root: HTMLElement): void {
           document.body.removeChild(link);
           window.setTimeout(() => URL.revokeObjectURL(url), 1000);
           setToast(
-            `Exported ${visible.length} ${visible.length === 1 ? "span" : "spans"} to ${filename}`
+            `Exported ${visible.length} ${visible.length === 1 ? "span" : "spans"} to ${filename}${toastSuffix()}`
           );
         } else if (action === "copy-diff-md" || action === "export-diff-md" || action === "export-diff-json") {
           const diffOpts = {
@@ -4378,9 +4479,14 @@ export function mountPlayground(root: HTMLElement): void {
             customBaselineCassette: state.customBaselineCassette,
             customActualCassette: state.customActualCassette,
             normalizerConfig: state.normalizerConfig,
+            ...exportRedactOpts(),
           };
           if (action === "copy-diff-md") {
-            void copyText(serializeDriftExportMarkdown(state.artifact, diffOpts), "Drift Markdown");
+            void copyText(
+              serializeDriftExportMarkdown(state.artifact, diffOpts),
+              "Drift Markdown",
+              toastSuffix()
+            );
             return;
           }
           const isJson = action === "export-diff-json";
@@ -4389,7 +4495,7 @@ export function mountPlayground(root: HTMLElement): void {
           const content = isJson
             ? serializeDriftExportJson(state.artifact, diffOpts)
             : serializeDriftExportMarkdown(state.artifact, diffOpts);
-          const filename = `evalvcr-${slugifyFilename(state.artifact.label)}-diff.${ext}`;
+          const filename = `evalvcr-${slugifyFilename(redactExportText(state.artifact.label, diffOpts))}-diff.${ext}`;
           const blob = new Blob([content], { type: mime });
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");
@@ -4399,16 +4505,19 @@ export function mountPlayground(root: HTMLElement): void {
           link.click();
           document.body.removeChild(link);
           window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-          setToast(`Exported ${filename}`);
+          setToast(`Exported ${filename}${toastSuffix()}`);
         } else if (action === "download-svg") {
-            const svg = generateSvgBadge(
-              buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel, {
-                ignoreResponse: state.ignoreResponseDiffs,
-                customBaselineCassette: state.customBaselineCassette,
-                customActualCassette: state.customActualCassette,
-                normalizerConfig: state.normalizerConfig,
-              })
-            );
+          const redactOpts = exportRedactOpts();
+          const svg = generateSvgBadge(
+            buildBadgeSpecFromArtifact(state.artifact, state.badgeLabel, {
+              ignoreResponse: state.ignoreResponseDiffs,
+              customBaselineCassette: state.customBaselineCassette,
+              customActualCassette: state.customActualCassette,
+              normalizerConfig: state.normalizerConfig,
+              ...redactOpts,
+            }),
+            redactOpts
+          );
           const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
           const url = URL.createObjectURL(blob);
           const link = document.createElement("a");
@@ -4418,7 +4527,7 @@ export function mountPlayground(root: HTMLElement): void {
           link.click();
           document.body.removeChild(link);
           window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-          setToast("Downloaded evalvcr-badge.svg");
+          setToast(`Downloaded evalvcr-badge.svg${toastSuffix()}`);
         }
       });
     });
