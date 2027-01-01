@@ -3,16 +3,21 @@
 // apps/playground/src/schema.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | zero-dependency validation & strict drift diffing
 
+import { diffReportsInBrowser } from "./report-diff";
 import type {
   CassetteDriftReport,
   CassetteInteractionV1,
   CassetteV1,
+  DoctorSummaryV1,
   DriftDiffItem,
   DriftPairPayload,
   EvalVcrDiffV1,
   InteractionDriftEntry,
   LoadedArtifact,
+  ReportDiffPairPayload,
+  ReportDiffV1,
   ReportV1,
+  VerifySummaryV1,
 } from "./types";
 
 const VALID_INTERACTION_KINDS: ReadonlySet<string> = new Set([
@@ -572,6 +577,303 @@ export function validateDiffV1(input: unknown): ValidationResult<EvalVcrDiffV1> 
   return { valid: true, data: input as unknown as EvalVcrDiffV1, errors: [] };
 }
 
+export function validateDoctorV1(input: unknown): ValidationResult<DoctorSummaryV1> {
+  const errors: string[] = [];
+  if (!isRecord(input)) {
+    return { valid: false, errors: ["Doctor report must be a JSON object"] };
+  }
+  if (input.schemaVersion !== "evalvcr.doctor.v1") {
+    errors.push('schemaVersion must equal "evalvcr.doctor.v1"');
+  }
+  if (typeof input.ok !== "boolean") errors.push("ok must be a boolean");
+  if (!isFiniteNumber(input.checked)) errors.push("checked must be a finite number");
+  if (!isRecord(input.counts)) {
+    errors.push("counts must be an object");
+  } else {
+    for (const key of ["error", "warning", "info"] as const) {
+      if (!isFiniteNumber(input.counts[key])) {
+        errors.push(`counts.${key} must be a finite number`);
+      }
+    }
+  }
+  if (!Array.isArray(input.findings)) {
+    errors.push("findings must be an array");
+  } else {
+    input.findings.forEach((f, idx) => {
+      if (!isRecord(f)) {
+        errors.push(`findings[${idx}] must be an object`);
+        return;
+      }
+      if (
+        typeof f.ruleId !== "string" ||
+        typeof f.file !== "string" ||
+        typeof f.message !== "string" ||
+        typeof f.remediation !== "string"
+      ) {
+        errors.push(`findings[${idx}] ruleId/file/message/remediation must be strings`);
+      }
+      if (typeof f.severity !== "string" || !VALID_SEVERITIES.has(f.severity)) {
+        errors.push(`findings[${idx}].severity must be info|warning|error`);
+      }
+      if (
+        f.interactionSeq !== undefined &&
+        (!isFiniteNumber(f.interactionSeq) ||
+          !Number.isSafeInteger(f.interactionSeq) ||
+          f.interactionSeq < 0)
+      ) {
+        errors.push(`findings[${idx}].interactionSeq must be a non-negative safe integer`);
+      }
+      if (f.path !== undefined && typeof f.path !== "string") {
+        errors.push(`findings[${idx}].path must be a string`);
+      }
+      if (f.suggestedNormalizer !== undefined && typeof f.suggestedNormalizer !== "string") {
+        errors.push(`findings[${idx}].suggestedNormalizer must be a string`);
+      }
+    });
+  }
+  if (errors.length > 0) return { valid: false, errors };
+  collectNonFinite(input, errors);
+  if (errors.length > 0) return { valid: false, errors };
+  return { valid: true, data: input as unknown as DoctorSummaryV1, errors: [] };
+}
+
+export function validateVerifyV1(input: unknown): ValidationResult<VerifySummaryV1> {
+  const errors: string[] = [];
+  if (!isRecord(input)) {
+    return { valid: false, errors: ["Verify report must be a JSON object"] };
+  }
+  if (input.schemaVersion !== "evalvcr.verify.v1") {
+    errors.push('schemaVersion must equal "evalvcr.verify.v1"');
+  }
+  if (typeof input.ok !== "boolean") errors.push("ok must be a boolean");
+  for (const key of ["checked", "passed", "failed"] as const) {
+    if (!isFiniteNumber(input[key])) errors.push(`${key} must be a finite number`);
+  }
+  if (!Array.isArray(input.files)) {
+    errors.push("files must be an array");
+  } else {
+    input.files.forEach((f, idx) => {
+      if (!isRecord(f)) {
+        errors.push(`files[${idx}] must be an object`);
+        return;
+      }
+      if (typeof f.file !== "string" || typeof f.ok !== "boolean") {
+        errors.push(`files[${idx}].file/ok invalid`);
+      }
+      if (f.kind !== "cassette" && f.kind !== "report" && f.kind !== "unknown") {
+        errors.push(`files[${idx}].kind must be cassette|report|unknown`);
+      }
+      if (!Array.isArray(f.issues) || f.issues.some((i) => typeof i !== "string")) {
+        errors.push(`files[${idx}].issues must be an array of strings`);
+      }
+    });
+  }
+  if (errors.length > 0) return { valid: false, errors };
+  collectNonFinite(input, errors);
+  if (errors.length > 0) return { valid: false, errors };
+  return { valid: true, data: input as unknown as VerifySummaryV1, errors: [] };
+}
+
+function validateBudgetObject(
+  budget: unknown,
+  prefix: string,
+  errors: string[]
+): void {
+  if (!isRecord(budget)) {
+    errors.push(`${prefix} must be an object`);
+    return;
+  }
+  for (const [k, max] of [
+    ["maxScoreDrop", 1],
+    ["maxLatencyIncreasePct", undefined],
+    ["maxTokenIncreasePct", undefined],
+    ["maxCostIncreaseUsd", undefined],
+  ] as const) {
+    const val = budget[k];
+    if (val !== undefined) {
+      if (!isFiniteNumber(val) || val < 0 || (max !== undefined && val > max)) {
+        errors.push(
+          `${prefix}.${k} must be a finite number ${max !== undefined ? `in 0..${max}` : ">= 0"}`
+        );
+      }
+    }
+  }
+  if (budget.failOnNewFinding !== undefined) {
+    const g =
+      typeof budget.failOnNewFinding === "string"
+        ? budget.failOnNewFinding.toLowerCase()
+        : "";
+    if (g !== "error" && g !== "warning" && g !== "info" && g !== "off") {
+      errors.push(`${prefix}.failOnNewFinding must be error|warning|info|off`);
+    }
+  }
+}
+
+export function validateReportDiffV1(input: unknown): ValidationResult<ReportDiffV1> {
+  const errors: string[] = [];
+  if (!isRecord(input)) {
+    return { valid: false, errors: ["Report diff must be a JSON object"] };
+  }
+  if (input.schemaVersion !== "evalvcr.report-diff.v1") {
+    errors.push('schemaVersion must equal "evalvcr.report-diff.v1"');
+  }
+  if (typeof input.hasRegression !== "boolean") {
+    errors.push("hasRegression must be a boolean");
+  }
+  for (const side of ["baseline", "current"] as const) {
+    const meta = input[side];
+    if (!isRecord(meta)) {
+      errors.push(`${side} must be an object`);
+      continue;
+    }
+    if (typeof meta.runId !== "string" || typeof meta.status !== "string") {
+      errors.push(`${side}.runId and status must be strings`);
+    }
+    if (!isFiniteNumber(meta.averageScore) || !isFiniteNumber(meta.passRate)) {
+      errors.push(`${side}.averageScore and passRate must be finite numbers`);
+    }
+  }
+  if (!isRecord(input.deltas)) {
+    errors.push("deltas must be an object");
+  } else {
+    for (const key of [
+      "averageScore",
+      "passRate",
+      "casesPassed",
+      "casesFailed",
+      "findingsCount",
+      "totalDurationMs",
+      "totalTokens",
+      "totalCostUsd",
+    ] as const) {
+      if (!isFiniteNumber(input.deltas[key])) {
+        errors.push(`deltas.${key} must be a finite number`);
+      }
+    }
+  }
+  if (!isRecord(input.counts)) {
+    errors.push("counts must be an object");
+  } else {
+    for (const key of [
+      "regressedCases",
+      "improvedCases",
+      "unchangedCases",
+      "addedCases",
+      "removedCases",
+      "newFindings",
+      "resolvedFindings",
+    ] as const) {
+      const val = input.counts[key];
+      if (!isFiniteNumber(val) || !Number.isSafeInteger(val) || val < 0) {
+        errors.push(`counts.${key} must be a non-negative safe integer`);
+      }
+    }
+  }
+  for (const arrKey of ["regressions", "improvements"] as const) {
+    if (!Array.isArray(input[arrKey])) {
+      errors.push(`${arrKey} must be an array`);
+    } else {
+      (input[arrKey] as unknown[]).forEach((item, idx) => {
+        if (!isRecord(item)) {
+          errors.push(`${arrKey}[${idx}] must be an object`);
+          return;
+        }
+        if (typeof item.suite !== "string" || typeof item.caseName !== "string") {
+          errors.push(`${arrKey}[${idx}].suite and caseName must be strings`);
+        }
+        if (
+          typeof item.baselinePassed !== "boolean" ||
+          typeof item.currentPassed !== "boolean" ||
+          !isFiniteNumber(item.baselineScore) ||
+          !isFiniteNumber(item.currentScore) ||
+          !isFiniteNumber(item.scoreDelta)
+        ) {
+          errors.push(`${arrKey}[${idx}] score/status fields invalid`);
+        }
+      });
+    }
+  }
+  for (const arrKey of ["addedCases", "removedCases"] as const) {
+    if (!Array.isArray(input[arrKey])) {
+      errors.push(`${arrKey} must be an array`);
+    } else {
+      (input[arrKey] as unknown[]).forEach((item, idx) => {
+        if (!isRecord(item) || typeof item.suite !== "string" || typeof item.caseName !== "string") {
+          errors.push(`${arrKey}[${idx}] must be an object with suite and caseName strings`);
+        }
+      });
+    }
+  }
+  for (const arrKey of ["newFindings", "resolvedFindings"] as const) {
+    if (!Array.isArray(input[arrKey])) {
+      errors.push(`${arrKey} must be an array`);
+    } else {
+      (input[arrKey] as unknown[]).forEach((item, idx) => {
+        if (!isRecord(item)) {
+          errors.push(`${arrKey}[${idx}] must be an object`);
+          return;
+        }
+        if (
+          typeof item.ruleId !== "string" ||
+          typeof item.message !== "string" ||
+          typeof item.remediation !== "string" ||
+          typeof item.severity !== "string" ||
+          !VALID_SEVERITIES.has(item.severity)
+        ) {
+          errors.push(`${arrKey}[${idx}] finding fields invalid`);
+        }
+      });
+    }
+  }
+  if (input.budget !== undefined) {
+    validateBudgetObject(input.budget, "budget", errors);
+  }
+  if (input.budgetChecks !== undefined) {
+    if (!Array.isArray(input.budgetChecks)) {
+      errors.push("budgetChecks must be an array");
+    } else {
+      input.budgetChecks.forEach((chk, idx) => {
+        if (
+          !isRecord(chk) ||
+          typeof chk.metric !== "string" ||
+          typeof chk.passed !== "boolean" ||
+          typeof chk.message !== "string"
+        ) {
+          errors.push(`budgetChecks[${idx}] must have metric, passed, and message`);
+        }
+      });
+    }
+  }
+  if (errors.length > 0) return { valid: false, errors };
+  collectNonFinite(input, errors);
+  if (errors.length > 0) return { valid: false, errors };
+  return { valid: true, data: input as unknown as ReportDiffV1, errors: [] };
+}
+
+export function validateReportDiffPair(
+  input: unknown
+): ValidationResult<ReportDiffPairPayload> {
+  const errors: string[] = [];
+  if (!isRecord(input)) {
+    return { valid: false, errors: ["Report diff pair payload must be a JSON object"] };
+  }
+  if (input.schemaVersion !== "evalvcr.report-diff-pair.v1") {
+    errors.push('schemaVersion must equal "evalvcr.report-diff-pair.v1"');
+  }
+  if (typeof input.name !== "string" || input.name.length === 0) {
+    errors.push("name must be a non-empty string");
+  }
+  const baseRes = validateReportV1(input.baseline);
+  if (!baseRes.valid) errors.push(...baseRes.errors.map((e) => `baseline.${e}`));
+  const currRes = validateReportV1(input.current);
+  if (!currRes.valid) errors.push(...currRes.errors.map((e) => `current.${e}`));
+  if (input.budget !== undefined) {
+    validateBudgetObject(input.budget, "budget", errors);
+  }
+  if (errors.length > 0) return { valid: false, errors };
+  return { valid: true, data: input as unknown as ReportDiffPairPayload, errors: [] };
+}
+
 export type ParseArtifactResult =
   | { ok: true; artifact: LoadedArtifact }
   | { ok: false; errors: string[] };
@@ -660,10 +962,65 @@ export function parseArtifactJson(
     };
   }
 
+  if (parsed.schemaVersion === "evalvcr.doctor.v1") {
+    const res = validateDoctorV1(parsed);
+    if (!res.valid) {
+      return { ok: false, errors: res.errors };
+    }
+    return {
+      ok: true,
+      artifact: { kind: "doctor", doctor: res.data, label },
+    };
+  }
+
+  if (parsed.schemaVersion === "evalvcr.verify.v1") {
+    const res = validateVerifyV1(parsed);
+    if (!res.valid) {
+      return { ok: false, errors: res.errors };
+    }
+    return {
+      ok: true,
+      artifact: { kind: "verify", verify: res.data, label },
+    };
+  }
+
+  if (parsed.schemaVersion === "evalvcr.report-diff.v1") {
+    const res = validateReportDiffV1(parsed);
+    if (!res.valid) {
+      return { ok: false, errors: res.errors };
+    }
+    return {
+      ok: true,
+      artifact: { kind: "report-diff", reportDiff: res.data, label },
+    };
+  }
+
+  if (parsed.schemaVersion === "evalvcr.report-diff-pair.v1") {
+    const res = validateReportDiffPair(parsed);
+    if (!res.valid) {
+      return { ok: false, errors: res.errors };
+    }
+    const reportDiff = diffReportsInBrowser(
+      res.data.baseline,
+      res.data.current,
+      res.data.budget
+    );
+    return {
+      ok: true,
+      artifact: {
+        kind: "report-diff",
+        reportDiff,
+        baseline: res.data.baseline,
+        current: res.data.current,
+        label,
+      },
+    };
+  }
+
   return {
     ok: false,
     errors: [
-      `Unsupported or missing schemaVersion (${JSON.stringify(parsed.schemaVersion)}). Expected "evalvcr.report.v1", "evalvcr.cassette.v1", "evalvcr.drift-pair.v1", or "evalvcr.diff.v1".`,
+      `Unsupported or missing schemaVersion (${JSON.stringify(parsed.schemaVersion)}). Expected "evalvcr.report.v1", "evalvcr.cassette.v1", "evalvcr.drift-pair.v1", "evalvcr.diff.v1", "evalvcr.doctor.v1", "evalvcr.verify.v1", "evalvcr.report-diff.v1", or "evalvcr.report-diff-pair.v1".`,
     ],
   };
 }

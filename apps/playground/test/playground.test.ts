@@ -529,7 +529,7 @@ describe("Markdown PR summary & SVG badge generation", () => {
 
     // Presets and tabs render as visible 2-column grids instead of silent horizontal scroll strips
     expect(mobileBlock).toMatch(
-      /\.scenario-pills\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(140px,\s*1fr\)\)/s
+      /\.scenario-bar\.menu-open\s+\.scenario-inline-pills\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s
     );
     expect(mobileBlock).toMatch(
       /\.tabs-list\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s
@@ -544,12 +544,12 @@ describe("Markdown PR summary & SVG badge generation", () => {
     expect(mobileBlock).not.toMatch(/\.wf-track\s*\{\s*display:\s*none/);
   });
 
-  it("shows companion security findings on a cassette and an empty state for imported diffs", () => {
+  it("shows companion security findings on a cassette and SARIF drift export on imported diffs", () => {
     const streaming = SAMPLE_PRESETS.find((preset) => preset.id === "streaming-gemini-guard");
     expect(streaming?.findings?.findings.length).toBeGreaterThan(0);
     const viewer = readFileSync(resolve(playgroundRoot, "src/viewer.ts"), "utf8");
     expect(viewer).toContain("companionFindingsHtml");
-    expect(viewer).toContain("Imported diffs have no security findings");
+    expect(viewer).toContain("Cassette Drift Diagnostics (SARIF 2.1.0)");
     expect(viewer).toContain("companionReport");
     expect(viewer).toContain("artifact.kind === \"diff\"");
   });

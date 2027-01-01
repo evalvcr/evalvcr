@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { sanitizeReportForPersistence } from "../scrub.js";
 import type { EvalStorage, ReportV1, RunSummaryRecord } from "../types.js";
 
 interface HistoryFileShape {
@@ -100,11 +101,12 @@ export class JsonFileStorage implements EvalStorage {
       await this.init();
     }
     this.reloadIfChanged();
-    const idx = this.runs.findIndex((r) => r.runId === report.runId);
+    const safeReport = sanitizeReportForPersistence(report);
+    const idx = this.runs.findIndex((r) => r.runId === safeReport.runId);
     if (idx >= 0) {
-      this.runs[idx] = report;
+      this.runs[idx] = safeReport;
     } else {
-      this.runs.unshift(report);
+      this.runs.unshift(safeReport);
     }
     // Keep up to 500 most recent runs to bound disk usage
     if (this.runs.length > 500) {

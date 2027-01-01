@@ -9,7 +9,8 @@ import copy
 import dataclasses
 import json
 import re
-from collections.abc import Mapping
+import unicodedata
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -55,6 +56,8 @@ _SENSITIVE_KEY_NAMES: frozenset[str] = frozenset(
         "apikey",
         "password",
         "passwd",
+        "pwd",
+        "matkhau",
         "passphrase",
         "secret",
         "clientsecret",
@@ -409,11 +412,98 @@ _TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
 _US_SSN_RE = re.compile(r"(?<![0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])", re.ASCII)
 
 _CARD_CANDIDATE_RE = re.compile(
-    r"(?<![0-9])(?:[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{3}|[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{5}|[0-9]{13,19})(?![0-9])",
+    r"(?<![0-9])(?:[0-9]{4}[ .-][0-9]{4}[ .-][0-9]{4}[ .-][0-9]{4}[ .-][0-9]{3}|[0-9]{4}[ .-][0-9]{4}[ .-][0-9]{4}[ .-][0-9]{4}|[0-9]{4}[ .-][0-9]{6}[ .-][0-9]{5}|[0-9]{13,19})(?![0-9])",
     re.ASCII,
 )
 
 _LUHN_DIGITS_RE = re.compile(r"\A[0-9]{13,19}\Z", re.ASCII)
+
+_INLINE_COOKIE_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])((?:Set-Cookie|Cookie):[ \t]+)([^\r\n]+)",
+    re.I | re.ASCII,
+)
+_INLINE_FREE_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(x-api-key|api[_-]?key|password|passwd|pwd|mat[_-]?khau)[ \t]*([:=])[ \t]*",
+    re.I | re.ASCII,
+)
+_INLINE_EXCLUDE_WORDS: frozenset[str] = frozenset(
+    {
+        "required",
+        "missing",
+        "invalid",
+        "string",
+        "number",
+        "boolean",
+        "optional",
+        "example",
+        "placeholder",
+        "redacted",
+        "unchanged",
+        "unknown",
+        "masked",
+        "hidden",
+        "changeme",
+        "true",
+        "false",
+        "null",
+        "undefined",
+        "none",
+        "empty",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ScrubRule:
+    id: str
+    pattern: re.Pattern[str] | str
+    replacement: str = REDACTED_SECRET
+
+
+_VI_VN_RULES: tuple[ScrubRule, ...] = (
+    ScrubRule(
+        id="vi-vn-phone",
+        pattern=re.compile(
+            r"(?<![0-9A-Za-z])(?:\+84[ .-]?|0)(?:3|5|7|8|9)[0-9](?:[ .-]?[0-9]){7}(?![0-9])",
+            re.ASCII,
+        ),
+        replacement=REDACTED_PII,
+    ),
+    ScrubRule(
+        id="vi-vn-phone",
+        pattern=re.compile(
+            r"(?<![0-9A-Za-z])84[ .-](?:3|5|7|8|9)[0-9](?:[ .-]?[0-9]){7}(?![0-9])",
+            re.ASCII,
+        ),
+        replacement=REDACTED_PII,
+    ),
+    ScrubRule(
+        id="vi-vn-cccd",
+        pattern=re.compile(
+            r"(?<![0-9])0(?:0[1-9]|[1-8][0-9]|9[0-6])[0-9]{9}(?![0-9])",
+            re.ASCII,
+        ),
+        replacement=REDACTED_PII,
+    ),
+)
+
+
+def get_scrub_preset_rules(preset: str) -> tuple[ScrubRule, ...]:
+    if preset != "vi-VN":
+        raise ValueError(f'Unknown scrub preset: "{preset}"')
+    return _VI_VN_RULES
+
+
+def _resolve_extra_rules(
+    presets: Sequence[str] | None,
+    custom_rules: Sequence[ScrubRule] | None,
+) -> tuple[ScrubRule, ...]:
+    resolved: list[ScrubRule] = []
+    for preset in presets or ():
+        resolved.extend(get_scrub_preset_rules(preset))
+    if custom_rules:
+        resolved.extend(custom_rules)
+    return tuple(resolved)
 
 
 @dataclass
@@ -471,8 +561,10 @@ def _is_ascii_alnum(code: int) -> bool:
     return 48 <= code <= 57 or 65 <= code <= 90 or 97 <= code <= 122
 
 
-def _is_email_local_char(code: int) -> bool:
-    return _is_ascii_alnum(code) or code in (46, 95, 37, 43, 45)
+def _is_email_local_char(ch: str) -> bool:
+    if ord(ch) < 0x80:
+        return ch in _EMAIL_LOCAL_CHARS
+    return unicodedata.category(ch)[0] in ("L", "M", "N")
 
 
 def _is_email_domain_char(code: int) -> bool:
@@ -513,7 +605,6 @@ def _redact_emails(text: str) -> tuple[str, int]:
     search_from = 0
     count = 0
     length = len(text)
-    local_chars = _EMAIL_LOCAL_CHARS
     domain_chars = _EMAIL_DOMAIN_CHARS
     alnum_chars = _ASCII_ALNUM_CHARS
     while search_from < length:
@@ -523,11 +614,11 @@ def _redact_emails(text: str) -> tuple[str, int]:
         search_from = at + 1
 
         local_start = at
-        while local_start > cursor and at - local_start < 64 and text[local_start - 1] in local_chars:
+        while local_start > cursor and at - local_start < 64 and _is_email_local_char(text[local_start - 1]):
             local_start -= 1
         if local_start == at:
             continue
-        if local_start > cursor and text[local_start - 1] in local_chars:
+        if local_start > cursor and _is_email_local_char(text[local_start - 1]):
             continue
         local = text[local_start:at]
         if local[0] == "." or local[-1] == "." or ".." in local:
@@ -563,19 +654,157 @@ def _redact_emails(text: str) -> tuple[str, int]:
 
 
 def _redact_card_candidate(raw: str) -> tuple[str, bool]:
-    digits = raw.replace(" ", "").replace("-", "")
+    digits = raw.replace(" ", "").replace("-", "").replace(".", "")
     if _is_known_card_iin(digits) and passes_luhn(digits):
         return REDACTED_PII, True
     for idx in range(len(raw) - 1, -1, -1):
-        if raw[idx] not in (" ", "-"):
+        if raw[idx] not in (" ", "-", "."):
             continue
         prefix = raw[:idx]
-        prefix_digits = prefix.replace(" ", "").replace("-", "")
+        prefix_digits = prefix.replace(" ", "").replace("-", "").replace(".", "")
         if len(prefix_digits) < 13:
             break
         if _is_known_card_iin(prefix_digits) and passes_luhn(prefix_digits):
             return f"{REDACTED_PII}{raw[idx:]}", True
     return raw, False
+
+
+def _is_inline_secret_value(raw_val: str) -> bool:
+    if raw_val in (REDACTED_SECRET, REDACTED_PII):
+        return False
+    lower = raw_val.lower()
+    if (
+        len(raw_val) < 6
+        or lower in _INLINE_EXCLUDE_WORDS
+        or raw_val.startswith("${")
+        or lower.startswith(("process.env", "os.environ", "os.getenv"))
+    ):
+        return False
+    return not any(ch.isspace() for ch in raw_val)
+
+
+def _redact_inline_free_text_credentials(text: str) -> tuple[str, int]:
+    count = 0
+    current = text
+
+    # Cookie / Set-Cookie header lines with cookie pairs (linear scan)
+    if ":" in current and ("cookie" in current.lower()):
+        def _replace_cookie(match: re.Match[str]) -> str:
+            nonlocal count
+            val = match.group(2)
+            stripped = val.strip()
+            if (
+                not stripped
+                or stripped in (REDACTED_SECRET, REDACTED_PII)
+                or "=" not in stripped
+            ):
+                return match.group(0)
+            count += 1
+            return f"{match.group(1)}{REDACTED_SECRET}"
+
+        current = _INLINE_COOKIE_RE.sub(_replace_cookie, current)
+
+    # Free-text keyed credentials (api_key, x-api-key, api-key, password, passwd, pwd, mat_khau, mat-khau, matkhau)
+    if ":" in current or "=" in current:
+        parts: list[str] = []
+        cursor = 0
+        pos = 0
+        length = len(current)
+        while pos < length:
+            m = _INLINE_FREE_KEY_RE.search(current, pos)
+            if m is None:
+                break
+            val_start = m.end()
+            if val_start >= length:
+                break
+            first = current[val_start]
+            if first in ('"', "'"):
+                quote = first
+                i = val_start + 1
+                close_idx = -1
+                while i < length:
+                    ch = current[i]
+                    if ch == "\\" and i + 1 < length:
+                        i += 2
+                        continue
+                    if ch == quote:
+                        close_idx = i
+                        break
+                    if ch in ("\r", "\n"):
+                        break
+                    i += 1
+                if close_idx == -1:
+                    pos = val_start + 1
+                    continue
+                inner = current[val_start + 1 : close_idx]
+                if not _is_inline_secret_value(inner):
+                    pos = close_idx + 1
+                    continue
+                parts.append(current[cursor : val_start + 1])
+                parts.append(REDACTED_SECRET)
+                parts.append(quote)
+                cursor = close_idx + 1
+                pos = cursor
+                count += 1
+                continue
+
+            val_end = val_start
+            while val_end < length and not current[val_end].isspace() and current[val_end] not in ('"', "'", ",", ";", "}", "{", "&", "#"):
+                val_end += 1
+            raw_val = current[val_start:val_end]
+            if not _is_inline_secret_value(raw_val):
+                pos = max(pos + 1, val_end, val_start + 1)
+                continue
+            parts.append(current[cursor:val_start])
+            parts.append(REDACTED_SECRET)
+            cursor = val_end
+            pos = cursor
+            count += 1
+        if cursor > 0:
+            parts.append(current[cursor:])
+            current = "".join(parts)
+
+    return current, count
+
+
+def _apply_custom_rules(
+    text: str,
+    rules: Sequence[ScrubRule],
+) -> tuple[str, int, list[str]]:
+    current = text
+    total = 0
+    applied: list[str] = []
+    for rule in rules:
+        pattern = re.compile(rule.pattern) if isinstance(rule.pattern, str) else rule.pattern
+        replacement = rule.replacement if rule.replacement is not None else REDACTED_SECRET
+        parts: list[str] = []
+        cursor = 0
+        pos = 0
+        matched = 0
+        length = len(current)
+        while pos <= length:
+            m = pattern.search(current, pos)
+            if m is None:
+                break
+            if m.start() == m.end():
+                if m.end() >= length:
+                    break
+                pos = m.end() + 1
+                continue
+            if m.group(0) == replacement:
+                pos = m.end()
+                continue
+            parts.append(current[cursor : m.start()])
+            parts.append(replacement)
+            cursor = m.end()
+            pos = m.end()
+            matched += 1
+        if matched > 0:
+            parts.append(current[cursor:])
+            current = "".join(parts)
+            total += matched
+            _record_rule(applied, rule.id)
+    return current, total, applied
 
 
 def _record_rule(rules: list[str], rule_id: str) -> None:
@@ -657,7 +886,10 @@ def _redact_unicode_escaped_tokens(text: str) -> tuple[str, int]:
     return "".join(parts), len(merged)
 
 
-def _scrub_text_once(text: str) -> ScrubTextDetailedResult:
+def _scrub_text_once(
+    text: str,
+    extra_rules: tuple[ScrubRule, ...] = (),
+) -> ScrubTextDetailedResult:
     current = text
     redacted_count = 0
     rules_applied: list[str] = []
@@ -709,6 +941,12 @@ def _scrub_text_once(text: str) -> ScrubTextDetailedResult:
         redacted_count += uni_count
         _record_rule(rules_applied, "bearer-and-api-token")
 
+    # Step 4c: Inline free-text credentials (Cookie / Set-Cookie / api_key / pwd / mat_khau)
+    current, inline_count = _redact_inline_free_text_credentials(current)
+    if inline_count > 0:
+        redacted_count += inline_count
+        _record_rule(rules_applied, "inline-credential")
+
     # Step 5: US SSN
     def _replace_ssn(match: re.Match[str]) -> str:
         nonlocal redacted_count
@@ -741,6 +979,14 @@ def _scrub_text_once(text: str) -> ScrubTextDetailedResult:
         redacted_count += email_count
         _record_rule(rules_applied, "email-address")
 
+    # Step 8: Opt-in presets & custom rules
+    if extra_rules:
+        current, custom_count, custom_applied = _apply_custom_rules(current, extra_rules)
+        if custom_count > 0:
+            redacted_count += custom_count
+            for rule_id in custom_applied:
+                _record_rule(rules_applied, rule_id)
+
     return ScrubTextDetailedResult(
         text=current,
         redacted_count=redacted_count,
@@ -748,12 +994,15 @@ def _scrub_text_once(text: str) -> ScrubTextDetailedResult:
     )
 
 
-def scrub_text_detailed(text: str) -> ScrubTextDetailedResult:
+def _scrub_text_with_rules(
+    text: str,
+    extra_rules: tuple[ScrubRule, ...],
+) -> ScrubTextDetailedResult:
     current = text
     count = 0
     rules: list[str] = []
     for _ in range(4):
-        result = _scrub_text_once(current)
+        result = _scrub_text_once(current, extra_rules)
         count += result.redacted_count
         for rule in result.rules_applied:
             _record_rule(rules, rule)
@@ -763,8 +1012,23 @@ def scrub_text_detailed(text: str) -> ScrubTextDetailedResult:
     return ScrubTextDetailedResult(text=current, redacted_count=count, rules_applied=rules)
 
 
-def scrub_text(text: str) -> str:
-    return scrub_text_detailed(text).text
+def scrub_text_detailed(
+    text: str,
+    *,
+    presets: Sequence[str] | None = None,
+    custom_rules: Sequence[ScrubRule] | None = None,
+) -> ScrubTextDetailedResult:
+    extra_rules = _resolve_extra_rules(presets, custom_rules)
+    return _scrub_text_with_rules(text, extra_rules)
+
+
+def scrub_text(
+    text: str,
+    *,
+    presets: Sequence[str] | None = None,
+    custom_rules: Sequence[ScrubRule] | None = None,
+) -> str:
+    return scrub_text_detailed(text, presets=presets, custom_rules=custom_rules).text
 
 
 def _normalize_sensitive_key(key: str) -> str:
@@ -831,7 +1095,11 @@ def _redact_sensitive_value(
 def scrub_headers_detailed(
     headers: Mapping[Any, Any] | None,
     field_prefix: str = "headers",
+    *,
+    presets: Sequence[str] | None = None,
+    custom_rules: Sequence[ScrubRule] | None = None,
 ) -> ScrubDetailedResult:
+    extra_rules = _resolve_extra_rules(presets, custom_rules)
     if headers is None:
         return ScrubDetailedResult(value=None, redacted_count=0, rules_applied=[], scrubbed_fields=[])
 
@@ -861,7 +1129,7 @@ def scrub_headers_detailed(
             scrubbed_items: list[Any] = []
             for item in val:
                 if isinstance(item, str):
-                    res = scrub_text_detailed(item)
+                    res = _scrub_text_with_rules(item, extra_rules)
                     scrubbed_items.append(res.text)
                     if res.redacted_count > 0:
                         redacted_count += res.redacted_count
@@ -873,7 +1141,7 @@ def scrub_headers_detailed(
                     scrubbed_items.append(item)
             out[key] = scrubbed_items
         elif isinstance(val, str):
-            res = scrub_text_detailed(val)
+            res = _scrub_text_with_rules(val, extra_rules)
             out[key] = res.text
             if res.redacted_count > 0:
                 redacted_count += res.redacted_count
@@ -891,8 +1159,13 @@ def scrub_headers_detailed(
     )
 
 
-def scrub_headers(headers: dict[str, str] | None) -> dict[str, str] | None:
-    return scrub_headers_detailed(headers).value
+def scrub_headers(
+    headers: dict[str, str] | None,
+    *,
+    presets: Sequence[str] | None = None,
+    custom_rules: Sequence[ScrubRule] | None = None,
+) -> dict[str, str] | None:
+    return scrub_headers_detailed(headers, presets=presets, custom_rules=custom_rules).value
 
 
 def _is_header_pair_seq(val: Any) -> bool:
@@ -919,7 +1192,14 @@ def _coerce_object_to_mapping(node: Any) -> Any:
     return None
 
 
-def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResult:
+def scrub_value_detailed(
+    value: T,
+    field_prefix: str = "",
+    *,
+    presets: Sequence[str] | None = None,
+    custom_rules: Sequence[ScrubRule] | None = None,
+) -> ScrubDetailedResult:
+    extra_rules = _resolve_extra_rules(presets, custom_rules)
     redacted_count = 0
     rules_applied: list[str] = []
     scrubbed_fields: list[str] = []
@@ -993,7 +1273,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                 joined = "".join(s for s, _ in segs)
                 if not joined:
                     break
-                res = scrub_text_detailed(joined)
+                res = _scrub_text_with_rules(joined, extra_rules)
                 if res.redacted_count == 0 or res.text == joined:
                     break
 
@@ -1114,7 +1394,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
     def walk(node: Any, path: str, depth: int) -> Any:
         nonlocal hit_max_depth
         if isinstance(node, str):
-            res = scrub_text_detailed(node)
+            res = _scrub_text_with_rules(node, extra_rules)
             if res.redacted_count > 0:
                 merge_meta(res.redacted_count, res.rules_applied, [path or "<root>"])
             return _scrub_sse_string(res.text, path, depth)
@@ -1123,7 +1403,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                 decoded = bytes(node).decode("utf-8")
             except UnicodeDecodeError:
                 return node
-            res = scrub_text_detailed(decoded)
+            res = _scrub_text_with_rules(decoded, extra_rules)
             if res.redacted_count == 0 or res.text == decoded:
                 return node
             merge_meta(res.redacted_count, res.rules_applied, [path or "<root>"])
@@ -1132,7 +1412,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
         if node is None or isinstance(node, (bool, int, float)):
             return node
         if isinstance(node, BaseException):
-            res = scrub_text_detailed(str(node))
+            res = _scrub_text_with_rules(str(node), extra_rules)
             if res.redacted_count > 0:
                 merge_meta(res.redacted_count, res.rules_applied, [path or "<root>"])
             return {"name": type(node).__name__, "message": res.text}
@@ -1173,7 +1453,7 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
                 out: dict[Any, Any] = {}
                 for raw_key, val in node.items():
                     if isinstance(raw_key, str):
-                        k_res = scrub_text_detailed(raw_key)
+                        k_res = _scrub_text_with_rules(raw_key, extra_rules)
                         out_key: Any = k_res.text
                         next_path = f"{path}.{out_key}" if path else str(out_key)
                         if k_res.redacted_count > 0:
@@ -1216,21 +1496,32 @@ def scrub_value_detailed(value: T, field_prefix: str = "") -> ScrubDetailedResul
     )
 
 
-def scrub_value(value: T) -> T:
-    return scrub_value_detailed(value).value
+def scrub_value(
+    value: T,
+    *,
+    presets: Sequence[str] | None = None,
+    custom_rules: Sequence[ScrubRule] | None = None,
+) -> T:
+    return scrub_value_detailed(value, presets=presets, custom_rules=custom_rules).value
 
 
-def scrub_cassette_detailed(cassette: dict[str, Any]) -> tuple[dict[str, Any], int]:
+def scrub_cassette_detailed(
+    cassette: dict[str, Any],
+    *,
+    presets: Sequence[str] | None = None,
+    custom_rules: Sequence[ScrubRule] | None = None,
+) -> tuple[dict[str, Any], int]:
+    extra_rules = _resolve_extra_rules(presets, custom_rules)
     total_redacted = 0
     all_rules: list[str] = []
 
-    name_res = scrub_text_detailed(str(cassette.get("name", "")))
+    name_res = _scrub_text_with_rules(str(cassette.get("name", "")), extra_rules)
     total_redacted += name_res.redacted_count
     for r in name_res.rules_applied:
         _record_rule(all_rules, r)
 
     meta_res = (
-        scrub_value_detailed(cassette["metadata"], "metadata")
+        scrub_value_detailed(cassette["metadata"], "metadata", presets=presets, custom_rules=custom_rules)
         if "metadata" in cassette and cassette["metadata"] is not None
         else None
     )
@@ -1241,8 +1532,8 @@ def scrub_cassette_detailed(cassette: dict[str, Any]) -> tuple[dict[str, Any], i
 
     new_interactions: list[dict[str, Any]] = []
     for interaction in cassette.get("interactions", []):
-        req_res = scrub_value_detailed(interaction.get("request"), "request")
-        resp_res = scrub_value_detailed(interaction.get("response"), "response")
+        req_res = scrub_value_detailed(interaction.get("request"), "request", presets=presets, custom_rules=custom_rules)
+        resp_res = scrub_value_detailed(interaction.get("response"), "response", presets=presets, custom_rules=custom_rules)
         total_redacted += req_res.redacted_count + resp_res.redacted_count
         for r in [*req_res.rules_applied, *resp_res.rules_applied]:
             _record_rule(all_rules, r)
@@ -1285,5 +1576,151 @@ def scrub_cassette_detailed(cassette: dict[str, Any]) -> tuple[dict[str, Any], i
     return out, total_redacted
 
 
-def scrub_cassette(cassette: dict[str, Any]) -> dict[str, Any]:
-    return scrub_cassette_detailed(cassette)[0]
+def scrub_cassette(
+    cassette: dict[str, Any],
+    *,
+    presets: Sequence[str] | None = None,
+    custom_rules: Sequence[ScrubRule] | None = None,
+) -> dict[str, Any]:
+    return scrub_cassette_detailed(cassette, presets=presets, custom_rules=custom_rules)[0]
+
+
+def _sanitize_report_finding(finding: Any) -> Any:
+    if not isinstance(finding, Mapping):
+        return scrub_value(finding)
+    return scrub_value(dict(finding))
+
+
+def _sanitize_report_score(score_entry: Any) -> Any:
+    if not isinstance(score_entry, Mapping):
+        return scrub_value(score_entry)
+    out = dict(score_entry)
+    if isinstance(out.get("name"), str):
+        out["name"] = scrub_text(out["name"])
+    if isinstance(out.get("error"), str):
+        out["error"] = scrub_text(out["error"])
+    if "metadata" in out and out["metadata"] is not None:
+        out["metadata"] = scrub_value(out["metadata"])
+    if isinstance(out.get("findings"), list):
+        out["findings"] = [_sanitize_report_finding(f) for f in out["findings"]]
+    return out
+
+
+def _sanitize_report_trace(span: Any) -> Any:
+    if not isinstance(span, Mapping):
+        return scrub_value(span)
+    out = dict(span)
+    if isinstance(out.get("name"), str):
+        out["name"] = scrub_text(out["name"])
+    if "attributes" in out and out["attributes"] is not None:
+        out["attributes"] = scrub_value(out["attributes"])
+    return out
+
+
+def _sanitize_report_drift(drift: Any) -> Any:
+    if not isinstance(drift, Mapping):
+        return scrub_value(drift)
+    out = dict(drift)
+    for key, val in list(out.items()):
+        if key == "seq":
+            continue
+        if isinstance(val, str):
+            out[key] = scrub_text(val)
+        elif val is not None and not isinstance(val, (bool, int, float)):
+            out[key] = scrub_value(val)
+    return out
+
+
+def _sanitize_report_trial(trial: Any) -> Any:
+    if not isinstance(trial, Mapping):
+        return scrub_value(trial)
+    out = dict(trial)
+    if "output" in out and out["output"] is not None:
+        out["output"] = scrub_value(out["output"])
+    if isinstance(out.get("error"), str):
+        out["error"] = scrub_text(out["error"])
+    if "drift" in out and out["drift"] is not None:
+        out["drift"] = _sanitize_report_drift(out["drift"])
+    if isinstance(out.get("scores"), list):
+        out["scores"] = [_sanitize_report_score(s) for s in out["scores"]]
+    if isinstance(out.get("traces"), list):
+        out["traces"] = [_sanitize_report_trace(t) for t in out["traces"]]
+    if isinstance(out.get("failedGates"), list):
+        out["failedGates"] = [
+            scrub_text(item) if isinstance(item, str) else item
+            for item in out["failedGates"]
+        ]
+    if isinstance(out.get("usage"), Mapping):
+        out["usage"] = dict(out["usage"])
+    return out
+
+
+def _sanitize_report_case(case_entry: Any) -> Any:
+    if not isinstance(case_entry, Mapping):
+        return scrub_value(case_entry)
+    out = dict(case_entry)
+    if isinstance(out.get("name"), str):
+        out["name"] = scrub_text(out["name"])
+    if "input" in out and out["input"] is not None:
+        out["input"] = scrub_value(out["input"])
+    if "expected" in out and out["expected"] is not None:
+        out["expected"] = scrub_value(out["expected"])
+    if "output" in out and out["output"] is not None:
+        out["output"] = scrub_value(out["output"])
+    if isinstance(out.get("cassettePath"), str):
+        out["cassettePath"] = scrub_text(out["cassettePath"])
+    if isinstance(out.get("columnsError"), str):
+        out["columnsError"] = scrub_text(out["columnsError"])
+    if isinstance(out.get("columns"), list):
+        sanitized_cols: list[Any] = []
+        for col in out["columns"]:
+            if isinstance(col, Mapping):
+                col_out = dict(col)
+                if isinstance(col_out.get("label"), str):
+                    col_out["label"] = scrub_text(col_out["label"])
+                if "value" in col_out and col_out["value"] is not None:
+                    col_out["value"] = scrub_value(col_out["value"])
+                sanitized_cols.append(col_out)
+            else:
+                sanitized_cols.append(scrub_value(col))
+        out["columns"] = sanitized_cols
+    if isinstance(out.get("trials"), list):
+        out["trials"] = [_sanitize_report_trial(t) for t in out["trials"]]
+    return out
+
+
+def _sanitize_report_suite(suite: Any) -> Any:
+    if not isinstance(suite, Mapping):
+        return scrub_value(suite)
+    out = dict(suite)
+    if isinstance(out.get("name"), str):
+        out["name"] = scrub_text(out["name"])
+    if isinstance(out.get("file"), str):
+        out["file"] = scrub_text(out["file"])
+    if isinstance(out.get("cases"), list):
+        out["cases"] = [_sanitize_report_case(c) for c in out["cases"]]
+    return out
+
+
+def sanitize_report_for_persistence(report: dict[str, Any]) -> dict[str, Any]:
+    """Return a pure, idempotently scrubbed copy of a Report v1 before persistence or export."""
+    out = dict(report)
+    if isinstance(out.get("runtime"), Mapping):
+        runtime = dict(out["runtime"])
+        if isinstance(runtime.get("branch"), str):
+            runtime["branch"] = scrub_text(runtime["branch"])
+        if isinstance(runtime.get("gitSha"), str):
+            runtime["gitSha"] = scrub_text(runtime["gitSha"])
+        out["runtime"] = runtime
+    if isinstance(out.get("summary"), Mapping):
+        summary = dict(out["summary"])
+        if isinstance(summary.get("findingsBySeverity"), Mapping):
+            summary["findingsBySeverity"] = dict(summary["findingsBySeverity"])
+        out["summary"] = summary
+    if isinstance(out.get("notEvaluatedReason"), str):
+        out["notEvaluatedReason"] = scrub_text(out["notEvaluatedReason"])
+    if isinstance(out.get("suites"), list):
+        out["suites"] = [_sanitize_report_suite(s) for s in out["suites"]]
+    if isinstance(out.get("findings"), list):
+        out["findings"] = [_sanitize_report_finding(f) for f in out["findings"]]
+    return out

@@ -3,7 +3,7 @@
 // packages/storage-neon/src/adapter.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | Neon Postgres EvalStorage adapter
 
-import { scrubText } from "evalvcr/scrub";
+import { sanitizeReportForPersistence, scrubText } from "evalvcr/scrub";
 import type { EvalStorage, ReportStatus, ReportV1, RunSummaryRecord, VCRMode } from "evalvcr/types";
 import { normalizeBranchName, resolveBranchContext, type BranchContext } from "./branch.js";
 import { NEON_SCHEMA_SQL } from "./schema.js";
@@ -199,13 +199,18 @@ export class NeonStorageAdapter implements EvalStorage {
 
   async saveRun(report: ReportV1): Promise<void> {
     await this.ensureInitialized();
-    const branch = normalizeBranchName(
-      (report.runtime.branch ?? this.branchContext.branch ?? "").trim() || this.branchContext.branch
+    const safeReport = sanitizeReportForPersistence(report);
+    const branch = scrubText(
+      normalizeBranchName(
+        (safeReport.runtime.branch ?? this.branchContext.branch ?? "").trim() ||
+          this.branchContext.branch
+      )
     );
-    const gitSha =
-      (report.runtime.gitSha ?? this.branchContext.gitSha ?? "").trim() ||
+    const rawGitSha =
+      (safeReport.runtime.gitSha ?? this.branchContext.gitSha ?? "").trim() ||
       this.branchContext.gitSha ||
       null;
+    const gitSha = rawGitSha !== null ? scrubText(rawGitSha) : null;
     const sql = `
 INSERT INTO evalvcr_runs (
   run_id, branch, git_sha, status, mode,
@@ -233,19 +238,19 @@ ON CONFLICT (run_id) DO UPDATE SET
   report_json = EXCLUDED.report_json`.trim();
 
     await this.executor.query(sql, [
-      report.runId,
+      safeReport.runId,
       branch,
       gitSha,
-      report.status,
-      report.mode,
-      report.summary.averageScore,
-      report.summary.passRate,
-      Math.round(report.durationMs),
-      report.summary.casesTotal,
-      report.summary.casesPassed,
-      report.summary.findingsCount,
-      report.createdAt,
-      JSON.stringify(report),
+      safeReport.status,
+      safeReport.mode,
+      safeReport.summary.averageScore,
+      safeReport.summary.passRate,
+      Math.round(safeReport.durationMs),
+      safeReport.summary.casesTotal,
+      safeReport.summary.casesPassed,
+      safeReport.summary.findingsCount,
+      safeReport.createdAt,
+      JSON.stringify(safeReport),
     ]);
   }
 

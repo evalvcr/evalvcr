@@ -50,6 +50,7 @@ export function makeGuardFinding(
   ctx: ScorerInput,
   params: GuardFindingParams
 ): SecurityFindingV1 {
+  const message = redactInlineCredentials(scrubText(params.message)).text;
   const scrubbed = scrubText(redactInlineCredentials(params.rawEvidence).text);
   const evidence = sliceCenteredEvidence(
     scrubbed,
@@ -59,7 +60,7 @@ export function makeGuardFinding(
   return {
     ruleId: params.ruleId,
     severity: params.severity,
-    message: params.message,
+    message,
     ...(ctx.file ? { file: ctx.file } : {}),
     ...(ctx.suite ? { suite: ctx.suite } : {}),
     ...(ctx.caseName ? { caseName: ctx.caseName } : {}),

@@ -6,6 +6,58 @@
 export const REDACTED_SECRET = "[REDACTED:SECRET]";
 export const REDACTED_PII = "[REDACTED:PII]";
 
+export type ScrubPreset = "vi-VN";
+
+export interface ScrubRule {
+  id: string;
+  pattern: RegExp;
+  replacement?: string;
+}
+
+export interface ScrubOptions {
+  presets?: readonly ScrubPreset[];
+  customRules?: readonly ScrubRule[];
+}
+
+const VI_VN_PRESET_RULES: readonly ScrubRule[] = Object.freeze([
+  Object.freeze({
+    id: "vi-vn-phone",
+    pattern:
+      /(?<![0-9A-Za-z])(?:(?:\+84[ .-]?|0)(?:3|5|7|8|9)[0-9](?:[ .-]?[0-9]){7}|84[ .-](?:3|5|7|8|9)[0-9](?:[ .-]?[0-9]){7})(?![0-9])/g,
+    replacement: REDACTED_PII,
+  }),
+  Object.freeze({
+    id: "vi-vn-cccd",
+    pattern: /(?<![0-9])0(?:0[1-9]|[1-8][0-9]|9[0-6])[0-9]{9}(?![0-9])/g,
+    replacement: REDACTED_PII,
+  }),
+]);
+
+export function getScrubPresetRules(preset: ScrubPreset): readonly ScrubRule[] {
+  if (preset === "vi-VN") {
+    return VI_VN_PRESET_RULES.map((rule) => ({
+      id: rule.id,
+      pattern: new RegExp(rule.pattern.source, rule.pattern.flags),
+      replacement: rule.replacement,
+    }));
+  }
+  return [];
+}
+
+function resolveExtraScrubRules(options?: ScrubOptions): readonly ScrubRule[] {
+  if (!options) return [];
+  const rules: ScrubRule[] = [];
+  if (options.presets) {
+    for (const preset of options.presets) {
+      rules.push(...getScrubPresetRules(preset));
+    }
+  }
+  if (options.customRules) {
+    rules.push(...options.customRules);
+  }
+  return rules;
+}
+
 export const SENSITIVE_HEADER_NAMES: ReadonlySet<string> = new Set([
   "authorization",
   "proxy-authorization",
@@ -40,6 +92,8 @@ const SENSITIVE_KEY_NAMES: ReadonlySet<string> = new Set([
   "apikey",
   "password",
   "passwd",
+  "pwd",
+  "matkhau",
   "passphrase",
   "secret",
   "clientsecret",
@@ -145,6 +199,8 @@ type SensitiveNormalizedKey =
   | "apikey"
   | "password"
   | "passwd"
+  | "pwd"
+  | "matkhau"
   | "passphrase"
   | "secret"
   | "clientsecret"
@@ -548,7 +604,7 @@ const TOKEN_PATTERNS: ReadonlyArray<RegExp> = [
 const US_SSN_RE = /(?<![0-9])[0-9]{3}-[0-9]{2}-[0-9]{4}(?![0-9])/g;
 
 const CARD_CANDIDATE_RE =
-  /(?<![0-9])(?:[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{3}|[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}|[0-9]{4}[ -][0-9]{6}[ -][0-9]{5}|[0-9]{13,19})(?![0-9])/g;
+  /(?<![0-9])(?:[0-9]{4}[ .-][0-9]{4}[ .-][0-9]{4}[ .-][0-9]{4}[ .-][0-9]{3}|[0-9]{4}[ .-][0-9]{4}[ .-][0-9]{4}[ .-][0-9]{4}|[0-9]{4}[ .-][0-9]{6}[ .-][0-9]{5}|[0-9]{13,19})(?![0-9])/g;
 
 export function passesLuhn(digits: string): boolean {
   if (!/^[0-9]{13,19}$/.test(digits)) {
@@ -601,6 +657,30 @@ function isEmailLocalChar(code: number): boolean {
   );
 }
 
+const UNICODE_EMAIL_LOCAL_CHAR_RE = /^[\p{L}\p{M}\p{N}]$/u;
+
+function readPrevCodePoint(
+  input: string,
+  endIdx: number
+): { start: number; ch: string; code: number } {
+  const low = input.charCodeAt(endIdx - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && endIdx >= 2) {
+    const high = input.charCodeAt(endIdx - 2);
+    if (high >= 0xd800 && high <= 0xdbff) {
+      const ch = input.slice(endIdx - 2, endIdx);
+      return { start: endIdx - 2, ch, code: ch.codePointAt(0)! };
+    }
+  }
+  return { start: endIdx - 1, ch: input[endIdx - 1]!, code: low };
+}
+
+function isEmailLocalCodePoint(ch: string, code: number): boolean {
+  if (code < 0x80) {
+    return isEmailLocalChar(code);
+  }
+  return UNICODE_EMAIL_LOCAL_CHAR_RE.test(ch);
+}
+
 function isEmailDomainChar(code: number): boolean {
   return isAsciiAlphaNum(code) || code === 45 || code === 46;
 }
@@ -630,11 +710,18 @@ function redactEmails(input: string): { text: string; count: number } {
     searchFrom = at + 1;
 
     let localStart = at;
-    while (localStart > cursor && at - localStart < 64 && isEmailLocalChar(input.charCodeAt(localStart - 1))) {
-      localStart -= 1;
+    let cpCount = 0;
+    while (localStart > cursor && cpCount < 64) {
+      const prev = readPrevCodePoint(input, localStart);
+      if (!isEmailLocalCodePoint(prev.ch, prev.code)) break;
+      localStart = prev.start;
+      cpCount += 1;
     }
     if (localStart === at) continue;
-    if (localStart > cursor && isEmailLocalChar(input.charCodeAt(localStart - 1))) continue;
+    if (localStart > cursor) {
+      const prev = readPrevCodePoint(input, localStart);
+      if (isEmailLocalCodePoint(prev.ch, prev.code)) continue;
+    }
     const local = input.slice(localStart, at);
     if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) continue;
 
@@ -669,15 +756,15 @@ function redactEmails(input: string): { text: string; count: number } {
 }
 
 function redactCardCandidate(match: string): { text: string; matched: boolean } {
-  const digits = match.replace(/[ -]/g, "");
+  const digits = match.replace(/[ .-]/g, "");
   if (isKnownCardIin(digits) && passesLuhn(digits)) {
     return { text: REDACTED_PII, matched: true };
   }
   for (let i = match.length - 1; i >= 0; i -= 1) {
     const ch = match[i];
-    if (ch !== " " && ch !== "-") continue;
+    if (ch !== " " && ch !== "-" && ch !== ".") continue;
     const prefix = match.slice(0, i);
-    const prefixDigits = prefix.replace(/[ -]/g, "");
+    const prefixDigits = prefix.replace(/[ .-]/g, "");
     if (prefixDigits.length < 13) break;
     if (isKnownCardIin(prefixDigits) && passesLuhn(prefixDigits)) {
       return { text: `${REDACTED_PII}${match.slice(i)}`, matched: true };
@@ -779,7 +866,275 @@ function redactUnicodeEscapedTokens(input: string): { text: string; count: numbe
   return { text: out + input.slice(cursor), count: merged.length };
 }
 
-function scrubTextPass(input: string): ScrubTextDetailedResult {
+const INLINE_CRED_PROSE_WORDS: ReadonlySet<string> = new Set([
+  "required",
+  "missing",
+  "invalid",
+  "string",
+  "number",
+  "boolean",
+  "optional",
+  "example",
+  "placeholder",
+  "redacted",
+  "unchanged",
+  "unknown",
+  "masked",
+  "hidden",
+  "changeme",
+  "true",
+  "false",
+  "null",
+  "undefined",
+  "none",
+  "empty",
+]);
+
+const INLINE_COOKIE_KEYS: readonly string[] = ["set-cookie", "cookie"];
+const INLINE_CRED_KEYS: readonly string[] = [
+  "x-api-key",
+  "api_key",
+  "api-key",
+  "password",
+  "passwd",
+  "pwd",
+  "mat_khau",
+  "mat-khau",
+  "matkhau",
+];
+
+function isIdentChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 45
+  );
+}
+
+function isInlineCredValueDelimiter(code: number): boolean {
+  return (
+    code <= 32 ||
+    code === 59 ||
+    code === 44 ||
+    code === 41 ||
+    code === 93 ||
+    code === 125 ||
+    code === 34 ||
+    code === 39 ||
+    code === 96 ||
+    code === 60 ||
+    code === 62
+  );
+}
+
+function isPlaceholderInlineCred(rawValue: string): boolean {
+  const trimmed = rawValue.trim();
+  const compact = trimmed.replace(/\s+/g, "");
+  if (compact.length < 6) return true;
+  if (
+    trimmed === REDACTED_SECRET ||
+    trimmed === REDACTED_PII ||
+    trimmed.startsWith("[REDACTED:")
+  ) {
+    return true;
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith("${") ||
+    lower.startsWith("process.env.") ||
+    lower.startsWith("os.environ")
+  ) {
+    return true;
+  }
+  const cleaned = lower.replace(/[.]+$/, "");
+  return INLINE_CRED_PROSE_WORDS.has(cleaned);
+}
+
+function redactInlineCredentials(input: string): { text: string; count: number } {
+  if (!input.includes(":") && !input.includes("=")) {
+    return { text: input, count: 0 };
+  }
+  const lower = input.toLowerCase();
+  let out = "";
+  let cursor = 0;
+  let i = 0;
+  let count = 0;
+
+  while (i < input.length) {
+    const prevOk = i === 0 || !isIdentChar(input.charCodeAt(i - 1));
+    if (!prevOk) {
+      i += 1;
+      continue;
+    }
+
+    let matchedCookie = "";
+    for (const key of INLINE_COOKIE_KEYS) {
+      if (lower.startsWith(key, i)) {
+        matchedCookie = key;
+        break;
+      }
+    }
+    if (matchedCookie) {
+      let j = i + matchedCookie.length;
+      if (input[j] === ":") {
+        j += 1;
+        while (j < input.length && (input[j] === " " || input[j] === "\t")) {
+          j += 1;
+        }
+        let lineEnd = j;
+        while (
+          lineEnd < input.length &&
+          input[lineEnd] !== "\r" &&
+          input[lineEnd] !== "\n"
+        ) {
+          lineEnd += 1;
+        }
+        let valEnd = lineEnd;
+        while (
+          valEnd > j &&
+          (input[valEnd - 1] === " " || input[valEnd - 1] === "\t")
+        ) {
+          valEnd -= 1;
+        }
+        const val = input.slice(j, valEnd);
+        if (
+          val.length > 0 &&
+          val.includes("=") &&
+          val !== REDACTED_SECRET &&
+          val !== REDACTED_PII
+        ) {
+          out += input.slice(cursor, j) + REDACTED_SECRET;
+          cursor = valEnd;
+          i = valEnd;
+          count += 1;
+          continue;
+        }
+      }
+      i += matchedCookie.length;
+      continue;
+    }
+
+    let matchedKey = "";
+    for (const key of INLINE_CRED_KEYS) {
+      if (lower.startsWith(key, i)) {
+        matchedKey = key;
+        break;
+      }
+    }
+    if (matchedKey) {
+      let j = i + matchedKey.length;
+      const afterKeyOk = j >= input.length || !isIdentChar(input.charCodeAt(j));
+      if (afterKeyOk) {
+        while (j < input.length && (input[j] === " " || input[j] === "\t")) {
+          j += 1;
+        }
+        const sep = input[j];
+        if (sep === ":" || sep === "=") {
+          j += 1;
+          while (j < input.length && (input[j] === " " || input[j] === "\t")) {
+            j += 1;
+          }
+          const ch = input[j];
+          if (ch === '"' || ch === "'") {
+            const valStart = j + 1;
+            let valEnd = valStart;
+            while (
+              valEnd < input.length &&
+              input[valEnd] !== ch &&
+              input[valEnd] !== "\r" &&
+              input[valEnd] !== "\n"
+            ) {
+              valEnd += 1;
+            }
+            if (valEnd < input.length && input[valEnd] === ch) {
+              const val = input.slice(valStart, valEnd);
+              if (!isPlaceholderInlineCred(val)) {
+                out += input.slice(cursor, valStart) + REDACTED_SECRET;
+                cursor = valEnd;
+                i = valEnd + 1;
+                count += 1;
+                continue;
+              }
+            }
+          } else if (j < input.length) {
+            let valEnd = j;
+            while (
+              valEnd < input.length &&
+              !isInlineCredValueDelimiter(input.charCodeAt(valEnd))
+            ) {
+              valEnd += 1;
+            }
+            const val = input.slice(j, valEnd);
+            if (!isPlaceholderInlineCred(val)) {
+              out += input.slice(cursor, j) + REDACTED_SECRET;
+              cursor = valEnd;
+              i = valEnd;
+              count += 1;
+              continue;
+            }
+          }
+        }
+      }
+      i += matchedKey.length;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return count === 0 ? { text: input, count: 0 } : { text: out + input.slice(cursor), count };
+}
+
+function compileGlobalPattern(pattern: RegExp): RegExp {
+  const flags = pattern.flags.includes("g")
+    ? pattern.flags
+    : `${pattern.flags}g`;
+  return new RegExp(pattern.source, flags);
+}
+
+function applyCustomScrubRules(
+  input: string,
+  rules: readonly ScrubRule[]
+): ScrubTextDetailedResult {
+  let current = input;
+  let redactedCount = 0;
+  const rulesApplied: string[] = [];
+
+  for (const rule of rules) {
+    const replacement = rule.replacement ?? REDACTED_SECRET;
+    const regex = compileGlobalPattern(rule.pattern);
+    regex.lastIndex = 0;
+    let out = "";
+    let cursor = 0;
+    let matchedCount = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(current)) !== null) {
+      if (match[0].length === 0) {
+        break;
+      }
+      if (match[0] === replacement) {
+        continue;
+      }
+      out += current.slice(cursor, match.index) + replacement;
+      cursor = match.index + match[0].length;
+      matchedCount += 1;
+    }
+    if (matchedCount > 0) {
+      current = out + current.slice(cursor);
+      redactedCount += matchedCount;
+      recordRule(rulesApplied, rule.id);
+    }
+  }
+
+  return { text: current, redactedCount, rulesApplied };
+}
+
+function scrubTextPass(
+  input: string,
+  extraRules: readonly ScrubRule[] = []
+): ScrubTextDetailedResult {
   let current = input;
   let redactedCount = 0;
   const rulesApplied: string[] = [];
@@ -832,6 +1187,14 @@ function scrubTextPass(input: string): ScrubTextDetailedResult {
     recordRule(rulesApplied, "bearer-and-api-token");
   }
 
+  // Step 4c: Inline Cookie / Set-Cookie / keyed credentials (linear O(n) scan)
+  const inlineCredResult = redactInlineCredentials(current);
+  if (inlineCredResult.count > 0) {
+    current = inlineCredResult.text;
+    redactedCount += inlineCredResult.count;
+    recordRule(rulesApplied, "inline-credential");
+  }
+
   // Step 5: US SSN
   current = current.replace(US_SSN_RE, (match) => {
     const [area, group, serial] = match.split("-");
@@ -869,15 +1232,29 @@ function scrubTextPass(input: string): ScrubTextDetailedResult {
     recordRule(rulesApplied, "email-address");
   }
 
+  // Step 8: Opt-in presets & custom rules
+  if (extraRules.length > 0) {
+    const customRes = applyCustomScrubRules(current, extraRules);
+    if (customRes.redactedCount > 0) {
+      current = customRes.text;
+      redactedCount += customRes.redactedCount;
+      for (const rule of customRes.rulesApplied) recordRule(rulesApplied, rule);
+    }
+  }
+
   return { text: current, redactedCount, rulesApplied };
 }
 
-export function scrubTextDetailed(input: string): ScrubTextDetailedResult {
+export function scrubTextDetailed(
+  input: string,
+  options?: ScrubOptions
+): ScrubTextDetailedResult {
+  const extraRules = resolveExtraScrubRules(options);
   let text = input;
   let redactedCount = 0;
   const rulesApplied: string[] = [];
   for (let pass = 0; pass < 4; pass += 1) {
-    const result = scrubTextPass(text);
+    const result = scrubTextPass(text, extraRules);
     redactedCount += result.redactedCount;
     for (const rule of result.rulesApplied) recordRule(rulesApplied, rule);
     if (result.text === text) break;
@@ -886,8 +1263,8 @@ export function scrubTextDetailed(input: string): ScrubTextDetailedResult {
   return { text, redactedCount, rulesApplied };
 }
 
-export function scrubText(input: string): string {
-  return scrubTextDetailed(input).text;
+export function scrubText(input: string, options?: ScrubOptions): string {
+  return scrubTextDetailed(input, options).text;
 }
 
 function setOwnProp(obj: Record<string, unknown>, key: string, value: unknown): void {
@@ -928,7 +1305,8 @@ function hasCustomToJson(node: object): ((this: unknown) => unknown) | undefined
 function redactSensitiveValue(
   val: unknown,
   ancestors: Set<object>,
-  depth: number
+  depth: number,
+  options?: ScrubOptions
 ): { value: unknown; changed: boolean } {
   if (typeof val === "string") {
     if (val.length === 0) {
@@ -956,7 +1334,7 @@ function redactSensitiveValue(
       try {
         const jsonVal = customToJson.call(val);
         if (jsonVal !== val) {
-          const res = redactSensitiveValue(jsonVal, ancestors, depth + 1);
+          const res = redactSensitiveValue(jsonVal, ancestors, depth + 1, options);
           return { value: res.value, changed: true };
         }
       } catch {
@@ -988,8 +1366,8 @@ function redactSensitiveValue(
       let changed = false;
       const out: Record<string, unknown> = {};
       for (const [k, v] of toScrubbableEntries(val)) {
-        const keyRes = scrubTextDetailed(k);
-        const res = redactSensitiveValue(v, ancestors, depth + 1);
+        const keyRes = scrubTextDetailed(k, options);
+        const res = redactSensitiveValue(v, ancestors, depth + 1, options);
         if (keyRes.redactedCount > 0 || res.changed) changed = true;
         setOwnProp(out, keyRes.text, res.value);
       }
@@ -1003,19 +1381,23 @@ function redactSensitiveValue(
 
 export function scrubHeadersDetailed(
   headers: Record<string, string>,
-  fieldPrefix?: string
+  fieldPrefix?: string,
+  options?: ScrubOptions
 ): ScrubDetailedResult<Record<string, string>>;
 export function scrubHeadersDetailed(
   headers: Record<string, string> | undefined,
-  fieldPrefix?: string
+  fieldPrefix?: string,
+  options?: ScrubOptions
 ): ScrubDetailedResult<Record<string, string> | undefined>;
 export function scrubHeadersDetailed(
   headers: Record<string, string | string[]> | undefined,
-  fieldPrefix?: string
+  fieldPrefix?: string,
+  options?: ScrubOptions
 ): ScrubDetailedResult<Record<string, string | string[]> | undefined>;
 export function scrubHeadersDetailed(
   headers: Record<string, string | string[]> | undefined,
-  fieldPrefix = "headers"
+  fieldPrefix = "headers",
+  options?: ScrubOptions
 ): ScrubDetailedResult<Record<string, string | string[]> | undefined> {
   if (!headers) {
     return { value: headers, redactedCount: 0, rulesApplied: [], scrubbedFields: [] };
@@ -1050,7 +1432,7 @@ export function scrubHeadersDetailed(
     if (Array.isArray(val)) {
       const scrubbedArr = val.map((item) => {
         if (typeof item !== "string") return item;
-        const res = scrubTextDetailed(item);
+        const res = scrubTextDetailed(item, options);
         if (res.redactedCount > 0) {
           redactedCount += res.redactedCount;
           for (const r of res.rulesApplied) recordRule(rulesApplied, r);
@@ -1060,7 +1442,7 @@ export function scrubHeadersDetailed(
       });
       setOwnProp(out, key, scrubbedArr);
     } else if (typeof val === "string") {
-      const res = scrubTextDetailed(val);
+      const res = scrubTextDetailed(val, options);
       setOwnProp(out, key, res.text);
       if (res.redactedCount > 0) {
         redactedCount += res.redactedCount;
@@ -1075,14 +1457,19 @@ export function scrubHeadersDetailed(
   return { value: out, redactedCount, rulesApplied, scrubbedFields };
 }
 
-export function scrubHeaders(headers: Record<string, string>): Record<string, string>;
 export function scrubHeaders(
-  headers: Record<string, string> | undefined
+  headers: Record<string, string>,
+  options?: ScrubOptions
+): Record<string, string>;
+export function scrubHeaders(
+  headers: Record<string, string> | undefined,
+  options?: ScrubOptions
 ): Record<string, string> | undefined;
 export function scrubHeaders(
-  headers: Record<string, string | string[]> | undefined
+  headers: Record<string, string | string[]> | undefined,
+  options?: ScrubOptions
 ): Record<string, string | string[]> | undefined {
-  return scrubHeadersDetailed(headers).value;
+  return scrubHeadersDetailed(headers, "headers", options).value;
 }
 
 function toScrubbableEntries(node: object): Array<[string, unknown]> {
@@ -1127,7 +1514,8 @@ function isHeaderTupleArray(val: unknown): val is Array<[string, unknown]> {
 
 export function scrubValueDetailed<T>(
   value: T,
-  fieldPrefix = ""
+  fieldPrefix = "",
+  options?: ScrubOptions
 ): ScrubDetailedResult<ScrubbedValue<T>> {
   let redactedCount = 0;
   const rulesApplied: string[] = [];
@@ -1148,7 +1536,7 @@ export function scrubValueDetailed<T>(
     depth: number
   ): { handled: boolean; value: unknown } => {
     if (node instanceof URL) {
-      const res = scrubTextDetailed(node.toString());
+      const res = scrubTextDetailed(node.toString(), options);
       if (res.redactedCount > 0) mergeMeta(res.redactedCount, res.rulesApplied, [path || "<root>"]);
       return { handled: true, value: res.text };
     }
@@ -1158,7 +1546,7 @@ export function scrubValueDetailed<T>(
       const u8 = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
       try {
         const asText = new TextDecoder("utf-8", { fatal: true }).decode(u8);
-        const res = scrubTextDetailed(asText);
+        const res = scrubTextDetailed(asText, options);
         if (res.redactedCount > 0) {
           mergeMeta(res.redactedCount, res.rulesApplied, [path || "<root>"]);
           const encoded =
@@ -1173,7 +1561,7 @@ export function scrubValueDetailed<T>(
       return { handled: true, value: node };
     }
     if (node instanceof Error) {
-      const res = scrubTextDetailed(node.message);
+      const res = scrubTextDetailed(node.message, options);
       if (res.redactedCount > 0) mergeMeta(res.redactedCount, res.rulesApplied, [path || "<root>"]);
       return { handled: true, value: { name: node.name, message: res.text } };
     }
@@ -1196,7 +1584,7 @@ export function scrubValueDetailed<T>(
     entries.map(([k, v]) => {
       const entryPath = `${path}.${k}`;
       if (SENSITIVE_HEADER_NAMES.has(k.toLowerCase())) {
-        const red = redactSensitiveValue(v, ancestors, depth + 1);
+        const red = redactSensitiveValue(v, ancestors, depth + 1, options);
         if (red.changed) mergeMeta(1, ["sensitive-header"], [entryPath]);
         return [k, red.value];
       }
@@ -1274,7 +1662,7 @@ export function scrubValueDetailed<T>(
       for (let pass = 0; pass < 3; pass += 1) {
         const joined = segs.map((s) => s.text).join("");
         if (!joined) break;
-        const res = scrubTextDetailed(joined);
+        const res = scrubTextDetailed(joined, options);
         if (res.redactedCount === 0 || res.text === joined) break;
 
         // Align joined vs res.text to find exact [mStart, mEnd) spans replaced by a marker
@@ -1421,7 +1809,7 @@ export function scrubValueDetailed<T>(
 
   const walk = (node: unknown, path: string, depth: number): unknown => {
     if (typeof node === "string") {
-      const res = scrubTextDetailed(node);
+      const res = scrubTextDetailed(node, options);
       if (res.redactedCount > 0) mergeMeta(res.redactedCount, res.rulesApplied, [path || "<root>"]);
       return scrubSseString(res.text, path, depth);
     }
@@ -1479,7 +1867,7 @@ export function scrubValueDetailed<T>(
 
       const out: Record<string, unknown> = {};
       for (const [rawKey, val] of toScrubbableEntries(node)) {
-        const keyRes = scrubTextDetailed(rawKey);
+        const keyRes = scrubTextDetailed(rawKey, options);
         const key = keyRes.text;
         const nextPath = path ? `${path}.${key}` : key;
         if (keyRes.redactedCount > 0) {
@@ -1488,13 +1876,13 @@ export function scrubValueDetailed<T>(
         const lowerKey = rawKey.toLowerCase();
 
         if (SENSITIVE_HEADER_NAMES.has(lowerKey)) {
-          const red = redactSensitiveValue(val, ancestors, depth + 1);
+          const red = redactSensitiveValue(val, ancestors, depth + 1, options);
           if (red.changed) mergeMeta(1, ["sensitive-header"], [nextPath]);
           setOwnProp(out, key, red.value);
           continue;
         }
         if (SENSITIVE_KEY_NAMES.has(normalizeSensitiveKey(rawKey))) {
-          const red = redactSensitiveValue(val, ancestors, depth + 1);
+          const red = redactSensitiveValue(val, ancestors, depth + 1, options);
           if (red.changed) mergeMeta(1, ["sensitive-key"], [nextPath]);
           setOwnProp(out, key, red.value);
           continue;
@@ -1515,6 +1903,9 @@ export function scrubValueDetailed<T>(
   return { value: scrubbed, redactedCount, rulesApplied, scrubbedFields };
 }
 
-export function scrubValue<T>(value: T): ScrubbedValue<T> {
-  return scrubValueDetailed(value).value;
+export function scrubValue<T>(
+  value: T,
+  options?: ScrubOptions
+): ScrubbedValue<T> {
+  return scrubValueDetailed(value, "", options).value;
 }

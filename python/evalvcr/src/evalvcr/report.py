@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 from evalvcr._version import __version__
 
-from evalvcr.scrub import scrub_text
+from evalvcr.scrub import sanitize_report_for_persistence, scrub_text
 
 SARIF_SCHEMA_URL = (
     "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json"
@@ -65,6 +65,11 @@ def build_report(
     branch: str | None = None,
     has_unhandled_exception: bool | None = None,
     has_cassette_failure: bool | None = None,
+    profile: str = "standard",
+    evaluation_state: str | None = None,
+    not_evaluated_reason: str | None = None,
+    extra_findings: list[dict[str, Any]] | None = None,
+    has_not_evaluated_failure: bool = False,
 ) -> dict[str, Any]:
     findings: list[dict[str, Any]] = []
     findings_by_severity = {"error": 0, "warning": 0, "info": 0}
@@ -119,8 +124,24 @@ def build_report(
                             findings_by_severity[sev] += 1
                         findings.append(clean)
 
-    average_score = _round4(case_score_sum / cases_total) if cases_total > 0 else 1.0
-    pass_rate = _round4(cases_passed / cases_total) if cases_total > 0 else 1.0
+    for finding in extra_findings or []:
+        clean = dict(finding)
+        if "evidence" in clean and isinstance(clean["evidence"], str):
+            clean["evidence"] = scrub_text(clean["evidence"])
+        sev = clean.get("severity", "info")
+        if sev in findings_by_severity:
+            findings_by_severity[sev] += 1
+        findings.append(clean)
+
+    if cases_total > 0:
+        average_score = _round4(case_score_sum / cases_total)
+        pass_rate = _round4(cases_passed / cases_total)
+    elif has_not_evaluated_failure:
+        average_score = 0.0
+        pass_rate = 0.0
+    else:
+        average_score = 1.0
+        pass_rate = 1.0
 
     breached_fail_on = _severity_breaches_fail_on(findings_by_severity, fail_on)
     all_suites_passed = suites_passed == suites_total
@@ -134,7 +155,7 @@ def build_report(
     if unhandled:
         status = "error"
         exit_code = 1
-    elif cassette_fail or not all_suites_passed or breached_fail_on:
+    elif cassette_fail or has_not_evaluated_failure or not all_suites_passed or breached_fail_on:
         status = "failed"
         exit_code = 1
     else:
@@ -150,7 +171,7 @@ def build_report(
     if branch:
         runtime["branch"] = branch
 
-    return {
+    report: dict[str, Any] = {
         "schemaVersion": "evalvcr.report.v1",
         "runId": run_id or str(uuid.uuid4()),
         "createdAt": _utc_now_iso(),
@@ -178,6 +199,13 @@ def build_report(
         "suites": suites,
         "findings": findings,
     }
+    if profile != "standard":
+        report["profile"] = profile
+    if evaluation_state is not None:
+        report["evaluationState"] = evaluation_state
+    if not_evaluated_reason is not None:
+        report["notEvaluatedReason"] = not_evaluated_reason
+    return report
 
 
 def _map_sarif_level(severity: str) -> str:
@@ -264,17 +292,21 @@ def to_sarif(
     results: list[dict[str, Any]] = []
 
     for finding in report.get("findings", []):
-        rule_id = str(finding.get("ruleId", "evalvcr/finding"))
-        severity = str(finding.get("severity", "warning"))
+        rule_id = scrub_text(str(finding.get("ruleId", "evalvcr/finding")))
+        severity = scrub_text(str(finding.get("severity", "warning")))
         level = _map_sarif_level(severity)
+        clean_remediation = (
+            scrub_text(str(finding["remediation"])).strip()
+            if finding.get("remediation")
+            else ""
+        )
 
         if rule_id not in rules_by_id:
-            rem = str(finding.get("remediation") or "").strip()
             rules_by_id[rule_id] = {
                 "id": rule_id,
                 "name": rule_id,
                 "shortDescription": {"text": _stable_rule_text(rule_id)},
-                "help": {"text": rem if rem else _stable_rule_text(rule_id)},
+                "help": {"text": clean_remediation if clean_remediation else _stable_rule_text(rule_id)},
                 "defaultConfiguration": {"level": level},
                 "properties": {
                     "tags": ["security"],
@@ -283,19 +315,21 @@ def to_sarif(
             }
 
         elif {"note": 0, "warning": 1, "error": 2}[level] > {"note": 0, "warning": 1, "error": 2}[rules_by_id[rule_id]["defaultConfiguration"]["level"]]:
-            rem = str(finding.get("remediation") or "").strip()
             rules_by_id[rule_id]["defaultConfiguration"]["level"] = level
             rules_by_id[rule_id]["properties"]["security-severity"] = _sarif_security_severity(severity)
-            rules_by_id[rule_id]["help"]["text"] = rem if rem else _stable_rule_text(rule_id)
+            rules_by_id[rule_id]["help"]["text"] = clean_remediation if clean_remediation else _stable_rule_text(rule_id)
 
-        raw_file = finding.get("file")
+        raw_file = scrub_text(finding["file"]) if isinstance(finding.get("file"), str) else finding.get("file")
         uri = _sarif_artifact_uri(raw_file)
-        raw_message = str(finding.get("message") or "Finding detected")
+        raw_message = scrub_text(str(finding.get("message") or "Finding detected"))
+        clean_evidence = scrub_text(str(finding["evidence"])) if finding.get("evidence") else ""
+        clean_suite = scrub_text(str(finding.get("suite") or ""))
+        clean_case = scrub_text(str(finding.get("caseName") or ""))
         text_parts = [raw_message]
-        if finding.get("evidence"):
-            text_parts.append(f"Evidence: {finding['evidence']}")
-        if finding.get("remediation"):
-            text_parts.append(f"Remediation: {finding['remediation']}")
+        if clean_evidence:
+            text_parts.append(f"Evidence: {clean_evidence}")
+        if clean_remediation:
+            text_parts.append(f"Remediation: {clean_remediation}")
         msg_text = " | ".join(text_parts)
 
         results.append(
@@ -315,18 +349,18 @@ def to_sarif(
                     "primaryLocationLineHash": _primary_location_line_hash(
                         rule_id,
                         uri,
-                        str(finding.get("suite") or ""),
-                        str(finding.get("caseName") or ""),
+                        clean_suite,
+                        clean_case,
                         raw_message,
                     )
                 },
             }
         )
         props: dict[str, str] = {}
-        if finding.get("suite"):
-            props["suite"] = str(finding["suite"])
-        if finding.get("caseName"):
-            props["caseName"] = str(finding["caseName"])
+        if clean_suite:
+            props["suite"] = clean_suite
+        if clean_case:
+            props["caseName"] = clean_case
         if props:
             results[-1]["properties"] = props
 
@@ -521,11 +555,16 @@ def _escape_md_cell(value: Any) -> str:
 def to_markdown(report: dict[str, Any]) -> str:
     summary = report.get("summary", {})
     status = str(report.get("status", "unknown")).upper()
+    eval_suffix = (
+        " | **Evaluation:** `NOT_EVALUATED`"
+        if report.get("evaluationState") == "NOT_EVALUATED"
+        else ""
+    )
     lines = [
         f"## evalvcr Report (`{status}`)",
         "",
         f"- **Run ID:** `{report.get('runId', '')}`",
-        f"- **Mode:** `{report.get('mode', '')}` | **Threshold:** `{report.get('threshold', 0)}`",
+        f"- **Mode:** `{report.get('mode', '')}` | **Threshold:** `{report.get('threshold', 0)}`{eval_suffix}",
         f"- **Suites:** {summary.get('suitesPassed', 0)}/{summary.get('suitesTotal', 0)} passed",
         f"- **Cases:** {summary.get('casesPassed', 0)}/{summary.get('casesTotal', 0)} passed (`passRate={summary.get('passRate', 0)}`)",
         f"- **Average Score:** `{summary.get('averageScore', 0)}` | **Findings:** `{summary.get('findingsCount', 0)}`",
@@ -536,7 +575,7 @@ def to_markdown(report: dict[str, Any]) -> str:
     for suite in report.get("suites", []):
         passed_mark = "PASS" if suite.get("passed") else "FAIL"
         lines.append(
-            f"| {_escape_md_cell(suite.get('name', ''))} | {passed_mark} | "
+            f"| {_escape_md_cell(scrub_text(str(suite.get('name', ''))))} | {passed_mark} | "
             f"{suite.get('averageScore', 0)} | {len(suite.get('cases', []))} | "
             f"{suite.get('durationMs', 0)} |"
         )
@@ -546,8 +585,8 @@ def to_markdown(report: dict[str, Any]) -> str:
         lines.extend(["", "### Findings", ""])
         for f in findings:
             lines.append(
-                f"- **[{_escape_md_cell(str(f.get('severity', 'info')).upper())}] `{_escape_md_cell(f.get('ruleId', ''))}`**: "
-                f"{_escape_md_cell(f.get('message', ''))} — _{_escape_md_cell(f.get('remediation', ''))}_"
+                f"- **[{_escape_md_cell(scrub_text(str(f.get('severity', 'info'))).upper())}] `{_escape_md_cell(scrub_text(str(f.get('ruleId', ''))))}`**: "
+                f"{_escape_md_cell(scrub_text(str(f.get('message', ''))))} — _{_escape_md_cell(scrub_text(str(f.get('remediation', ''))))}_"
             )
 
     return "\n".join(lines) + "\n"
@@ -576,8 +615,13 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
         return "\n".join(lines) + "\n"
 
     summary = report_or_cassette.get("summary", {})
+    eval_badge = (
+        " [NOT_EVALUATED]"
+        if report_or_cassette.get("evaluationState") == "NOT_EVALUATED"
+        else ""
+    )
     lines = [
-        f"evalvcr Report [{str(report_or_cassette.get('status', '')).upper()}]",
+        f"evalvcr Report [{str(report_or_cassette.get('status', '')).upper()}]{eval_badge}",
         f"  Run ID:        {report_or_cassette.get('runId', '')}",
         f"  Mode:          {report_or_cassette.get('mode', '')}",
         f"  Suites:        {summary.get('suitesPassed', 0)}/{summary.get('suitesTotal', 0)} passed",
@@ -587,6 +631,14 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
     ]
     for suite in report_or_cassette.get("suites", []):
         mark = "PASS" if suite.get("passed") else "FAIL"
+        suite_threshold = suite.get("threshold", report_or_cassette.get("threshold", 0.0))
+        threshold_num = (
+            float(suite_threshold)
+            if isinstance(suite_threshold, (int, float))
+            and not isinstance(suite_threshold, bool)
+            and math.isfinite(float(suite_threshold))
+            else 0.0
+        )
         lines.append(
             f"  - [{mark}] {suite.get('name', '')}: score={suite.get('averageScore', 0)} "
             f"({len(suite.get('cases', []))} case(s))"
@@ -600,10 +652,29 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
                 continue
             seen_error = False
             for trial in case.get("trials", []):
-                for score_entry in trial.get("scores") or []:
+                trial_scores = trial.get("scores") or []
+                if trial.get("evaluationState") == "NOT_EVALUATED" and not trial_scores:
+                    lines.append("          - NOT_EVALUATED (0 scorers)")
+                for score_entry in trial_scores:
                     scorer_name = score_entry.get("name", "scorer")
+                    raw_score = score_entry.get("score")
+                    score_passed = score_entry.get("passed")
+                    entry_failed = score_passed is False or (
+                        score_passed is None
+                        and (
+                            not isinstance(raw_score, (int, float))
+                            or isinstance(raw_score, bool)
+                            or not math.isfinite(float(raw_score))
+                            or float(raw_score) < threshold_num
+                        )
+                    )
+                    gate_badge = (
+                        " [REQUIRED GATE FAILED]"
+                        if score_entry.get("required") is True and entry_failed
+                        else ""
+                    )
                     lines.append(
-                        f"          - {scorer_name}: {score_entry.get('score', 0)}"
+                        f"          - {scorer_name}: {score_entry.get('score', 0)}{gate_badge}"
                     )
                 if trial.get("error") and not seen_error:
                     summary = scrub_text(str(trial["error"])).replace("\n", " ")
@@ -618,8 +689,13 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def to_json_pretty(data: dict[str, Any]) -> str:
-    return json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+def to_json_pretty(data: dict[str, Any], *, sanitize: bool = True) -> str:
+    payload = (
+        sanitize_report_for_persistence(data)
+        if sanitize and isinstance(data, dict) and data.get("schemaVersion") == "evalvcr.report.v1"
+        else data
+    )
+    return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 # --- JUnit XML ---------------------------------------------------------------

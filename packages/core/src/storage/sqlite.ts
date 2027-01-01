@@ -5,6 +5,7 @@
 
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { sanitizeReportForPersistence } from "../scrub.js";
 import type { EvalStorage, ReportV1, RunSummaryRecord, VCRMode } from "../types.js";
 
 interface SqliteStatement {
@@ -93,6 +94,7 @@ export class SqliteStorage implements EvalStorage {
 
   async saveRun(report: ReportV1): Promise<void> {
     const db = this.ensureDb();
+    const safeReport = sanitizeReportForPersistence(report);
     const stmt = db.prepare(`
       INSERT INTO eval_runs (
         run_id, created_at, status, mode, average_score, pass_rate,
@@ -114,19 +116,19 @@ export class SqliteStorage implements EvalStorage {
         report_json = excluded.report_json
     `);
     stmt.run(
-      report.runId,
-      report.createdAt,
-      report.status,
-      report.mode,
-      report.summary.averageScore,
-      report.summary.passRate,
-      report.durationMs,
-      report.summary.casesTotal,
-      report.summary.casesPassed,
-      report.summary.findingsCount,
-      report.runtime.branch ?? null,
-      report.runtime.gitSha ?? null,
-      JSON.stringify(report)
+      safeReport.runId,
+      safeReport.createdAt,
+      safeReport.status,
+      safeReport.mode,
+      safeReport.summary.averageScore,
+      safeReport.summary.passRate,
+      safeReport.durationMs,
+      safeReport.summary.casesTotal,
+      safeReport.summary.casesPassed,
+      safeReport.summary.findingsCount,
+      safeReport.runtime.branch ?? null,
+      safeReport.runtime.gitSha ?? null,
+      JSON.stringify(safeReport)
     );
   }
 

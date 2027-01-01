@@ -213,6 +213,8 @@ def _handle_run(args: argparse.Namespace, argv: Sequence[str]) -> int:
             arg == "--cassette-dir" or arg.startswith("--cassette-dir=") for arg in argv
         ),
         filter_pattern=args.filter,
+        profile=args.profile,
+        require_all_scorers=bool(args.require_all_scorers),
     )
 
     if fmt == "json":
@@ -752,6 +754,17 @@ def build_parser() -> _StrictArgumentParser:
         "--fail-on",
         choices=("error", "warning", "off"),
         default="error",
+    )
+    run_p.add_argument(
+        "--profile",
+        choices=("standard", "strict"),
+        default="standard",
+        help="Evaluation profile: standard (default) or strict (fail closed on empty/0-scorer runs as NOT_EVALUATED).",
+    )
+    run_p.add_argument(
+        "--require-all-scorers",
+        action="store_true",
+        help="Treat every scorer in every suite as a non-compensable required gate.",
     )
     run_p.add_argument("--cassette-dir", default=".evalvcr/cassettes")
     run_p.add_argument(

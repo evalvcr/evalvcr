@@ -5,8 +5,17 @@
 
 import { buildBadgeSpecFromArtifact, generateSvgBadge } from "./badge";
 import {
+  buildChaosRulesFromControls,
+  DEFAULT_FAULT_SEED,
+  renderChaosPySnippet,
+  renderChaosTsSnippet,
+  simulateChaosReplay,
+  type ChaosPresetControls,
+} from "./chaos";
+import {
   policyDraftsFromConfig,
   renderAgentHandoffPanel,
+  renderChaosAndDoctorSection,
   renderMcpSessionToolsPanel,
   renderNormalizedDriftRows,
   renderNormalizerTsCode,
@@ -14,6 +23,7 @@ import {
   runSchemaProbe,
   type PolicyInputDrafts,
 } from "./diagnostics-ui";
+import { doctorCassetteInBrowser } from "./doctor";
 import { escapeHtml, highlightJson, highlightRedactedText } from "./highlight";
 import {
   collectReportFindings,
@@ -30,6 +40,7 @@ import {
   DEFAULT_NORMALIZER_SANDBOX_CONFIG,
   type NormalizerSandboxConfig,
 } from "./normalizers";
+import { cassetteToOtlp, reportToOtlp } from "./otlp";
 import {
   defaultPolicyConfigForArtifact,
   evaluatePolicySuite,
@@ -39,12 +50,25 @@ import {
   type PolicyScorerConfig,
   type SchemaInspectionReport,
 } from "./policy";
+import {
+  diffReportsInBrowser,
+  formatReportDiffMarkdown,
+  renderBudgetGateActionYaml,
+  renderBudgetGateCliFlags,
+} from "./report-diff";
 import { SAMPLE_PRESETS, type SampleId, type SamplePreset } from "./samples";
+import {
+  doctorToSarif,
+  driftToSarif,
+  reportToSarif,
+  verifyToSarif,
+} from "./sarif";
 import {
   canonicalJson,
   diffValues,
   parseEvalVcrJson,
   validateCassetteV1,
+  validateReportV1,
 } from "./schema";
 import { buildTimelineFromCassette, buildTimelineFromReport } from "./timeline";
 import {
@@ -61,13 +85,16 @@ import type {
   FindingSeverity,
   LoadedArtifact,
   ReportCaseV1,
+  ReportDiffBudgetOptions,
+  ReportDiffFindingGate,
+  ReportDiffV1,
   ReportSuiteV1,
   ReportV1,
   TimelineEntry,
   TraceSpanV1,
 } from "./types";
 
-export { escapeHtml };
+export { escapeHtml, reportToSarif };
 export {
   serializeDriftExportJson,
   serializeDriftExportMarkdown,
@@ -82,149 +109,8 @@ export {
   serializeHashFilterState,
 } from "./url-state";
 
-const SARIF_SCHEMA_URL =
-  "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json";
-
-function mapSeverityToSarifLevel(severity: FindingSeverity): "error" | "warning" | "note" {
-  if (severity === "error") return "error";
-  if (severity === "warning") return "warning";
-  return "note";
-}
-
-function sarifSecuritySeverity(severity: FindingSeverity): string {
-  if (severity === "error") return "8.0";
-  if (severity === "warning") return "5.0";
-  return "2.0";
-}
-
-import { sha256Hex as sha256SyncHex } from "./sha256";
-
-function stableRuleText(ruleId: string): string {
-  return `evalvcr: ${ruleId.replace(/^evalvcr\//, "")}`;
-}
-
 function stripBom(raw: string): string {
   return raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
-}
-
-function normalizeSarifUri(rawFile: unknown): string {
-  if (typeof rawFile !== "string" || !rawFile || /[\x00-\x1f\x7f-\x9f]/.test(rawFile)) {
-    return "evalvcr.report.json";
-  }
-  const trimmed = rawFile.trim();
-  if (/^[\\/]/.test(trimmed) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
-    return "evalvcr.report.json";
-  }
-  const rawParts = trimmed.split(/[\\/]/);
-  if (rawParts.includes("..")) {
-    return "evalvcr.report.json";
-  }
-  const segments = rawParts.filter((part) => part && part !== ".");
-  if (segments.length === 0) {
-    return "evalvcr.report.json";
-  }
-  const joined = segments.join("/");
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(joined)) {
-    return "evalvcr.report.json";
-  }
-  try {
-    return segments.map((part) => encodeURIComponent(part)).join("/");
-  } catch {
-    return "evalvcr.report.json";
-  }
-}
-
-export function reportToSarif(report: ReportV1, toolVersion = "0.7.0") {
-  const findings = collectReportFindings(report);
-  const rulesMap = new Map<string, {
-    id: string;
-    name: string;
-    shortDescription: { text: string };
-    help: { text: string };
-    defaultConfiguration: { level: "error" | "warning" | "note" };
-    properties: { tags: string[]; "security-severity": string };
-  }>();
-  for (const finding of findings) {
-    const ruleId = String(finding.ruleId || "evalvcr/finding");
-    const level = mapSeverityToSarifLevel(finding.severity);
-    const rank = level === "error" ? 3 : level === "warning" ? 2 : 1;
-    const existing = rulesMap.get(ruleId);
-    const existingRank = existing
-      ? existing.defaultConfiguration.level === "error"
-        ? 3
-        : existing.defaultConfiguration.level === "warning"
-          ? 2
-          : 1
-      : 0;
-    if (!existing || rank > existingRank) {
-      rulesMap.set(ruleId, {
-        id: ruleId,
-        name: ruleId,
-        shortDescription: { text: stableRuleText(ruleId) },
-        help: {
-          text:
-            typeof finding.remediation === "string" && finding.remediation.trim().length > 0
-              ? finding.remediation
-              : stableRuleText(ruleId),
-        },
-        defaultConfiguration: { level },
-        properties: {
-          tags: ["security"],
-          "security-severity": sarifSecuritySeverity(finding.severity),
-        },
-      });
-    }
-  }
-  return {
-    $schema: SARIF_SCHEMA_URL,
-    version: "2.1.0" as const,
-    runs: [
-      {
-        tool: {
-          driver: {
-            name: "evalvcr",
-            version: String(toolVersion),
-            informationUri: "https://github.com/evalvcr/evalvcr",
-            rules: Array.from(rulesMap.values()),
-          },
-        },
-        results: findings.map((finding) => {
-          const uri = normalizeSarifUri(finding.file);
-          const ruleId = String(finding.ruleId || "evalvcr/finding");
-          const message = String(finding.message || "Finding detected");
-          const textParts = [message];
-          if (finding.evidence) textParts.push(`Evidence: ${String(finding.evidence)}`);
-          if (finding.remediation) textParts.push(`Remediation: ${String(finding.remediation)}`);
-          return {
-            ruleId,
-            level: mapSeverityToSarifLevel(finding.severity),
-            message: { text: textParts.join(" | ") },
-            locations: [
-              {
-                physicalLocation: {
-                  artifactLocation: { uri },
-                  region: { startLine: 1 },
-                },
-              },
-            ],
-            partialFingerprints: {
-              primaryLocationLineHash: sha256SyncHex(
-                `${ruleId}\0${uri}\0${finding.suite || ""}\0${finding.caseName || ""}\0${message}`
-              ).slice(0, 32),
-            },
-            ...(finding.suite || finding.caseName
-              ? {
-                  properties: {
-                    ...(finding.suite ? { suite: String(finding.suite) } : {}),
-                    ...(finding.caseName ? { caseName: String(finding.caseName) } : {}),
-                  },
-                }
-              : {}),
-          };
-        }),
-      },
-    ],
-  };
 }
 
 export async function sha256Hex(text: string): Promise<string | null> {
@@ -267,10 +153,77 @@ export interface TimelineFilterState {
   spanQuery: string;
 }
 
+const MAX_JSON_INPUT_BYTES = 10 * 1024 * 1024;
+
+const FEATURED_SAMPLE_IDS: readonly SampleId[] = [
+  "report-passing",
+  "drift-pair",
+  "chaos-fault-replay",
+  "doctor-hygiene-audit",
+  "report-regression-diff",
+];
+
+const SAMPLE_MENU_GROUPS: ReadonlyArray<{
+  label: string;
+  ids: readonly SampleId[];
+}> = [
+  { label: "Core & Traces", ids: ["cassette-mcp", "report-findings"] },
+  {
+    label: "Streaming & MCP",
+    ids: ["streaming-gemini-guard", "multi-agent-handoff", "mcp-session-resumption"],
+  },
+  { label: "Policy", ids: ["policy-forbidden-tools"] },
+];
+
+type ChaosPresetKey = "rate-limit-storm" | "flaky-sse-mcp" | "full-chaos" | "clear-all";
+
+const CHAOS_PRESET_MAP: Record<ChaosPresetKey, Omit<ChaosPresetControls, "seed" | "probability">> = {
+  "rate-limit-storm": {
+    enableRateLimit429: true,
+    enableServiceUnavailable503: true,
+    enableTimeout: false,
+    enableTruncatedStream: false,
+    enableMcpError: false,
+    enableMalformedJson: false,
+  },
+  "flaky-sse-mcp": {
+    enableRateLimit429: false,
+    enableServiceUnavailable503: false,
+    enableTimeout: false,
+    enableTruncatedStream: true,
+    enableMcpError: true,
+    enableMalformedJson: false,
+  },
+  "full-chaos": {
+    enableRateLimit429: true,
+    enableServiceUnavailable503: true,
+    enableTimeout: true,
+    enableTruncatedStream: true,
+    enableMcpError: true,
+    enableMalformedJson: true,
+  },
+  "clear-all": {
+    enableRateLimit429: false,
+    enableServiceUnavailable503: false,
+    enableTimeout: false,
+    enableTruncatedStream: false,
+    enableMcpError: false,
+    enableMalformedJson: false,
+  },
+};
+
+function formatReadableMetricText(text: string): string {
+  return text.replace(/\b(\d+\.\d{2,})%/g, (_, numStr: string) => {
+    const num = Number(numStr);
+    return Number.isFinite(num) ? `${num.toFixed(1)}%` : `${numStr}%`;
+  });
+}
+
 function normalizeTab(raw: string | null): ActiveTab {
   if (raw === "diff") return "diff";
   if (raw === "findings") return "findings";
   if (raw === "policy") return "policy";
+  if (raw === "chaos") return "chaos";
   if (raw === "export") return "export";
   return "timeline";
 }
@@ -284,11 +237,13 @@ export function resolveInitialTab(
     tabParam === "diff" ||
     tabParam === "findings" ||
     tabParam === "policy" ||
+    tabParam === "chaos" ||
     tabParam === "export"
   ) {
     return normalizeTab(tabParam);
   }
-  if (sampleId === "drift-pair") return "diff";
+  if (sampleId === "drift-pair" || sampleId === "report-regression-diff") return "diff";
+  if (sampleId === "chaos-fault-replay" || sampleId === "doctor-hygiene-audit") return "chaos";
   return "timeline";
 }
 
@@ -296,6 +251,8 @@ interface PlaygroundState {
   theme: "dark" | "light";
   activeSampleId: SampleId | "custom";
   activeTab: ActiveTab;
+  sampleMenuOpen: boolean;
+  chaosFocusPanel: "chaos" | "doctor";
   loaderOpen: boolean;
   shortcutsOpen: boolean;
   artifact: LoadedArtifact;
@@ -303,6 +260,11 @@ interface PlaygroundState {
   actualCassetteInput: string;
   customBaselineCassette: CassetteV1 | null;
   customActualCassette: CassetteV1 | null;
+  compareReportInput: string;
+  customCurrentReport: ReportV1 | null;
+  reportBudget: ReportDiffBudgetOptions;
+  chaosControls: ChaosPresetControls;
+  otlpIncludeContent: boolean;
   validationErrors: string[];
   findingFilter: "all" | FindingSeverity;
   spanFilter: SpanFilter;
@@ -339,6 +301,8 @@ const ICONS = {
   share: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`,
   close: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
   check: `<svg class="icon icon-sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+  bolt: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`,
+  chevronDown: `<svg class="icon icon-sm" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
   sliders: `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
 };
 
@@ -385,8 +349,14 @@ function getTimelineSummary(artifact: LoadedArtifact) {
   if (artifact.kind === "cassette") {
     return buildTimelineFromCassette(artifact.cassette);
   }
-  if (artifact.kind === "diff") {
+  if (artifact.kind === "diff" || artifact.kind === "doctor" || artifact.kind === "verify") {
     return { entries: [], totalDurationMs: 1, totalTokens: 0, totalCostUsd: 0 };
+  }
+  if (artifact.kind === "report-diff") {
+    const targetReport = artifact.current ?? artifact.baseline;
+    return targetReport
+      ? buildTimelineFromReport(targetReport)
+      : { entries: [], totalDurationMs: 1, totalTokens: 0, totalCostUsd: 0 };
   }
   return buildTimelineFromCassette(artifact.actual);
 }
@@ -921,13 +891,15 @@ export function revealTimelineEntryFilters(
 }
 
 function sampleShortTag(id: SampleId): string {
-  if (id === "report-findings") return "report.v1";
-  if (id === "report-passing") return "report.v1";
+  if (id === "report-findings" || id === "report-passing") return "report.v1";
   if (id === "cassette-mcp") return "cassette.v1";
   if (id === "streaming-gemini-guard") return "stream";
   if (id === "multi-agent-handoff") return "handoff";
   if (id === "mcp-session-resumption") return "mcp.http";
   if (id === "policy-forbidden-tools") return "policy";
+  if (id === "chaos-fault-replay") return "chaos";
+  if (id === "doctor-hygiene-audit") return "doctor";
+  if (id === "report-regression-diff") return "diff.v1";
   return "drift.v1";
 }
 
@@ -1416,10 +1388,170 @@ function renderDiffControls(state: PlaygroundState): string {
   `;
 }
 
+function renderReportRegressionBlock(
+  reportDiff: ReportDiffV1,
+  state: PlaygroundState,
+  allowCompareInput: boolean,
+  canEditBudget = true
+): string {
+  const b = canEditBudget ? state.reportBudget : (reportDiff.budget ?? state.reportBudget);
+  const dis = canEditBudget ? "" : "disabled";
+  const compareInputHtml = allowCompareInput
+    ? `
+      <div class="diff-card">
+        <div class="diff-header">
+          <div>
+            <strong>Compare Against Candidate Report v1 JSON</strong>
+            <div class="section-hint">Paste a second <code>evalvcr.report.v1</code> JSON to compute score/latency/token/cost deltas and regression budget gates against the active baseline.</div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-primary btn-xs" data-action="compare-report">Compare Reports</button>
+            <button type="button" class="btn btn-xs" data-action="clear-compare-report">Reset</button>
+          </div>
+        </div>
+        <div class="diff-body">
+          <label class="sr-only" for="compare-report-input">Candidate Report v1 JSON payload</label>
+          <textarea id="compare-report-input" class="mono-input" aria-label="Candidate Report v1 JSON payload" placeholder="Paste candidate evalvcr.report.v1 JSON here..."></textarea>
+        </div>
+      </div>
+    `
+    : "";
+
+  const checksHtml = (reportDiff.budgetChecks ?? [])
+    .map(
+      (chk) => `
+      <div class="policy-outcome-card ${chk.passed ? "" : "is-fail"}">
+        <div class="policy-outcome-head">
+          <code class="policy-scorer-name">${escapeHtml(chk.metric)}</code>
+          <span class="status-badge ${chk.passed ? "status-ok" : "status-err"}">${chk.passed ? "PASS" : "BREACH"}</span>
+        </div>
+        <p class="policy-outcome-summary">${escapeHtml(formatReadableMetricText(chk.message))}</p>
+      </div>
+    `
+    )
+    .join("");
+
+  const regressedRows = reportDiff.regressions
+    .map(
+      (r) => `
+      <tr>
+        <td><code>${escapeHtml(r.suite)} / ${escapeHtml(r.caseName)}</code></td>
+        <td class="mono">${(r.baselineScore * 100).toFixed(1)}% (${r.baselinePassed ? "PASS" : "FAIL"})</td>
+        <td class="mono">${(r.currentScore * 100).toFixed(1)}% (${r.currentPassed ? "PASS" : "FAIL"})</td>
+        <td class="mono">${r.scoreDelta >= 0 ? "+" : ""}${(r.scoreDelta * 100).toFixed(1)}%</td>
+      </tr>
+    `
+    )
+    .join("");
+
+  const scorePctDelta = (reportDiff.deltas.averageScore * 100).toFixed(1);
+  const scoreTone = reportDiff.deltas.averageScore < 0 ? "ledger-err" : reportDiff.deltas.averageScore > 0 ? "ledger-ok" : "";
+  const latencyTone = reportDiff.deltas.totalDurationMs > 0 ? "ledger-warn" : reportDiff.deltas.totalDurationMs < 0 ? "ledger-ok" : "";
+  const tokenTone = reportDiff.deltas.totalTokens > 0 ? "ledger-warn" : reportDiff.deltas.totalTokens < 0 ? "ledger-ok" : "";
+  const costTone = reportDiff.deltas.totalCostUsd > 0 ? "ledger-err" : reportDiff.deltas.totalCostUsd < 0 ? "ledger-ok" : "";
+
+  return `
+    ${compareInputHtml}
+    <section class="diag-panel" aria-label="Baseline Report Regression Diff & Budget Gates">
+      <div class="diag-panel-head">
+        <div>
+          <h3 class="section-title">Baseline vs Current Report Diff &amp; Budget Gates</h3>
+          <div class="section-hint">
+            <code>${escapeHtml(reportDiff.baseline.runId)}</code> (${(reportDiff.baseline.averageScore * 100).toFixed(1)}%) &rarr;
+            <code>${escapeHtml(reportDiff.current.runId)}</code> (${(reportDiff.current.averageScore * 100).toFixed(1)}%)
+          </div>
+        </div>
+        <div class="btn-group">
+          <span class="status-badge ${reportDiff.hasRegression ? "status-err" : "status-ok"}">${reportDiff.hasRegression ? "REGRESSION DETECTED" : "WITHIN BUDGET"}</span>
+          <button type="button" class="btn btn-xs" data-action="copy-budget-cli">Copy CLI</button>
+          <button type="button" class="btn btn-primary btn-xs" data-action="copy-budget-yaml">Copy Action YAML</button>
+        </div>
+      </div>
+
+      <div class="delta-summary-grid" aria-label="Report delta summary">
+        <div class="delta-stat-card">
+          <span class="delta-stat-label">Score Delta</span>
+          <span class="delta-stat-value mono ${scoreTone}">${reportDiff.deltas.averageScore >= 0 ? "+" : ""}${scorePctDelta}%</span>
+        </div>
+        <div class="delta-stat-card">
+          <span class="delta-stat-label">Latency Delta</span>
+          <span class="delta-stat-value mono ${latencyTone}">${reportDiff.deltas.totalDurationMs >= 0 ? "+" : ""}${reportDiff.deltas.totalDurationMs} ms</span>
+        </div>
+        <div class="delta-stat-card">
+          <span class="delta-stat-label">Token Delta</span>
+          <span class="delta-stat-value mono ${tokenTone}">${reportDiff.deltas.totalTokens >= 0 ? "+" : ""}${reportDiff.deltas.totalTokens}</span>
+        </div>
+        <div class="delta-stat-card">
+          <span class="delta-stat-label">Cost Delta</span>
+          <span class="delta-stat-value mono ${costTone}">${reportDiff.deltas.totalCostUsd >= 0 ? "+" : "-"}$${Math.abs(reportDiff.deltas.totalCostUsd).toFixed(4)}</span>
+        </div>
+      </div>
+
+      <div class="policy-controls-grid">
+        <div class="policy-field">
+          <label for="budget-score-drop"><code>--max-score-drop</code></label>
+          <input id="budget-score-drop" data-budget-input="maxScoreDrop" class="label-input" type="number" step="0.01" min="0" max="1" ${dis} value="${escapeHtml(String(b.maxScoreDrop ?? ""))}" />
+        </div>
+        <div class="policy-field">
+          <label for="budget-latency-pct"><code>--max-latency-increase-pct</code></label>
+          <input id="budget-latency-pct" data-budget-input="maxLatencyIncreasePct" class="label-input" type="number" step="1" min="0" ${dis} value="${escapeHtml(String(b.maxLatencyIncreasePct ?? ""))}" />
+        </div>
+        <div class="policy-field">
+          <label for="budget-token-pct"><code>--max-token-increase-pct</code></label>
+          <input id="budget-token-pct" data-budget-input="maxTokenIncreasePct" class="label-input" type="number" step="1" min="0" ${dis} value="${escapeHtml(String(b.maxTokenIncreasePct ?? ""))}" />
+        </div>
+        <div class="policy-field">
+          <label for="budget-cost-usd"><code>--max-cost-increase-usd</code></label>
+          <input id="budget-cost-usd" data-budget-input="maxCostIncreaseUsd" class="label-input" type="number" step="0.001" min="0" ${dis} value="${escapeHtml(String(b.maxCostIncreaseUsd ?? ""))}" />
+        </div>
+        <div class="policy-field">
+          <label for="budget-finding-gate"><code>--fail-on-new-finding</code></label>
+          <select id="budget-finding-gate" class="label-input" ${dis}>
+            ${(["error", "warning", "info", "off"] as const)
+              .map(
+                (opt) =>
+                  `<option value="${opt}" ${b.failOnNewFinding === opt ? "selected" : ""}>${opt}</option>`
+              )
+              .join("")}
+          </select>
+        </div>
+      </div>
+
+      <div class="policy-outcomes-grid" style="margin-top:10px">
+        ${checksHtml || '<div class="section-hint">Set any budget threshold above to evaluate gates.</div>'}
+      </div>
+
+      ${
+        regressedRows
+          ? `<div class="table-scroll" style="margin-top:10px">
+              <table class="diff-table compact-table">
+                <thead>
+                  <tr><th>Case</th><th>Baseline</th><th>Current</th><th>Delta</th></tr>
+                </thead>
+                <tbody>${regressedRows}</tbody>
+              </table>
+            </div>`
+          : `<div class="section-hint" style="margin-top:10px">0 regressed cases (${escapeHtml(String(reportDiff.counts.improvedCases))} improved, ${escapeHtml(String(reportDiff.counts.unchangedCases))} unchanged).</div>`
+      }
+    </section>
+  `;
+}
+
 function renderDiffSection(state: PlaygroundState): string {
   const { artifact } = state;
   if (artifact.kind === "diff") {
     return renderDiffArtifact(artifact.diff);
+  }
+  if (artifact.kind === "doctor" || artifact.kind === "verify") {
+    return `<div class="tab-content"><div class="empty-state">Switch to Findings or Policy &amp; Diagnostics to inspect ${escapeHtml(artifact.kind)} diagnostics.</div></div>`;
+  }
+  if (artifact.kind === "report-diff") {
+    const canEdit = Boolean(artifact.baseline && artifact.current);
+    const liveDiff =
+      artifact.baseline && artifact.current
+        ? diffReportsInBrowser(artifact.baseline, artifact.current, state.reportBudget)
+        : artifact.reportDiff;
+    return `<div class="tab-content">${renderReportRegressionBlock(liveDiff, state, false, canEdit)}</div>`;
   }
   const controls = renderDiffControls(state);
   if (artifact.kind === "drift-pair") {
@@ -1528,8 +1660,34 @@ function renderDiffSection(state: PlaygroundState): string {
     }
   }
 
+  const regressionBlock = state.customCurrentReport
+    ? renderReportRegressionBlock(
+        diffReportsInBrowser(artifact.report, state.customCurrentReport, state.reportBudget),
+        state,
+        true
+      )
+    : `
+      <div class="diff-card">
+        <div class="diff-header">
+          <div>
+            <strong>Compare Against Candidate Report v1 JSON (#203)</strong>
+            <div class="section-hint">Paste a second <code>evalvcr.report.v1</code> JSON to compute score/latency/token/cost deltas and regression budget gates against <code>${escapeHtml(artifact.report.runId)}</code>.</div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-primary btn-xs" data-action="compare-report">Compare Reports</button>
+            <button type="button" class="btn btn-xs" data-action="clear-compare-report">Reset</button>
+          </div>
+        </div>
+        <div class="diff-body">
+          <label class="sr-only" for="compare-report-input">Candidate Report v1 JSON payload</label>
+          <textarea id="compare-report-input" class="mono-input" aria-label="Candidate Report v1 JSON payload" placeholder="Paste candidate evalvcr.report.v1 JSON here..."></textarea>
+        </div>
+      </div>
+    `;
+
   return `
     <div class="tab-content">
+      ${regressionBlock}
       <div class="section-head">
         <div>
           <h3 class="section-title">Case Expected vs Actual Diffs</h3>
@@ -1611,7 +1769,119 @@ function renderFindingsSection(state: PlaygroundState): string {
   if (artifact.kind === "diff") {
     return `
       <div class="tab-content">
-        <div class="empty-state">Imported diffs have no security findings. Open a report or a cassette with a companion findings file.</div>
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">Cassette Drift Diagnostics (SARIF 2.1.0)</h3>
+            <div class="section-hint">Export cassette drift &amp; replay miss diagnostics in SARIF 2.1.0 format (#200).</div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-xs" data-action="copy-sarif">${ICONS.copy} Copy SARIF</button>
+            <button type="button" class="btn btn-primary btn-xs" data-action="download-sarif">${ICONS.download} Download .sarif</button>
+          </div>
+        </div>
+        <div class="empty-state">${artifact.diff.hasDrift ? `${artifact.diff.summary.driftedCount + artifact.diff.summary.missingCount + artifact.diff.summary.extraCount} drift/miss entry(ies) ready for SARIF export.` : "No drift entries in this diff."}</div>
+      </div>
+    `;
+  }
+
+  if (artifact.kind === "doctor") {
+    const cards = artifact.doctor.findings
+      .map(
+        (f) => `
+      <div class="finding-card sev-border-${escapeHtml(f.severity)}">
+        <div class="finding-top">
+          <span class="status-badge sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</span>
+          <span class="finding-rule">${escapeHtml(f.ruleId)}</span>
+          <span class="finding-loc">${escapeHtml(f.file)}${f.path ? ` · ${escapeHtml(f.path)}` : ""}</span>
+        </div>
+        <p class="finding-msg">${escapeHtml(f.message)}</p>
+        <div class="remediation-box"><strong>Remediation:</strong> ${escapeHtml(f.remediation)}</div>
+      </div>
+    `
+      )
+      .join("");
+    return `
+      <div class="tab-content">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">Cassette Doctor Findings (SARIF 2.1.0)</h3>
+            <div class="section-hint">${artifact.doctor.counts.error} error(s), ${artifact.doctor.counts.warning} warning(s), ${artifact.doctor.counts.info} info.</div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-xs" data-action="copy-sarif">${ICONS.copy} Copy SARIF</button>
+            <button type="button" class="btn btn-primary btn-xs" data-action="download-sarif">${ICONS.download} Download .sarif</button>
+          </div>
+        </div>
+        ${cards || '<div class="empty-state">Clean cassette: 0 Doctor findings.</div>'}
+      </div>
+    `;
+  }
+
+  if (artifact.kind === "verify") {
+    const cards = artifact.verify.files
+      .map(
+        (f) => `
+      <div class="finding-card sev-border-${f.ok ? "info" : "error"}">
+        <div class="finding-top">
+          <span class="status-badge ${f.ok ? "status-ok" : "status-err"}">${f.ok ? "PASS" : "FAIL"}</span>
+          <span class="finding-rule">${escapeHtml(f.file)}</span>
+          <span class="finding-loc">${escapeHtml(f.kind)}</span>
+        </div>
+        ${
+          f.issues.length > 0
+            ? `<ul class="finding-msg">${f.issues.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>`
+            : `<p class="finding-msg">Schema, scrubbing, and canonical SHA-256 fingerprints verified.</p>`
+        }
+      </div>
+    `
+      )
+      .join("");
+    return `
+      <div class="tab-content">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">Offline Verify Results (SARIF 2.1.0)</h3>
+            <div class="section-hint">${artifact.verify.passed}/${artifact.verify.checked} artifact(s) verified.</div>
+          </div>
+          <div class="btn-group">
+            <button type="button" class="btn btn-xs" data-action="copy-sarif">${ICONS.copy} Copy SARIF</button>
+            <button type="button" class="btn btn-primary btn-xs" data-action="download-sarif">${ICONS.download} Download .sarif</button>
+          </div>
+        </div>
+        ${cards || '<div class="empty-state">No files in verify summary.</div>'}
+      </div>
+    `;
+  }
+
+  if (artifact.kind === "report-diff") {
+    const allNew = artifact.reportDiff.newFindings;
+    return `
+      <div class="tab-content">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">New Findings in Candidate Report</h3>
+            <div class="section-hint">${allNew.length} new finding(s), ${artifact.reportDiff.resolvedFindings.length} resolved.</div>
+          </div>
+          ${artifact.current ? `<div class="btn-group"><button type="button" class="btn btn-xs" data-action="copy-sarif">${ICONS.copy} Copy SARIF</button><button type="button" class="btn btn-primary btn-xs" data-action="download-sarif">${ICONS.download} Download .sarif</button></div>` : ""}
+        </div>
+        ${
+          allNew.length > 0
+            ? allNew
+                .map(
+                  (f) => `
+              <div class="finding-card sev-border-${escapeHtml(f.severity)}">
+                <div class="finding-top">
+                  <span class="status-badge sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</span>
+                  <span class="finding-rule">${escapeHtml(f.ruleId)}</span>
+                </div>
+                <p class="finding-msg">${escapeHtml(f.message)}</p>
+                <div class="remediation-box"><strong>Remediation:</strong> ${escapeHtml(f.remediation)}</div>
+              </div>
+            `
+                )
+                .join("")
+            : '<div class="empty-state">No new findings introduced in candidate report.</div>'
+        }
       </div>
     `;
   }
@@ -1719,7 +1989,7 @@ function renderExportSection(state: PlaygroundState): string {
             </button>
           </div>
           <label class="sr-only" for="pr-markdown-output">Markdown PR Summary</label>
-          <textarea id="pr-markdown-output" class="mono-input" aria-label="Markdown PR Summary" readonly rows="15"></textarea>
+          <textarea id="pr-markdown-output" class="mono-input" aria-label="Markdown PR Summary" readonly rows="17"></textarea>
         </div>
 
         <div class="studio-card">
@@ -1741,6 +2011,52 @@ function renderExportSection(state: PlaygroundState): string {
           <pre class="code-block"><code id="svg-raw-output">${escapeHtml(svg)}</code></pre>
         </div>
       </div>
+
+      ${(() => {
+        const otlpObj =
+          state.artifact.kind === "cassette"
+            ? cassetteToOtlp(state.artifact.cassette, { includeContent: state.otlpIncludeContent })
+            : state.artifact.kind === "report"
+              ? reportToOtlp(state.artifact.report, { includeContent: state.otlpIncludeContent })
+              : state.artifact.kind === "drift-pair"
+                ? cassetteToOtlp(state.artifact.actual, { includeContent: state.otlpIncludeContent })
+                : state.artifact.kind === "report-diff" && state.artifact.current
+                  ? reportToOtlp(state.artifact.current, { includeContent: state.otlpIncludeContent })
+                  : null;
+        if (!otlpObj) {
+          return `
+            <div class="studio-card" style="margin-top:14px">
+              <div class="section-head">
+                <div>
+                  <h3 class="section-title">OpenTelemetry OTLP/JSON GenAI Trace</h3>
+                  <div class="section-hint">OTLP trace spans are generated from <code>cassette.v1</code>, <code>report.v1</code>, <code>drift-pair</code>, and <code>report-diff</code> artifacts. Use SARIF export in <strong>Chaos &amp; Doctor</strong> or <strong>Security</strong> for diagnostic reports.</div>
+                </div>
+              </div>
+            </div>
+          `;
+        }
+        const spans = otlpObj.resourceSpans[0]?.scopeSpans[0]?.spans ?? [];
+        const traceId = spans[0]?.traceId ?? "";
+        return `
+          <div class="studio-card" style="margin-top:14px">
+            <div class="section-head">
+              <div>
+                <h3 class="section-title">OpenTelemetry OTLP/JSON GenAI Trace</h3>
+                <div class="section-hint">Offline <code>gen_ai.*</code> trace export (${spans.length} spans · traceId <code>${escapeHtml(traceId.slice(0, 16))}...</code>)</div>
+              </div>
+              <div class="btn-group">
+                <label class="diff-ignore" style="margin-right:6px">
+                  <input type="checkbox" data-otlp-toggle="includeContent" ${state.otlpIncludeContent ? "checked" : ""} />
+                  Include scrubbed content
+                </label>
+                <button type="button" class="btn btn-xs" data-action="copy-otlp">${ICONS.copy} Copy OTLP JSON</button>
+                <button type="button" class="btn btn-primary btn-xs" data-action="download-otlp">${ICONS.download} Download .otlp.json</button>
+              </div>
+            </div>
+            <pre class="code-block"><code id="otlp-json-preview">${highlightJson(otlpObj, { full: false })}</code></pre>
+          </div>
+        `;
+      })()}
     </div>
   `;
 }
@@ -1841,6 +2157,47 @@ function renderKpis(artifact: LoadedArtifact, state: PlaygroundState): string {
     ]);
   }
 
+  if (artifact.kind === "doctor") {
+    const d = artifact.doctor;
+    return renderLedger("Doctor Hygiene Telemetry", [
+      ledgerItem("artifact", "doctor.v1", d.ok ? "ok" : "err", d.ok ? "clean" : "issues found"),
+      ledgerItem("checked", String(d.checked)),
+      ledgerItem("errors", String(d.counts.error), d.counts.error > 0 ? "err" : undefined),
+      ledgerItem("warnings", String(d.counts.warning), d.counts.warning > 0 ? "warn" : undefined),
+      ledgerItem("info", String(d.counts.info)),
+    ]);
+  }
+
+  if (artifact.kind === "verify") {
+    const v = artifact.verify;
+    return renderLedger("Verify Telemetry", [
+      ledgerItem("artifact", "verify.v1", v.ok ? "ok" : "err", v.ok ? "passed" : "failed"),
+      ledgerItem("checked", String(v.checked)),
+      ledgerItem("passed", String(v.passed), "ok"),
+      ledgerItem("failed", String(v.failed), v.failed > 0 ? "err" : undefined),
+    ]);
+  }
+
+  if (artifact.kind === "report-diff") {
+    const rd =
+      artifact.baseline && artifact.current
+        ? diffReportsInBrowser(artifact.baseline, artifact.current, state.reportBudget)
+        : artifact.reportDiff;
+    return renderLedger("Report Regression Telemetry", [
+      ledgerItem(
+        "regression",
+        rd.hasRegression ? "detected" : "clean",
+        rd.hasRegression ? "err" : "ok",
+        `${escapeHtml(rd.baseline.runId)} \u2192 ${escapeHtml(rd.current.runId)}`
+      ),
+      ledgerItem("score delta", `${rd.deltas.averageScore >= 0 ? "+" : ""}${(rd.deltas.averageScore * 100).toFixed(1)}%`),
+      ledgerItem("regressed", String(rd.counts.regressedCases), rd.counts.regressedCases > 0 ? "err" : undefined),
+      ledgerItem("improved", String(rd.counts.improvedCases)),
+      ledgerItem("new findings", String(rd.counts.newFindings), rd.counts.newFindings > 0 ? "warn" : undefined),
+      ledgerItem("latency delta", `${rd.deltas.totalDurationMs >= 0 ? "+" : ""}${Math.round(rd.deltas.totalDurationMs)} ms`),
+    ]);
+  }
+
   const drift = computeNormalizedCassetteDrift(artifact.expected, artifact.actual, {
     ignoreResponse: state.ignoreResponseDiffs,
     normalizers: state.normalizerConfig,
@@ -1909,6 +2266,8 @@ export function mountPlayground(root: HTMLElement): void {
     theme: storedTheme,
     activeSampleId: initialSample,
     activeTab: initialTab,
+    sampleMenuOpen: false,
+    chaosFocusPanel: initialSample === "doctor-hygiene-audit" || initial.artifact.kind === "doctor" ? "doctor" : "chaos",
     loaderOpen: false,
     shortcutsOpen: false,
     artifact: initial.artifact,
@@ -1916,6 +2275,25 @@ export function mountPlayground(root: HTMLElement): void {
     actualCassetteInput: "",
     customBaselineCassette: null,
     customActualCassette: null,
+    compareReportInput: "",
+    customCurrentReport: null,
+    reportBudget: {
+      maxScoreDrop: 0.05,
+      maxLatencyIncreasePct: 20,
+      maxTokenIncreasePct: 15,
+      maxCostIncreaseUsd: 0.01,
+      failOnNewFinding: "warning",
+    },
+    chaosControls: {
+      enableRateLimit429: true,
+      enableServiceUnavailable503: false,
+      enableTimeout: false,
+      enableTruncatedStream: true,
+      enableMcpError: true,
+      enableMalformedJson: false,
+      seed: DEFAULT_FAULT_SEED,
+    },
+    otlpIncludeContent: false,
     validationErrors: [],
     findingFilter: "all",
     spanFilter: initialHash.filter,
@@ -2001,6 +2379,15 @@ export function mountPlayground(root: HTMLElement): void {
   };
 
   const loadJsonText = (rawText: string, sourceLabel: string) => {
+    const byteLen = new TextEncoder().encode(rawText).byteLength;
+    if (byteLen > MAX_JSON_INPUT_BYTES) {
+      state.validationErrors = [
+        `${sourceLabel} exceeds the 10 MB browser safety limit (${(byteLen / (1024 * 1024)).toFixed(1)} MB).`,
+      ];
+      state.loaderOpen = true;
+      render();
+      return;
+    }
     state.rawInput = rawText;
     const res = parseEvalVcrJson(rawText, sourceLabel);
     if (!res.ok) {
@@ -2011,9 +2398,30 @@ export function mountPlayground(root: HTMLElement): void {
     }
     state.validationErrors = [];
     state.activeSampleId = "custom";
+    state.sampleMenuOpen = false;
     state.artifact = res.artifact;
     state.customBaselineCassette = null;
     state.customActualCassette = null;
+    state.compareReportInput = "";
+    state.customCurrentReport = null;
+    if (res.artifact.kind === "report-diff" && res.artifact.reportDiff.budget) {
+      const b = res.artifact.reportDiff.budget;
+      state.reportBudget = {
+        ...(b.maxScoreDrop !== undefined ? { maxScoreDrop: b.maxScoreDrop } : {}),
+        ...(b.maxLatencyIncreasePct !== undefined ? { maxLatencyIncreasePct: b.maxLatencyIncreasePct } : {}),
+        ...(b.maxTokenIncreasePct !== undefined ? { maxTokenIncreasePct: b.maxTokenIncreasePct } : {}),
+        ...(b.maxCostIncreaseUsd !== undefined ? { maxCostIncreaseUsd: b.maxCostIncreaseUsd } : {}),
+        ...(b.failOnNewFinding !== undefined ? { failOnNewFinding: b.failOnNewFinding } : {}),
+      };
+    } else {
+      state.reportBudget = {
+        maxScoreDrop: 0.05,
+        maxLatencyIncreasePct: 20,
+        maxTokenIncreasePct: 15,
+        maxCostIncreaseUsd: 0.01,
+        failOnNewFinding: "warning",
+      };
+    }
     state.companionFindings = null;
     state.findingFilter = "all";
     state.spanFilter = "all";
@@ -2027,7 +2435,17 @@ export function mountPlayground(root: HTMLElement): void {
     state.schemaProbeResult = null;
     state.schemaProbeParseError = "";
     state.loaderOpen = false;
-    state.activeTab = res.artifact.kind === "drift-pair" || res.artifact.kind === "diff" ? "diff" : "timeline";
+    state.chaosFocusPanel = res.artifact.kind === "doctor" ? "doctor" : "chaos";
+    state.activeTab =
+      res.artifact.kind === "drift-pair" ||
+      res.artifact.kind === "diff" ||
+      res.artifact.kind === "report-diff"
+        ? "diff"
+        : res.artifact.kind === "doctor"
+          ? "chaos"
+          : res.artifact.kind === "verify"
+            ? "findings"
+            : "timeline";
     render();
     setToast(`Loaded ${sourceLabel}`);
   };
@@ -2049,6 +2467,15 @@ export function mountPlayground(root: HTMLElement): void {
     const list = Array.from(files).filter((file) => file);
     if (list.length === 2) {
       const [left, right] = list;
+      const oversized = list.find((f) => f.size > MAX_JSON_INPUT_BYTES);
+      if (oversized) {
+        state.validationErrors = [
+          `${oversized.name} exceeds the 10 MB browser safety limit.`,
+        ];
+        state.loaderOpen = true;
+        render();
+        return;
+      }
       const readOne = (file: File) =>
         new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -2125,8 +2552,48 @@ export function mountPlayground(root: HTMLElement): void {
             setToast(`Loaded ${cassette.label} with companion findings`);
             return;
           }
+          if (leftReport && rightReport) {
+            const reportDiff = diffReportsInBrowser(
+              leftReport.report,
+              rightReport.report,
+              state.reportBudget
+            );
+            state.validationErrors = [];
+            state.activeSampleId = "custom";
+            state.sampleMenuOpen = false;
+            state.artifact = {
+              kind: "report-diff",
+              reportDiff,
+              baseline: leftReport.report,
+              current: rightReport.report,
+              label: `${left.name} vs ${right.name}`,
+            };
+            state.rawInput = leftText;
+            state.actualCassetteInput = "";
+            state.compareReportInput = rightText;
+            state.customCurrentReport = rightReport.report;
+            state.customBaselineCassette = null;
+            state.customActualCassette = null;
+            state.companionFindings = null;
+            state.findingFilter = "all";
+            state.spanFilter = "all";
+            state.spanQuery = "";
+            state.jsonExpanded = false;
+            state.normalizerConfig = { ...DEFAULT_NORMALIZER_SANDBOX_CONFIG, extraKeys: [] };
+            state.normExtraKeysDraft = "";
+            state.policyConfig = defaultPolicyConfigForArtifact(state.artifact);
+            state.policyDrafts = policyDraftsFromConfig(state.policyConfig);
+            state.schemaProbeResult = null;
+            state.schemaProbeParseError = "";
+            state.loaderOpen = false;
+            state.activeTab = "diff";
+            state.selectedEntryId = pickDefaultEntry(state.artifact);
+            render();
+            setToast("Opened report regression diff");
+            return;
+          }
           state.validationErrors = [
-            `${left.name} and ${right.name} must be two cassettes, or one cassette and one report`,
+            `${left.name} and ${right.name} must be two cassettes, two reports, or one cassette and one report`,
           ];
           if (!leftParsed.ok) state.validationErrors.push(`${left.name} failed to parse`);
           if (!rightParsed.ok) state.validationErrors.push(`${right.name} failed to parse`);
@@ -2148,6 +2615,14 @@ export function mountPlayground(root: HTMLElement): void {
   };
 
   const readFileAndLoad = (file: File) => {
+    if (file.size > MAX_JSON_INPUT_BYTES) {
+      state.validationErrors = [
+        `${file.name} exceeds the 10 MB browser safety limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`,
+      ];
+      state.loaderOpen = true;
+      render();
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const text = typeof reader.result === "string" ? reader.result : "";
@@ -2205,6 +2680,13 @@ export function mountPlayground(root: HTMLElement): void {
     if (dragDepth === 0) {
       toggleDragOverlay(false);
     }
+  });
+  document.addEventListener("click", (e) => {
+    if (!state.sampleMenuOpen) return;
+    const target = e.target;
+    if (target instanceof Element && target.closest(".scenario-bar")) return;
+    state.sampleMenuOpen = false;
+    render();
   });
   window.addEventListener("drop", (e) => {
     if (e.dataTransfer?.files?.length) {
@@ -2266,7 +2748,13 @@ export function mountPlayground(root: HTMLElement): void {
       hasSpanQuery: state.spanQuery.length > 0,
     });
 
-    if (action.type === "noop") return;
+    if (action.type === "noop") {
+      if (e.key === "Escape" && state.sampleMenuOpen) {
+        state.sampleMenuOpen = false;
+        render();
+      }
+      return;
+    }
 
     if (action.type === "clear-search") {
       state.spanQuery = "";
@@ -2311,7 +2799,7 @@ export function mountPlayground(root: HTMLElement): void {
     }
 
     if (action.type === "cycle-tab") {
-      const order: ActiveTab[] = ["timeline", "diff", "findings", "policy", "export"];
+      const order: ActiveTab[] = ["timeline", "diff", "findings", "policy", "chaos", "export"];
       const idx = order.indexOf(state.activeTab);
       const next = order[(idx + action.step + order.length) % order.length];
       if (next && next !== state.activeTab) {
@@ -2408,7 +2896,26 @@ export function mountPlayground(root: HTMLElement): void {
                   normalizers: state.normalizerConfig,
                 }
               ).entries.filter((e) => e.status !== "match").length
-            : state.artifact.kind === "report"
+            : state.artifact.kind === "report-diff"
+              ? (() => {
+                  const live =
+                    state.artifact.baseline && state.artifact.current
+                      ? diffReportsInBrowser(state.artifact.baseline, state.artifact.current, state.reportBudget)
+                      : state.artifact.reportDiff;
+                  const breachCount = (live.budgetChecks ?? []).filter((c) => !c.passed).length;
+                  return Math.max(breachCount, live.regressions.length);
+                })()
+              : state.artifact.kind === "report" && state.customCurrentReport
+                ? (() => {
+                    const live = diffReportsInBrowser(
+                      state.artifact.report,
+                      state.customCurrentReport,
+                      state.reportBudget
+                    );
+                    const breachCount = (live.budgetChecks ?? []).filter((c) => !c.passed).length;
+                    return Math.max(breachCount, live.regressions.length);
+                  })()
+                : state.artifact.kind === "report"
             ? state.artifact.report.suites.reduce(
                 (acc, suite) =>
                   acc +
@@ -2425,20 +2932,83 @@ export function mountPlayground(root: HTMLElement): void {
     const policyEval = evaluatePolicySuite(state.artifact, state.policyConfig);
     const policyFailingCount = policyEval.activeCount - policyEval.passedCount;
 
-    const samplePills = SAMPLE_PRESETS.map(
-      (preset) => `
+    const chaosTargetCassette =
+      state.artifact.kind === "cassette"
+        ? state.artifact.cassette
+        : state.artifact.kind === "drift-pair"
+          ? state.artifact.actual
+          : null;
+    const doctorSummary =
+      state.artifact.kind === "doctor"
+        ? state.artifact.doctor
+        : chaosTargetCassette
+          ? doctorCassetteInBrowser(chaosTargetCassette, `${chaosTargetCassette.name}.evalvcr.json`)
+          : null;
+    const chaosSimCount = chaosTargetCassette
+      ? simulateChaosReplay(
+          chaosTargetCassette,
+          buildChaosRulesFromControls(state.chaosControls),
+          state.chaosControls.seed
+        ).injectedCount
+      : 0;
+    const chaosDoctorBadge =
+      doctorSummary && doctorSummary.findings.length > 0
+        ? String(doctorSummary.findings.length)
+        : chaosSimCount > 0
+          ? String(chaosSimCount)
+          : "";
+    const chaosDoctorToneClass =
+      doctorSummary && doctorSummary.counts.error > 0
+        ? "tab-count-err"
+        : doctorSummary && doctorSummary.findings.length > 0
+          ? "tab-count-warn"
+          : "";
+
+    const renderSamplePillBtn = (preset: SamplePreset, showDesc = false) => `
       <button
         type="button"
-        class="sample-pill ${state.activeSampleId === preset.id ? "active" : ""}"
+        class="sample-pill ${showDesc ? "sample-pill-menu" : ""} ${state.activeSampleId === preset.id ? "active" : ""}"
         data-sample-id="${escapeHtml(preset.id)}"
         aria-pressed="${state.activeSampleId === preset.id ? "true" : "false"}"
         title="${escapeHtml(preset.subtitle)}"
       >
-        <span>${escapeHtml(preset.title)}</span>
-        <span class="scenario-tag">${sampleShortTag(preset.id)}</span>
+        <span class="sample-pill-head">
+          <span>${escapeHtml(preset.title)}</span>
+          <span class="scenario-tag">${sampleShortTag(preset.id)}</span>
+        </span>
+        ${showDesc ? `<span class="sample-pill-desc">${escapeHtml(preset.subtitle)}</span>` : ""}
       </button>
-    `
-    ).join("");
+    `;
+
+    const featuredPillsHtml = FEATURED_SAMPLE_IDS.map((id) => {
+      const preset = SAMPLE_PRESETS.find((p) => p.id === id);
+      return preset ? renderSamplePillBtn(preset, false) : "";
+    }).join("");
+
+    const overflowIds = new Set(SAMPLE_MENU_GROUPS.flatMap((g) => g.ids));
+    const activeOverflowPreset =
+      state.activeSampleId !== "custom" && overflowIds.has(state.activeSampleId)
+        ? SAMPLE_PRESETS.find((p) => p.id === state.activeSampleId) ?? null
+        : null;
+    const activeSamplePreset =
+      state.activeSampleId !== "custom"
+        ? SAMPLE_PRESETS.find((p) => p.id === state.activeSampleId) ?? null
+        : null;
+
+    const sampleMenuHtml = SAMPLE_MENU_GROUPS.map((grp) => {
+      const items = grp.ids
+        .map((id) => {
+          const preset = SAMPLE_PRESETS.find((p) => p.id === id);
+          return preset ? renderSamplePillBtn(preset, true) : "";
+        })
+        .join("");
+      return `
+        <div class="sample-menu-group">
+          <div class="sample-menu-group-label">${escapeHtml(grp.label)}</div>
+          ${items}
+        </div>
+      `;
+    }).join("");
 
     const loaderDrawer = state.loaderOpen
       ? `
@@ -2446,7 +3016,7 @@ export function mountPlayground(root: HTMLElement): void {
           <div class="section-head" style="margin-bottom:10px">
             <div>
               <h2 class="section-title">Load Local Artifact or Paste JSON</h2>
-              <div class="section-hint">Supports <code>evalvcr.report.v1</code>, <code>evalvcr.cassette.v1</code>, <code>evalvcr.diff.v1</code>, and <code>evalvcr.drift-pair.v1</code>. Drop two cassette files to open a drift pair. Parsed entirely in-browser.</div>
+              <div class="section-hint">Supports <code>evalvcr.report.v1</code>, <code>cassette.v1</code>, <code>diff.v1</code>, <code>drift-pair.v1</code>, <code>doctor.v1</code>, <code>verify.v1</code>, and <code>report-diff.v1</code>. Drop two cassettes for a drift pair or two reports for a regression diff. Max 10 MB, parsed in-browser.</div>
             </div>
             <button type="button" class="btn btn-ghost btn-icon" data-action="toggle-loader" aria-label="Close loader">
               ${ICONS.close}
@@ -2503,9 +3073,16 @@ export function mountPlayground(root: HTMLElement): void {
         artifact: state.artifact,
         policyConfig: state.policyConfig,
         policyDrafts: state.policyDrafts,
+        chaosControls: state.chaosControls,
         schemaProbeInput: state.schemaProbeInput,
         schemaProbeResult: state.schemaProbeResult,
         schemaProbeParseError: state.schemaProbeParseError,
+      });
+    } else if (state.activeTab === "chaos") {
+      tabBody = renderChaosAndDoctorSection({
+        artifact: state.artifact,
+        chaosControls: state.chaosControls,
+        focusPanel: state.chaosFocusPanel,
       });
     } else {
       tabBody = renderExportSection(state);
@@ -2587,8 +3164,9 @@ export function mountPlayground(root: HTMLElement): void {
           </a>
           <span class="crumb-sep" aria-hidden="true">/</span>
           <h1 class="crumb-page">Playground</h1>
+          <span class="version-pill">v0.7+</span>
           <span class="privacy-note" title="Strict Content-Security-Policy (connect-src 'none') ensures cassettes and reports never leave your browser.">
-            local only · connect-src 'none'
+            ${ICONS.lock} local only · connect-src 'none'
           </span>
         </div>
 
@@ -2625,14 +3203,48 @@ export function mountPlayground(root: HTMLElement): void {
       </header>
 
       <div class="workspace">
-        <div class="scenario-bar" role="region" aria-label="Sample Scenarios">
-          <div class="scenario-pills">
-            <span class="scenario-label">sample</span>
-            ${samplePills}
+        <div class="scenario-bar ${state.sampleMenuOpen ? "menu-open" : ""}" role="region" aria-label="Sample Scenarios">
+          <button
+            type="button"
+            class="scenario-mobile-trigger"
+            data-action="toggle-sample-menu"
+            aria-expanded="${state.sampleMenuOpen ? "true" : "false"}"
+          >
+            <span class="scenario-mobile-current">
+              <span class="scenario-label">sample</span>
+              <span>${escapeHtml(activeSamplePreset ? activeSamplePreset.title : state.artifact.label)}</span>
+              ${activeSamplePreset ? `<span class="scenario-tag">${sampleShortTag(activeSamplePreset.id)}</span>` : ""}
+            </span>
+            <span class="scenario-mobile-count">All ${SAMPLE_PRESETS.length} ${ICONS.chevronDown}</span>
+          </button>
+
+          <div class="scenario-pills scenario-inline-pills">
+            <span class="scenario-label scenario-desktop-label">sample</span>
+            ${featuredPillsHtml}
             ${state.activeSampleId === "custom" ? `<span class="sample-pill active"><span>${escapeHtml(state.artifact.label)}</span><span class="scenario-tag">custom</span></span>` : ""}
           </div>
-          <div class="scenario-meta">
-            <span class="section-hint">Drop any <code>.evalvcr.json</code> file anywhere</span>
+
+          <div class="scenario-right">
+            <div class="sample-more-wrap">
+              <button
+                type="button"
+                id="sample-more-btn"
+                class="sample-more-btn ${activeOverflowPreset ? "is-active" : ""}"
+                data-action="toggle-sample-menu"
+                aria-expanded="${state.sampleMenuOpen ? "true" : "false"}"
+                aria-haspopup="true"
+              >
+                <span>${activeOverflowPreset ? escapeHtml(activeOverflowPreset.title) : "More (6)"}</span>
+                ${activeOverflowPreset ? `<span class="scenario-tag">${sampleShortTag(activeOverflowPreset.id)}</span>` : ""}
+                ${ICONS.chevronDown}
+              </button>
+              <div class="sample-menu-popover ${state.sampleMenuOpen ? "is-open" : ""}" role="region" aria-label="More sample scenarios">
+                ${sampleMenuHtml}
+              </div>
+            </div>
+            <div class="scenario-meta">
+              <span class="section-hint">Drop any <code>.evalvcr.json</code> file anywhere</span>
+            </div>
           </div>
         </div>
 
@@ -2665,7 +3277,7 @@ export function mountPlayground(root: HTMLElement): void {
                 class="tab-btn ${state.activeTab === "diff" ? "active" : ""}"
                 data-tab="diff"
               >
-                ${ICONS.diff} Drift &amp; Diffs <span class="tab-count">${diffCount}</span>
+                ${ICONS.diff} Drift &amp; Diffs <span class="tab-count ${diffCount > 0 ? "tab-count-err" : ""}">${diffCount}</span>
               </button>
               <button
                 type="button"
@@ -2694,6 +3306,18 @@ export function mountPlayground(root: HTMLElement): void {
               <button
                 type="button"
                 role="tab"
+                id="tab-chaos"
+                aria-selected="${state.activeTab === "chaos" ? "true" : "false"}"
+                aria-controls="workbench-panel"
+                tabindex="${state.activeTab === "chaos" ? "0" : "-1"}"
+                class="tab-btn ${state.activeTab === "chaos" ? "active" : ""}"
+                data-tab="chaos"
+              >
+                ${ICONS.bolt} Chaos &amp; Doctor${chaosDoctorBadge ? ` <span class="tab-count ${chaosDoctorToneClass}">${chaosDoctorBadge}</span>` : ""}
+              </button>
+              <button
+                type="button"
+                role="tab"
                 id="tab-export"
                 aria-selected="${state.activeTab === "export" ? "true" : "false"}"
                 aria-controls="workbench-panel"
@@ -2701,7 +3325,7 @@ export function mountPlayground(root: HTMLElement): void {
                 class="tab-btn ${state.activeTab === "export" ? "active" : ""}"
                 data-tab="export"
               >
-                ${ICONS.share} PR &amp; Badge
+                ${ICONS.share} Export &amp; CI
               </button>
             </div>
             <button
@@ -2716,7 +3340,7 @@ export function mountPlayground(root: HTMLElement): void {
             </button>
           </div>
 
-          <div id="workbench-panel" role="tabpanel" aria-labelledby="${state.activeTab === "diff" ? "tab-diff" : state.activeTab === "findings" ? "tab-findings" : state.activeTab === "policy" ? "tab-policy" : state.activeTab === "export" ? "tab-export" : "tab-timeline"}">
+          <div id="workbench-panel" role="tabpanel" aria-labelledby="${state.activeTab === "diff" ? "tab-diff" : state.activeTab === "findings" ? "tab-findings" : state.activeTab === "policy" ? "tab-policy" : state.activeTab === "chaos" ? "tab-chaos" : state.activeTab === "export" ? "tab-export" : "tab-timeline"}">
             ${tabBody}
           </div>
         </main>
@@ -2790,6 +3414,87 @@ export function mountPlayground(root: HTMLElement): void {
         state.actualCassetteInput = actualCassetteBox.value;
       });
     }
+
+    const compareReportBox = root.querySelector<HTMLTextAreaElement>("#compare-report-input");
+    if (compareReportBox) {
+      compareReportBox.value = state.compareReportInput;
+      compareReportBox.addEventListener("input", () => {
+        state.compareReportInput = compareReportBox.value;
+      });
+    }
+
+    root.querySelectorAll<HTMLInputElement>("[data-budget-input]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const key = inp.dataset.budgetInput as
+          | "maxScoreDrop"
+          | "maxLatencyIncreasePct"
+          | "maxTokenIncreasePct"
+          | "maxCostIncreaseUsd";
+        const trimmed = inp.value.trim();
+        const num = trimmed === "" ? undefined : Number(trimmed);
+        state.reportBudget = {
+          ...state.reportBudget,
+          [key]: num !== undefined && Number.isFinite(num) && num >= 0 ? num : undefined,
+        };
+        render();
+      });
+    });
+
+    const findingGateSel = root.querySelector<HTMLSelectElement>("#budget-finding-gate");
+    if (findingGateSel) {
+      findingGateSel.addEventListener("change", () => {
+        state.reportBudget = {
+          ...state.reportBudget,
+          failOnNewFinding: findingGateSel.value as ReportDiffFindingGate,
+        };
+        render();
+      });
+    }
+
+    root.querySelectorAll<HTMLInputElement>("[data-chaos-toggle]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const key = cb.dataset.chaosToggle as
+          | "enableRateLimit429"
+          | "enableServiceUnavailable503"
+          | "enableTimeout"
+          | "enableTruncatedStream"
+          | "enableMcpError"
+          | "enableMalformedJson";
+        state.chaosControls = { ...state.chaosControls, [key]: cb.checked };
+        render();
+      });
+    });
+
+    const chaosSeedInput = root.querySelector<HTMLInputElement>("#chaos-seed-input");
+    if (chaosSeedInput) {
+      chaosSeedInput.addEventListener("input", () => {
+        const n = Number(chaosSeedInput.value);
+        if (Number.isSafeInteger(n)) {
+          state.chaosControls = { ...state.chaosControls, seed: n };
+          render();
+        }
+      });
+    }
+
+    const chaosProbInput = root.querySelector<HTMLInputElement>("#chaos-prob-input");
+    if (chaosProbInput) {
+      chaosProbInput.addEventListener("input", () => {
+        const t = chaosProbInput.value.trim();
+        const n = t === "" ? undefined : Number(t);
+        state.chaosControls = {
+          ...state.chaosControls,
+          probability: n !== undefined && Number.isFinite(n) && n >= 0 && n <= 1 ? n : undefined,
+        };
+        render();
+      });
+    }
+
+    root.querySelectorAll<HTMLInputElement>("[data-otlp-toggle]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        state.otlpIncludeContent = cb.checked;
+        render();
+      });
+    });
 
     const mdOutput = root.querySelector<HTMLTextAreaElement>("#pr-markdown-output");
     if (mdOutput) {
@@ -2992,38 +3697,85 @@ export function mountPlayground(root: HTMLElement): void {
     }
 
     // Sample scenario switcher
-    root.querySelectorAll<HTMLButtonElement>("[data-sample-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.sampleId as SampleId;
-        const loaded = artifactFromPreset(id);
-        state.activeSampleId = id;
-        state.artifact = loaded.artifact;
-        state.rawInput = loaded.rawInput;
-        state.validationErrors = [];
-        state.customBaselineCassette = null;
-        state.customActualCassette = null;
-        state.actualCassetteInput = "";
-        state.companionFindings = loaded.companionFindings;
+    const selectPreset = (id: SampleId) => {
+      if (!SAMPLE_PRESETS.some((p) => p.id === id)) return;
+      const loaded = artifactFromPreset(id);
+      state.activeSampleId = id;
+      state.sampleMenuOpen = false;
+      state.artifact = loaded.artifact;
+      state.rawInput = loaded.rawInput;
+      state.validationErrors = [];
+      state.customBaselineCassette = null;
+      state.customActualCassette = null;
+      state.actualCassetteInput = "";
+      state.companionFindings = loaded.companionFindings;
+      state.findingFilter = "all";
+      state.spanFilter = "all";
+      state.spanQuery = "";
+      state.selectedEntryId = pickDefaultEntry(loaded.artifact);
+      state.normalizerConfig = { ...DEFAULT_NORMALIZER_SANDBOX_CONFIG, extraKeys: [] };
+      state.normExtraKeysDraft = "";
+      state.policyConfig = defaultPolicyConfigForArtifact(loaded.artifact, id);
+      state.policyDrafts = policyDraftsFromConfig(state.policyConfig);
+      state.schemaProbeResult = null;
+      state.schemaProbeParseError = "";
+      state.compareReportInput = "";
+      state.customCurrentReport = null;
+      if (loaded.artifact.kind === "report-diff" && loaded.artifact.reportDiff.budget) {
+        const b = loaded.artifact.reportDiff.budget;
+        state.reportBudget = {
+          ...(b.maxScoreDrop !== undefined ? { maxScoreDrop: b.maxScoreDrop } : {}),
+          ...(b.maxLatencyIncreasePct !== undefined ? { maxLatencyIncreasePct: b.maxLatencyIncreasePct } : {}),
+          ...(b.maxTokenIncreasePct !== undefined ? { maxTokenIncreasePct: b.maxTokenIncreasePct } : {}),
+          ...(b.maxCostIncreaseUsd !== undefined ? { maxCostIncreaseUsd: b.maxCostIncreaseUsd } : {}),
+          ...(b.failOnNewFinding !== undefined ? { failOnNewFinding: b.failOnNewFinding } : {}),
+        };
+      }
+      if (id === "drift-pair" || id === "report-regression-diff") {
         state.findingFilter = "all";
         state.spanFilter = "all";
         state.spanQuery = "";
-        state.selectedEntryId = pickDefaultEntry(loaded.artifact);
-        state.normalizerConfig = { ...DEFAULT_NORMALIZER_SANDBOX_CONFIG, extraKeys: [] };
-        state.normExtraKeysDraft = "";
-        state.policyConfig = defaultPolicyConfigForArtifact(loaded.artifact, id);
-        state.policyDrafts = policyDraftsFromConfig(state.policyConfig);
-        state.schemaProbeResult = null;
-        state.schemaProbeParseError = "";
-        if (id === "drift-pair") {
-          state.findingFilter = "all";
-          state.spanFilter = "all";
-          state.spanQuery = "";
-          state.loaderOpen = false;
-          state.activeTab = "diff";
-        } else {
-          state.activeTab = "timeline";
+        state.loaderOpen = false;
+        state.activeTab = "diff";
+      } else if (id === "chaos-fault-replay" || id === "doctor-hygiene-audit") {
+        state.loaderOpen = false;
+        state.chaosFocusPanel = id === "doctor-hygiene-audit" ? "doctor" : "chaos";
+        state.activeTab = "chaos";
+      } else {
+        state.activeTab = "timeline";
+      }
+      render();
+    };
+
+    root.querySelectorAll<HTMLButtonElement>("[data-sample-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectPreset(btn.dataset.sampleId as SampleId);
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>("[data-chaos-focus]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const focus = btn.dataset.chaosFocus;
+        if (focus === "chaos" || focus === "doctor") {
+          state.chaosFocusPanel = focus;
+          render();
         }
+      });
+    });
+
+    root.querySelectorAll<HTMLButtonElement>("[data-chaos-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.chaosPreset as ChaosPresetKey;
+        const presetCfg = Object.prototype.hasOwnProperty.call(CHAOS_PRESET_MAP, key)
+          ? CHAOS_PRESET_MAP[key]
+          : null;
+        if (!presetCfg) return;
+        state.chaosControls = {
+          ...state.chaosControls,
+          ...presetCfg,
+        };
         render();
+        setToast(`Applied ${btn.textContent?.trim() ?? "chaos"} preset`);
       });
     });
 
@@ -3160,8 +3912,17 @@ export function mountPlayground(root: HTMLElement): void {
           setShortcutsOpen(false);
         } else if (action === "toggle-loader") {
           state.shortcutsOpen = false;
+          state.sampleMenuOpen = false;
           state.loaderOpen = !state.loaderOpen;
           render();
+        } else if (action === "toggle-sample-menu") {
+          state.shortcutsOpen = false;
+          state.sampleMenuOpen = !state.sampleMenuOpen;
+          render();
+        } else if (action === "open-chaos-sample") {
+          selectPreset("chaos-fault-replay");
+        } else if (action === "open-doctor-sample") {
+          selectPreset("doctor-hygiene-audit");
         } else if (action === "load-pasted") {
           loadJsonText(state.rawInput, "Pasted JSON");
         } else if (action === "format-pasted") {
@@ -3334,12 +4095,18 @@ export function mountPlayground(root: HTMLElement): void {
                 ? state.artifact.cassette
                 : state.artifact.kind === "diff"
                   ? state.artifact.diff
-                  : {
-                      schemaVersion: "evalvcr.drift-pair.v1",
-                      name: state.artifact.name,
-                      expected: state.artifact.expected,
-                      actual: state.artifact.actual,
-                    };
+                  : state.artifact.kind === "doctor"
+                    ? state.artifact.doctor
+                    : state.artifact.kind === "verify"
+                      ? state.artifact.verify
+                      : state.artifact.kind === "report-diff"
+                        ? state.artifact.reportDiff
+                        : {
+                            schemaVersion: "evalvcr.drift-pair.v1",
+                            name: state.artifact.name,
+                            expected: state.artifact.expected,
+                            actual: state.artifact.actual,
+                          };
           state.schemaProbeInput = formatJson(rawActive);
           const checked = runSchemaProbe(state.schemaProbeInput);
           state.schemaProbeResult = checked.result;
@@ -3426,18 +4193,104 @@ export function mountPlayground(root: HTMLElement): void {
             render();
             root.querySelector(".wf-row.selected")?.scrollIntoView({ block: "nearest" });
           }
+        } else if (action === "compare-report") {
+          try {
+            const parsed = JSON.parse(stripBom(state.compareReportInput));
+            const res = validateReportV1(parsed);
+            if (!res.valid) {
+              state.validationErrors = res.errors;
+              render();
+              return;
+            }
+            state.customCurrentReport = res.data;
+            state.validationErrors = [];
+            render();
+            setToast("Computed baseline vs candidate report diff");
+          } catch (err) {
+            state.validationErrors = [
+              `Invalid candidate Report v1 JSON: ${err instanceof Error ? err.message : "Syntax error"}`,
+            ];
+            render();
+          }
+        } else if (action === "clear-compare-report") {
+          state.compareReportInput = "";
+          state.customCurrentReport = null;
+          state.validationErrors = [];
+          render();
+          setToast("Cleared candidate report comparison");
+        } else if (action === "copy-budget-cli") {
+          void copyText(renderBudgetGateCliFlags(state.reportBudget), "CLI budget flags");
+        } else if (action === "copy-budget-yaml") {
+          void copyText(renderBudgetGateActionYaml(state.reportBudget), "GitHub Action YAML");
+        } else if (action === "copy-chaos-ts" || action === "copy-chaos-py") {
+          const rules = buildChaosRulesFromControls(state.chaosControls);
+          const code =
+            action === "copy-chaos-ts"
+              ? renderChaosTsSnippet(rules, state.chaosControls.seed)
+              : renderChaosPySnippet(rules, state.chaosControls.seed);
+          void copyText(code, action === "copy-chaos-ts" ? "Chaos TS" : "Chaos Python");
+        } else if (action === "copy-otlp" || action === "download-otlp") {
+          const otlpObj =
+            state.artifact.kind === "cassette"
+              ? cassetteToOtlp(state.artifact.cassette, { includeContent: state.otlpIncludeContent })
+              : state.artifact.kind === "report"
+                ? reportToOtlp(state.artifact.report, { includeContent: state.otlpIncludeContent })
+                : state.artifact.kind === "drift-pair"
+                  ? cassetteToOtlp(state.artifact.actual, { includeContent: state.otlpIncludeContent })
+                  : state.artifact.kind === "report-diff" && state.artifact.current
+                    ? reportToOtlp(state.artifact.current, { includeContent: state.otlpIncludeContent })
+                    : null;
+          if (!otlpObj) {
+            setToast("No cassette or report available for OTLP export");
+            return;
+          }
+          const otlpText = JSON.stringify(otlpObj, null, 2);
+          if (action === "copy-otlp") {
+            void copyText(otlpText, "OTLP JSON");
+          } else {
+            const blob = new Blob([otlpText], { type: "application/json;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = "evalvcr.otlp.json";
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setToast("Downloaded evalvcr.otlp.json");
+          }
         } else if (action === "copy-sarif" || action === "download-sarif") {
+          let sarifObj: unknown = null;
           const report =
             state.companionFindings?.kind === "report"
               ? state.companionFindings.report
               : state.artifact.kind === "report"
                 ? state.artifact.report
-                : null;
-          if (!report) {
-            setToast("No report findings to export");
+                : state.artifact.kind === "report-diff"
+                  ? state.artifact.current ?? null
+                  : null;
+          if (report) {
+            sarifObj = reportToSarif(report);
+          } else if (state.artifact.kind === "doctor") {
+            sarifObj = doctorToSarif(state.artifact.doctor);
+          } else if (state.artifact.kind === "verify") {
+            sarifObj = verifyToSarif(state.artifact.verify);
+          } else if (state.artifact.kind === "diff") {
+            sarifObj = driftToSarif(state.artifact.diff);
+          } else if (state.artifact.kind === "cassette") {
+            sarifObj = doctorToSarif(
+              doctorCassetteInBrowser(state.artifact.cassette, `${state.artifact.cassette.name}.evalvcr.json`)
+            );
+          } else if (state.artifact.kind === "drift-pair") {
+            sarifObj = doctorToSarif(
+              doctorCassetteInBrowser(state.artifact.actual, `${state.artifact.actual.name}.evalvcr.json`)
+            );
+          }
+          if (!sarifObj) {
+            setToast("No findings to export as SARIF");
             return;
           }
-          const sarif = JSON.stringify(reportToSarif(report), null, 2);
+          const sarif = JSON.stringify(sarifObj, null, 2);
           if (action === "copy-sarif") {
             void copyText(sarif, "SARIF");
           } else {

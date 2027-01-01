@@ -4,7 +4,7 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | zero-dependency offline OTLP/JSON trace exporter
 
 import { createHash } from "node:crypto";
-import { scrubText } from "../scrub.js";
+import { scrubText, scrubValue } from "../scrub.js";
 import type {
   CassetteInteractionV1,
   CassetteV1,
@@ -267,10 +267,20 @@ function interactionToSpan(
 
   if (includeContent) {
     if (interaction.request.body !== undefined) {
-      attrs.push(strAttr("evalvcr.request.body", JSON.stringify(interaction.request.body)));
+      attrs.push(
+        strAttr(
+          "evalvcr.request.body",
+          JSON.stringify(scrubValue(interaction.request.body))
+        )
+      );
     }
     if (interaction.response.body !== undefined) {
-      attrs.push(strAttr("evalvcr.response.body", JSON.stringify(interaction.response.body)));
+      attrs.push(
+        strAttr(
+          "evalvcr.response.body",
+          JSON.stringify(scrubValue(interaction.response.body))
+        )
+      );
     } else if (interaction.response.sdk?.text !== undefined) {
       attrs.push(strAttr("evalvcr.response.text", interaction.response.sdk.text));
     }
@@ -482,7 +492,9 @@ export function reportToOtlp(
       ];
       if (c.cassettePath) caseAttrs.push(strAttr("evalvcr.cassette_path", c.cassettePath));
       if (includeContent && c.input !== undefined) {
-        caseAttrs.push(strAttr("evalvcr.case.input", JSON.stringify(c.input)));
+        caseAttrs.push(
+          strAttr("evalvcr.case.input", JSON.stringify(scrubValue(c.input)))
+        );
       }
       spans.push({
         traceId,
@@ -525,7 +537,12 @@ export function reportToOtlp(
           trialAttrs.push(strAttr("evalvcr.drift.first_diff_path", trial.drift.firstDiffPath));
         }
         if (includeContent && trial.output !== undefined) {
-          trialAttrs.push(strAttr("evalvcr.trial.output", JSON.stringify(trial.output)));
+          trialAttrs.push(
+            strAttr(
+              "evalvcr.trial.output",
+              JSON.stringify(scrubValue(trial.output))
+            )
+          );
         }
 
         spans.push({
@@ -560,7 +577,10 @@ export function reportToOtlp(
           const childAttrs: OtlpKeyValue[] = [
             strAttr("evalvcr.trace.kind", traceSpan.kind),
           ];
-          for (const [k, v] of Object.entries(traceSpan.attributes ?? {})) {
+          const safeTraceAttrs = traceSpan.attributes
+            ? (scrubValue(traceSpan.attributes) as Record<string, unknown>)
+            : {};
+          for (const [k, v] of Object.entries(safeTraceAttrs)) {
             const converted = attrFromUnknown(k, v);
             if (converted) childAttrs.push(converted);
           }

@@ -177,6 +177,37 @@ export function buildBadgeSpecFromArtifact(
     };
   }
 
+  if (artifact.kind === "doctor") {
+    const d = artifact.doctor;
+    return {
+      label,
+      message: d.ok
+        ? `doctor clean (${d.checked})`
+        : `doctor ${d.counts.error}E/${d.counts.warning}W`,
+      color: d.counts.error > 0 ? "#be123c" : d.counts.warning > 0 ? "#b45309" : "#047857",
+    };
+  }
+
+  if (artifact.kind === "verify") {
+    const v = artifact.verify;
+    return {
+      label,
+      message: v.ok ? `verified ${v.passed}/${v.checked}` : `verify failed (${v.failed})`,
+      color: v.ok ? "#047857" : "#be123c",
+    };
+  }
+
+  if (artifact.kind === "report-diff") {
+    const rd = artifact.reportDiff;
+    return {
+      label,
+      message: rd.hasRegression
+        ? `regression (${rd.counts.regressedCases})`
+        : `no regression`,
+      color: rd.hasRegression ? "#be123c" : "#047857",
+    };
+  }
+
   return buildDriftBadgeSpec(label, artifact.expected, artifact.actual, options);
 }
 

@@ -18,6 +18,7 @@ import {
 export interface SecretLeakGuardOptions {
   name?: string;
   severity?: FindingSeverity;
+  required?: boolean;
 }
 
 const SECRET_RULES = new Set([
@@ -34,6 +35,7 @@ export function secretLeakGuard(options: SecretLeakGuardOptions = {}): Scorer {
   return createScorer({
     name,
     description: "Detects leaked API keys, tokens, private keys, and DB passwords in output and traces",
+    required: options.required ?? (severity === "error"),
     scorer(ctx) {
       const evidenceByRule = new Map<string, string>();
       const remember = (rule: string, evidence: string): void => {

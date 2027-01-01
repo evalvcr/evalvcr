@@ -181,6 +181,11 @@ export interface ReportTrialV1 {
     totalTokens: number;
     costUsd: number;
   };
+  drift?: {
+    cassette?: string;
+    seq?: number;
+    firstDiffPath?: string;
+  };
 }
 
 export interface ReportCaseV1 {
@@ -308,6 +313,167 @@ export interface DriftPairPayload {
   actual: CassetteV1;
 }
 
+export interface VerifyFileResult {
+  file: string;
+  kind: "cassette" | "report" | "unknown";
+  ok: boolean;
+  interactions?: number;
+  issues: string[];
+}
+
+export interface VerifySummaryV1 {
+  schemaVersion: "evalvcr.verify.v1";
+  ok: boolean;
+  checked: number;
+  passed: number;
+  failed: number;
+  files: VerifyFileResult[];
+}
+
+export interface DoctorFindingV1 {
+  ruleId: string;
+  severity: FindingSeverity;
+  file: string;
+  interactionSeq?: number;
+  path?: string;
+  message: string;
+  remediation: string;
+  suggestedNormalizer?: string;
+}
+
+export interface DoctorSummaryV1 {
+  schemaVersion: "evalvcr.doctor.v1";
+  ok: boolean;
+  checked: number;
+  counts: {
+    error: number;
+    warning: number;
+    info: number;
+  };
+  findings: DoctorFindingV1[];
+}
+
+export interface ReportCaseDiffItem {
+  suite: string;
+  caseName: string;
+  baselinePassed: boolean;
+  currentPassed: boolean;
+  baselineScore: number;
+  currentScore: number;
+  scoreDelta: number;
+  statusChanged: boolean;
+}
+
+export interface ReportCasePresenceItem {
+  suite: string;
+  caseName: string;
+  passed: boolean;
+  score: number;
+}
+
+export interface ReportFindingDiffItem {
+  ruleId: string;
+  severity: FindingSeverity;
+  message: string;
+  file?: string;
+  suite?: string;
+  caseName?: string;
+  evidence?: string;
+  remediation: string;
+}
+
+export interface ReportDiffSideSummary {
+  runId: string;
+  createdAt: string;
+  mode: VCRMode;
+  status: ReportStatus;
+  averageScore: number;
+  passRate: number;
+  casesTotal: number;
+  casesPassed: number;
+  casesFailed: number;
+  findingsCount: number;
+}
+
+export type ReportDiffFindingGate = "error" | "warning" | "info" | "off";
+
+export interface ReportDiffBudgetOptions {
+  maxScoreDrop?: number;
+  maxLatencyIncreasePct?: number;
+  maxTokenIncreasePct?: number;
+  maxCostIncreaseUsd?: number;
+  failOnNewFinding?: ReportDiffFindingGate;
+}
+
+export interface ReportDiffBudgetResult extends ReportDiffBudgetOptions {
+  passed: boolean;
+  breaches: string[];
+}
+
+export interface ReportBudgetCheck {
+  metric:
+    | "scoreDrop"
+    | "latencyIncreasePct"
+    | "tokenIncreasePct"
+    | "costIncreaseUsd"
+    | "newFindings";
+  passed: boolean;
+  baseline: number;
+  current: number;
+  delta: number;
+  pctChange?: number | null;
+  limit: number | ReportDiffFindingGate;
+  message: string;
+}
+
+export interface ReportDiffV1 {
+  schemaVersion: "evalvcr.report-diff.v1";
+  hasRegression: boolean;
+  budget?: ReportDiffBudgetResult;
+  budgetPassed?: boolean;
+  budgetChecks?: ReportBudgetCheck[];
+  baseline: ReportDiffSideSummary;
+  current: ReportDiffSideSummary;
+  deltas: {
+    averageScore: number;
+    passRate: number;
+    casesPassed: number;
+    casesFailed: number;
+    findingsCount: number;
+    findingsBySeverity: {
+      error: number;
+      warning: number;
+      info: number;
+    };
+    totalDurationMs: number;
+    totalTokens: number;
+    totalCostUsd: number;
+  };
+  counts: {
+    regressedCases: number;
+    improvedCases: number;
+    unchangedCases: number;
+    addedCases: number;
+    removedCases: number;
+    newFindings: number;
+    resolvedFindings: number;
+  };
+  regressions: ReportCaseDiffItem[];
+  improvements: ReportCaseDiffItem[];
+  addedCases: ReportCasePresenceItem[];
+  removedCases: ReportCasePresenceItem[];
+  newFindings: ReportFindingDiffItem[];
+  resolvedFindings: ReportFindingDiffItem[];
+}
+
+export interface ReportDiffPairPayload {
+  schemaVersion: "evalvcr.report-diff-pair.v1";
+  name: string;
+  baseline: ReportV1;
+  current: ReportV1;
+  budget?: ReportDiffBudgetOptions;
+}
+
 export type LoadedArtifact =
   | { kind: "report"; report: ReportV1; label: string }
   | { kind: "cassette"; cassette: CassetteV1; label: string }
@@ -318,7 +484,16 @@ export type LoadedArtifact =
       actual: CassetteV1;
       label: string;
     }
-  | { kind: "diff"; diff: EvalVcrDiffV1; label: string };
+  | { kind: "diff"; diff: EvalVcrDiffV1; label: string }
+  | { kind: "doctor"; doctor: DoctorSummaryV1; label: string }
+  | { kind: "verify"; verify: VerifySummaryV1; label: string }
+  | {
+      kind: "report-diff";
+      reportDiff: ReportDiffV1;
+      baseline?: ReportV1;
+      current?: ReportV1;
+      label: string;
+    };
 
 export interface TimelineEntry {
   id: string;

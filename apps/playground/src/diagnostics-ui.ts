@@ -3,6 +3,14 @@
 // apps/playground/src/diagnostics-ui.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | Playground v2 UI renderers for normalizers, miss diff, MCP schema & policy
 
+import {
+  buildChaosRulesFromControls,
+  renderChaosPySnippet,
+  renderChaosTsSnippet,
+  simulateChaosReplay,
+  type ChaosPresetControls,
+} from "./chaos";
+import { doctorCassetteInBrowser } from "./doctor";
 import { escapeHtml, highlightJson, highlightRedactedText } from "./highlight";
 import {
   computeNormalizedCassetteDrift,
@@ -649,16 +657,264 @@ function renderSchemaReportCard(
   `;
 }
 
+export function renderChaosSimulatorPanel(params: {
+  artifact: LoadedArtifact;
+  chaosControls: ChaosPresetControls;
+}): string {
+  const { artifact, chaosControls } = params;
+  const cassette =
+    artifact.kind === "cassette"
+      ? artifact.cassette
+      : artifact.kind === "drift-pair"
+        ? artifact.actual
+        : null;
+  if (!cassette) {
+    return "";
+  }
+  const rules = buildChaosRulesFromControls(chaosControls);
+  const sim = simulateChaosReplay(cassette, rules, chaosControls.seed);
+  const tsSnippet = renderChaosTsSnippet(rules, chaosControls.seed);
+  const pySnippet = renderChaosPySnippet(rules, chaosControls.seed);
+  const probDraft =
+    chaosControls.probability !== undefined ? String(chaosControls.probability) : "";
+
+  const rowsHtml =
+    sim.outcomes.length === 0
+      ? `<tr><td colspan="5" class="section-hint">No interactions in cassette.</td></tr>`
+      : sim.outcomes
+          .map(
+            (o) => `
+          <tr class="${o.injected ? "chaos-row-injected" : ""}">
+            <td class="mono">#${o.seq}</td>
+            <td><code>${escapeHtml(o.kind)}</code></td>
+            <td><code>${escapeHtml(o.provider)}</code></td>
+            <td><span class="status-badge ${o.injected ? "status-err" : "status-ok"}">${o.injected ? escapeHtml(o.event?.ruleId ?? "injected") : "pass"}</span></td>
+            <td>${escapeHtml(o.detail)}</td>
+          </tr>
+        `
+          )
+          .join("");
+
+  return `
+    <section class="diag-panel" aria-label="Deterministic Chaos Fault-Injection Simulator">
+      <div class="diag-panel-head">
+        <div>
+          <h3 class="section-title">Chaos Fault-Injection Simulator</h3>
+          <div class="section-hint">Simulate Mulberry32 PRNG faults (<code>429</code>, <code>503</code>, timeout, truncated SSE, MCP error, malformed JSON) offline with matching TS/Python rules.</div>
+        </div>
+        <div class="btn-group">
+          <span class="status-badge ${sim.injectedCount > 0 ? "status-info" : "status-ok"}">${sim.injectedCount}/${sim.totalInteractions} injected</span>
+          <button type="button" class="btn btn-xs" data-action="copy-chaos-ts">Copy TS</button>
+          <button type="button" class="btn btn-primary btn-xs" data-action="copy-chaos-py">Copy Python</button>
+        </div>
+      </div>
+
+      <div class="chaos-presets-bar" role="group" aria-label="Chaos quick presets">
+        <span class="section-hint">Quick presets:</span>
+        <button type="button" class="btn btn-xs" data-chaos-preset="rate-limit-storm">Rate-Limit Storm</button>
+        <button type="button" class="btn btn-xs" data-chaos-preset="flaky-sse-mcp">Flaky SSE + MCP</button>
+        <button type="button" class="btn btn-xs" data-chaos-preset="full-chaos">Full Chaos</button>
+        <button type="button" class="btn btn-xs" data-chaos-preset="clear-all">Clear All</button>
+      </div>
+
+      <div class="policy-controls-grid">
+        <div class="policy-field">
+          <label for="chaos-seed-input">Mulberry32 <code>seed</code> (int32)</label>
+          <input id="chaos-seed-input" class="label-input" type="number" value="${chaosControls.seed}" />
+        </div>
+        <div class="policy-field">
+          <label for="chaos-prob-input"><code>probability</code> (0..1, blank = occurrence: 1)</label>
+          <input id="chaos-prob-input" class="label-input" type="number" min="0" max="1" step="0.05" placeholder="occurrence: 1" value="${escapeHtml(probDraft)}" />
+        </div>
+      </div>
+
+      <div class="policy-flags-row">
+        <label class="diff-ignore"><input type="checkbox" data-chaos-toggle="enableRateLimit429" ${chaosControls.enableRateLimit429 ? "checked" : ""} /> <code>HTTP 429</code></label>
+        <label class="diff-ignore"><input type="checkbox" data-chaos-toggle="enableServiceUnavailable503" ${chaosControls.enableServiceUnavailable503 ? "checked" : ""} /> <code>HTTP 503</code></label>
+        <label class="diff-ignore"><input type="checkbox" data-chaos-toggle="enableTimeout" ${chaosControls.enableTimeout ? "checked" : ""} /> <code>Timeout</code></label>
+        <label class="diff-ignore"><input type="checkbox" data-chaos-toggle="enableTruncatedStream" ${chaosControls.enableTruncatedStream ? "checked" : ""} /> <code>Truncated SSE</code></label>
+        <label class="diff-ignore"><input type="checkbox" data-chaos-toggle="enableMcpError" ${chaosControls.enableMcpError ? "checked" : ""} /> <code>MCP -32001</code></label>
+        <label class="diff-ignore"><input type="checkbox" data-chaos-toggle="enableMalformedJson" ${chaosControls.enableMalformedJson ? "checked" : ""} /> <code>Malformed JSON</code></label>
+      </div>
+
+      <div class="table-scroll" style="margin-top:10px">
+        <table class="diff-table compact-table">
+          <thead>
+            <tr>
+              <th style="width:10%">Seq</th>
+              <th style="width:14%">Kind</th>
+              <th style="width:14%">Provider</th>
+              <th style="width:20%">Outcome</th>
+              <th style="width:42%">Fault Detail</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+
+      <details class="stream-details" style="margin-top:10px">
+        <summary>Generated <code>FaultEngine</code> TS &amp; Python snippets</summary>
+        <pre class="code-block" style="margin-top:8px"><code>${escapeHtml(tsSnippet)}</code></pre>
+        <pre class="code-block" style="margin-top:8px"><code>${escapeHtml(pySnippet)}</code></pre>
+      </details>
+    </section>
+  `;
+}
+
+export function renderDoctorHygienePanel(artifact: LoadedArtifact): string {
+  const doctor =
+    artifact.kind === "doctor"
+      ? artifact.doctor
+      : artifact.kind === "cassette"
+        ? doctorCassetteInBrowser(artifact.cassette, `${artifact.cassette.name}.evalvcr.json`)
+        : artifact.kind === "drift-pair"
+          ? doctorCassetteInBrowser(artifact.actual, `${artifact.actual.name}.evalvcr.json`)
+          : null;
+  if (!doctor) return "";
+
+  const findingsHtml =
+    doctor.findings.length === 0
+      ? `<div class="empty-state">Clean cassette: 0 hygiene, fingerprint, or volatility findings.</div>`
+      : doctor.findings
+          .map(
+            (f) => `
+          <div class="policy-finding-card sev-border-${escapeHtml(f.severity)}">
+            <div class="finding-top">
+              <span class="status-badge sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity)}</span>
+              <span class="finding-rule">${escapeHtml(f.ruleId)}</span>
+              ${f.path ? `<code>${escapeHtml(f.path)}</code>` : ""}
+              ${
+                f.interactionSeq !== undefined &&
+                typeof f.interactionSeq === "number" &&
+                Number.isSafeInteger(f.interactionSeq) &&
+                f.interactionSeq >= 0
+                  ? `<button type="button" class="btn btn-xs" data-action="jump-seq" data-seq="${escapeHtml(String(f.interactionSeq))}">Jump to seq #${escapeHtml(String(f.interactionSeq))}</button>`
+                  : ""
+              }
+            </div>
+            <p class="finding-msg">${escapeHtml(f.message)}</p>
+            <div class="remediation-box"><strong>Remediation:</strong> ${escapeHtml(f.remediation)}</div>
+          </div>
+        `
+          )
+          .join("");
+
+  const doctorBadgeClass =
+    doctor.findings.length === 0
+      ? "status-ok"
+      : doctor.counts.error > 0
+        ? "status-err"
+        : "status-warn";
+  const doctorBadgeText =
+    doctor.findings.length === 0
+      ? "clean"
+      : doctor.counts.error > 0
+        ? `${doctor.counts.error}E · ${doctor.counts.warning}W · ${doctor.counts.info}I`
+        : `${doctor.counts.warning}W · ${doctor.counts.info}I`;
+
+  const doctorSummaryStrip =
+    doctor.findings.length > 0
+      ? `
+        <div class="doctor-summary-strip" aria-label="Doctor finding counts">
+          <span class="doctor-chip ${doctor.counts.error > 0 ? "is-err" : ""}"><strong>${doctor.counts.error}</strong> errors</span>
+          <span class="doctor-chip ${doctor.counts.warning > 0 ? "is-warn" : ""}"><strong>${doctor.counts.warning}</strong> warnings</span>
+          <span class="doctor-chip"><strong>${doctor.counts.info}</strong> info</span>
+        </div>
+      `
+      : "";
+
+  return `
+    <section class="diag-panel" aria-label="Cassette Doctor Hygiene Linter">
+      <div class="diag-panel-head">
+        <div>
+          <h3 class="section-title">Cassette Doctor Hygiene Linter</h3>
+          <div class="section-hint">Detects unnormalized UUID/ISO/Unix fields, unscrubbed secrets, fingerprint mismatches, non-monotonic sequences, and duplicate fingerprints.</div>
+        </div>
+        <div class="btn-group">
+          <span class="status-badge ${doctorBadgeClass}">${doctorBadgeText}</span>
+          <button type="button" class="btn btn-xs" data-action="copy-sarif">Copy Doctor SARIF</button>
+          <button type="button" class="btn btn-primary btn-xs" data-action="download-sarif">Download .sarif</button>
+        </div>
+      </div>
+      ${doctorSummaryStrip}
+      ${findingsHtml}
+    </section>
+  `;
+}
+
+export function renderChaosAndDoctorSection(params: {
+  artifact: LoadedArtifact;
+  chaosControls: ChaosPresetControls;
+  focusPanel?: "chaos" | "doctor";
+}): string {
+  const { artifact, chaosControls, focusPanel = "chaos" } = params;
+  const chaosHtml = renderChaosSimulatorPanel({ artifact, chaosControls });
+  const doctorHtml = renderDoctorHygienePanel(artifact);
+
+  if (!chaosHtml && !doctorHtml) {
+    return `
+      <div class="tab-content">
+        <section class="diag-panel" aria-label="Chaos & Doctor Empty State">
+          <div class="diag-panel-head">
+            <div>
+              <h3 class="section-title">Chaos Fault-Injection &amp; Cassette Doctor</h3>
+              <div class="section-hint">Load an <code>evalvcr.cassette.v1</code>, <code>evalvcr.drift-pair.v1</code>, or <code>evalvcr.doctor.v1</code> artifact to simulate network/MCP faults or audit cassette hygiene offline.</div>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-primary btn-xs" data-action="open-chaos-sample">Open Chaos Fault Replay</button>
+              <button type="button" class="btn btn-xs" data-action="open-doctor-sample">Open Doctor Hygiene Audit</button>
+            </div>
+          </div>
+          <div class="empty-state">The active <code>${escapeHtml(artifact.kind)}</code> artifact does not contain cassette interactions. Pick a cassette sample above or drop a <code>.evalvcr.json</code> file.</div>
+        </section>
+      </div>
+    `;
+  }
+
+  const orderedPanels =
+    focusPanel === "doctor" || artifact.kind === "doctor"
+      ? `${doctorHtml}${chaosHtml}`
+      : `${chaosHtml}${doctorHtml}`;
+
+  const focusBar =
+    chaosHtml && doctorHtml
+      ? `
+        <div class="chaos-focus-bar" role="group" aria-label="Chaos & Doctor panel focus">
+          <span class="section-hint">Focus top panel:</span>
+          <button type="button" class="btn btn-xs ${focusPanel !== "doctor" ? "btn-primary" : ""}" data-chaos-focus="chaos" aria-pressed="${focusPanel !== "doctor" ? "true" : "false"}">Fault Simulator</button>
+          <button type="button" class="btn btn-xs ${focusPanel === "doctor" ? "btn-primary" : ""}" data-chaos-focus="doctor" aria-pressed="${focusPanel === "doctor" ? "true" : "false"}">Cassette Doctor</button>
+        </div>
+      `
+      : "";
+
+  return `
+    <div class="tab-content">
+      ${focusBar}
+      ${orderedPanels}
+    </div>
+  `;
+}
+
 export function renderPolicyAndSchemaSection(params: {
   artifact: LoadedArtifact;
   policyConfig: PolicyScorerConfig;
   policyDrafts?: PolicyInputDrafts;
+  chaosControls?: ChaosPresetControls;
   schemaProbeInput: string;
   schemaProbeResult: SchemaInspectionReport | null;
   schemaProbeParseError: string;
 }): string {
   const { artifact, policyConfig, schemaProbeInput, schemaProbeResult, schemaProbeParseError } =
     params;
+  const chaosControls: ChaosPresetControls = params.chaosControls ?? {
+    enableRateLimit429: true,
+    enableServiceUnavailable503: false,
+    enableTimeout: false,
+    enableTruncatedStream: true,
+    enableMcpError: true,
+    enableMalformedJson: false,
+    seed: 0x6d2b79f5,
+  };
   const drafts = params.policyDrafts ?? policyDraftsFromConfig(policyConfig);
   const activeSchemaReport = inspectArtifactSchema(artifact);
   const policyEval = evaluatePolicySuite(artifact, policyConfig);
@@ -855,7 +1111,7 @@ export function renderPolicyAndSchemaSection(params: {
         <div class="diag-panel-head">
           <div>
             <h3 class="section-title">Draft 2020-12 Structural Sandbox</h3>
-            <div class="section-hint">Paste any <code>evalvcr.cassette.v1</code> or <code>evalvcr.report.v1</code> JSON to test both the runtime boundary (<code>#</code>) and strict typed definitions (<code>#/$defs/...</code>) offline.</div>
+            <div class="section-hint">Paste any <code>evalvcr.cassette.v1</code>, <code>report.v1</code>, <code>diff.v1</code>, <code>verify.v1</code>, <code>doctor.v1</code>, or <code>report-diff.v1</code> JSON to test compliance offline.</div>
           </div>
           <div class="btn-group">
             <button type="button" class="btn btn-primary btn-xs" data-action="validate-schema-probe">Validate JSON</button>
