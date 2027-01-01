@@ -28,6 +28,24 @@ The local MCP `stdio` server exposes four read-only tools (`evalvcr_inspect_cass
 - **MCP server and offline commands:** Zero retention. File contents are processed strictly in memory for the duration of a single request and discarded immediately afterward.
 - **Local developer artifacts:** When you explicitly run `evalvcr run` (without `--no-persist`) or record cassettes, outputs are stored solely on your own machine (under `.evalvcr/` or the directory you configure). You control deletion at any time.
 
+## Scrubbing Contract by Sink
+
+`evalvcr` applies deterministic secret and PII scrubbing at persistence and export boundaries while keeping in-memory values intact only where needed for security scoring:
+
+| Sink / Boundary | Scrubbed? | Notes |
+| :--- | :--- | :--- |
+| **In-RAM scoring (`secretLeakGuard`, `piiLeakGuard`, etc.)** | Raw in RAM only | Evaluators see unredacted `input`, `output`, `expected`, and `traces` solely in memory so leak guards and functional scorers remain accurate; never written to disk unredacted. |
+| **Cassettes (`.evalvcr.json`)** | Yes (before write) | Recorded interactions pass through the 7-step scrubber (headers, PEM keys, DB/URL credentials, query secrets, Bearer/API tokens, SSNs, Luhn-valid cards, emails) before hitting disk. |
+| **`ReportV1` returned by `runEvals`** | Yes (default `sanitizeReport: true`) | `sanitizeReportForPersistence` deeply scrubs suite/case/trial inputs, outputs, expected values, cassette paths, columns, errors, drift, scorer metadata/findings, `failedGates`, traces, top-level findings, `notEvaluatedReason`, `runtime.branch`, and `runtime.gitSha` without mutating the caller object. |
+| **Storage (`JsonFileStorage`, `SqliteStorage`, `@evalvcr/storage-neon`)** | Yes (always, even if `sanitizeReport: false`) | All storage adapters call `sanitizeReportForPersistence` before persisting reports; `@evalvcr/storage-neon` also scrubs `branch` and `gitSha` SQL parameters before writing to Postgres. |
+| **JSON, Markdown, SARIF exports** | Yes | `toJson` sanitizes `ReportV1` by default (`sanitize: true`); `toSarif` and `toMarkdown` scrub finding fields, suite names, and remediations via `scrubText`. |
+| **JUnit XML export** | Via sanitized `ReportV1` (drift fields always scrubbed) | Inherits sanitization from default `runEvals` reports (`sanitizeReport: true`). Direct `toJunit` calls only scrub drift fields (`cassette`, `firstDiffPath`, `cassettePath`, parsed drift error text), so call `sanitizeReportForPersistence(report)` first if passing an unsanitized report (for example from `sanitizeReport: false`). |
+| **OTLP export (`--format otlp`, with or without `--include-content`)** | Yes | Raw request/response bodies and case/trial payloads are omitted unless `--include-content` is passed; when included, `scrubValue` runs before JSON serialization, and `traceSpan.attributes` are always scrubbed with `scrubValue` before emission. |
+
+### Coverage Limits
+
+Pattern- and key-name-based scrubbing reduces accidental leaks but cannot guarantee 100% detection of every secret format. Free-form prose passwords without recognizable delimiters, custom proprietary token prefixes, obfuscated/base64-encoded secrets, binary blobs, and non-US national identifiers may not match built-in rules. Use dedicated secret managers, avoid placing production credentials in test fixtures, and run `evalvcr scrub --check` or `evalvcr verify` in CI before committing cassettes or sharing reports.
+
 ## Third-Party Recipients
 
 - `evalvcr` itself does not transmit data to any third party.

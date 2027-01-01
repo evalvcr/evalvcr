@@ -1287,3 +1287,144 @@ def scrub_cassette_detailed(cassette: dict[str, Any]) -> tuple[dict[str, Any], i
 
 def scrub_cassette(cassette: dict[str, Any]) -> dict[str, Any]:
     return scrub_cassette_detailed(cassette)[0]
+
+
+def _sanitize_report_finding(finding: Any) -> Any:
+    if not isinstance(finding, Mapping):
+        return scrub_value(finding)
+    return scrub_value(dict(finding))
+
+
+def _sanitize_report_score(score_entry: Any) -> Any:
+    if not isinstance(score_entry, Mapping):
+        return scrub_value(score_entry)
+    out = dict(score_entry)
+    if isinstance(out.get("name"), str):
+        out["name"] = scrub_text(out["name"])
+    if isinstance(out.get("error"), str):
+        out["error"] = scrub_text(out["error"])
+    if "metadata" in out and out["metadata"] is not None:
+        out["metadata"] = scrub_value(out["metadata"])
+    if isinstance(out.get("findings"), list):
+        out["findings"] = [_sanitize_report_finding(f) for f in out["findings"]]
+    return out
+
+
+def _sanitize_report_trace(span: Any) -> Any:
+    if not isinstance(span, Mapping):
+        return scrub_value(span)
+    out = dict(span)
+    if isinstance(out.get("name"), str):
+        out["name"] = scrub_text(out["name"])
+    if "attributes" in out and out["attributes"] is not None:
+        out["attributes"] = scrub_value(out["attributes"])
+    return out
+
+
+def _sanitize_report_drift(drift: Any) -> Any:
+    if not isinstance(drift, Mapping):
+        return scrub_value(drift)
+    out = dict(drift)
+    for key, val in list(out.items()):
+        if key == "seq":
+            continue
+        if isinstance(val, str):
+            out[key] = scrub_text(val)
+        elif val is not None and not isinstance(val, (bool, int, float)):
+            out[key] = scrub_value(val)
+    return out
+
+
+def _sanitize_report_trial(trial: Any) -> Any:
+    if not isinstance(trial, Mapping):
+        return scrub_value(trial)
+    out = dict(trial)
+    if "output" in out and out["output"] is not None:
+        out["output"] = scrub_value(out["output"])
+    if isinstance(out.get("error"), str):
+        out["error"] = scrub_text(out["error"])
+    if "drift" in out and out["drift"] is not None:
+        out["drift"] = _sanitize_report_drift(out["drift"])
+    if isinstance(out.get("scores"), list):
+        out["scores"] = [_sanitize_report_score(s) for s in out["scores"]]
+    if isinstance(out.get("traces"), list):
+        out["traces"] = [_sanitize_report_trace(t) for t in out["traces"]]
+    if isinstance(out.get("failedGates"), list):
+        out["failedGates"] = [
+            scrub_text(item) if isinstance(item, str) else item
+            for item in out["failedGates"]
+        ]
+    if isinstance(out.get("usage"), Mapping):
+        out["usage"] = dict(out["usage"])
+    return out
+
+
+def _sanitize_report_case(case_entry: Any) -> Any:
+    if not isinstance(case_entry, Mapping):
+        return scrub_value(case_entry)
+    out = dict(case_entry)
+    if isinstance(out.get("name"), str):
+        out["name"] = scrub_text(out["name"])
+    if "input" in out and out["input"] is not None:
+        out["input"] = scrub_value(out["input"])
+    if "expected" in out and out["expected"] is not None:
+        out["expected"] = scrub_value(out["expected"])
+    if "output" in out and out["output"] is not None:
+        out["output"] = scrub_value(out["output"])
+    if isinstance(out.get("cassettePath"), str):
+        out["cassettePath"] = scrub_text(out["cassettePath"])
+    if isinstance(out.get("columnsError"), str):
+        out["columnsError"] = scrub_text(out["columnsError"])
+    if isinstance(out.get("columns"), list):
+        sanitized_cols: list[Any] = []
+        for col in out["columns"]:
+            if isinstance(col, Mapping):
+                col_out = dict(col)
+                if isinstance(col_out.get("label"), str):
+                    col_out["label"] = scrub_text(col_out["label"])
+                if "value" in col_out and col_out["value"] is not None:
+                    col_out["value"] = scrub_value(col_out["value"])
+                sanitized_cols.append(col_out)
+            else:
+                sanitized_cols.append(scrub_value(col))
+        out["columns"] = sanitized_cols
+    if isinstance(out.get("trials"), list):
+        out["trials"] = [_sanitize_report_trial(t) for t in out["trials"]]
+    return out
+
+
+def _sanitize_report_suite(suite: Any) -> Any:
+    if not isinstance(suite, Mapping):
+        return scrub_value(suite)
+    out = dict(suite)
+    if isinstance(out.get("name"), str):
+        out["name"] = scrub_text(out["name"])
+    if isinstance(out.get("file"), str):
+        out["file"] = scrub_text(out["file"])
+    if isinstance(out.get("cases"), list):
+        out["cases"] = [_sanitize_report_case(c) for c in out["cases"]]
+    return out
+
+
+def sanitize_report_for_persistence(report: dict[str, Any]) -> dict[str, Any]:
+    """Return a pure, idempotently scrubbed copy of a Report v1 before persistence or export."""
+    out = dict(report)
+    if isinstance(out.get("runtime"), Mapping):
+        runtime = dict(out["runtime"])
+        if isinstance(runtime.get("branch"), str):
+            runtime["branch"] = scrub_text(runtime["branch"])
+        if isinstance(runtime.get("gitSha"), str):
+            runtime["gitSha"] = scrub_text(runtime["gitSha"])
+        out["runtime"] = runtime
+    if isinstance(out.get("summary"), Mapping):
+        summary = dict(out["summary"])
+        if isinstance(summary.get("findingsBySeverity"), Mapping):
+            summary["findingsBySeverity"] = dict(summary["findingsBySeverity"])
+        out["summary"] = summary
+    if isinstance(out.get("notEvaluatedReason"), str):
+        out["notEvaluatedReason"] = scrub_text(out["notEvaluatedReason"])
+    if isinstance(out.get("suites"), list):
+        out["suites"] = [_sanitize_report_suite(s) for s in out["suites"]]
+    if isinstance(out.get("findings"), list):
+        out["findings"] = [_sanitize_report_finding(f) for f in out["findings"]]
+    return out
