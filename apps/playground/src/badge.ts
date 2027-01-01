@@ -3,6 +3,7 @@
 // apps/playground/src/badge.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | dynamic WCAG-AA SVG status/score badge generator
 
+import { redactExportText, type ExportRedactionOptions } from "./export-redact";
 import {
   computeNormalizedCassetteDrift,
   hasActiveNormalizers,
@@ -61,11 +62,12 @@ function estimateTextWidth(text: string): number {
   return Math.ceil(Array.from(text).length * 6.8);
 }
 
-export interface BadgeArtifactOptions {
+export interface BadgeArtifactOptions extends ExportRedactionOptions {
   ignoreResponse?: boolean;
   customBaselineCassette?: CassetteV1 | null;
   customActualCassette?: CassetteV1 | null;
   normalizerConfig?: NormalizerSandboxConfig;
+  verified?: boolean;
 }
 
 function buildDriftBadgeSpec(
@@ -115,7 +117,7 @@ export function buildBadgeSpecFromArtifact(
   customLabel = "evalvcr",
   options: BadgeArtifactOptions = {}
 ): BadgeSpec {
-  const label = customLabel.trim() || "evalvcr";
+  const label = redactExportText(customLabel.trim() || "evalvcr", options);
 
   if (artifact.kind === "report") {
     const { report } = artifact;
@@ -156,12 +158,17 @@ export function buildBadgeSpecFromArtifact(
     const { cassette } = artifact;
     const count = cassette.interactions.length;
     const redacted = cassette.scrubbing.redactedCount;
+    const message =
+      options.verified === true
+        ? redacted > 0
+          ? `${count} interactions · ${redacted} scrubbed · verified`
+          : `${count} interactions · verified`
+        : redacted > 0
+          ? `${count} interactions · ${redacted} scrubbed`
+          : `${count} interactions · 0 scrubbed`;
     return {
       label,
-      message:
-        redacted > 0
-          ? `${count} interactions · ${redacted} scrubbed`
-          : `${count} interactions · verified`,
+      message,
       color: "#0369a1",
     };
   }
@@ -211,15 +218,22 @@ export function buildBadgeSpecFromArtifact(
   return buildDriftBadgeSpec(label, artifact.expected, artifact.actual, options);
 }
 
-export function generateSvgBadge(spec: BadgeSpec): string {
-  const label = spec.label.trim() || "evalvcr";
-  const message = spec.message.trim() || "ready";
+export function generateSvgBadge(
+  spec: BadgeSpec,
+  options?: ExportRedactionOptions
+): string {
+  const rawLabel = spec.label.trim() || "evalvcr";
+  const rawMessage = spec.message.trim() || "ready";
+  const label = redactExportText(rawLabel, options);
+  const message = redactExportText(rawMessage, options);
   const labelWidth = Math.max(52, estimateTextWidth(label) + 18);
   const messageWidth = Math.max(60, estimateTextWidth(message) + 18);
   const totalWidth = labelWidth + messageWidth;
   const labelX = Math.round((labelWidth / 2) * 10) / 10;
   const messageX = Math.round((labelWidth + messageWidth / 2) * 10) / 10;
-  const aria = escapeXml(spec.ariaLabel ?? `${label}: ${message}`);
+  const aria = escapeXml(
+    redactExportText(spec.ariaLabel ?? `${label}: ${message}`, options)
+  );
   const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(spec.color) ? spec.color : "#047857";
 
   return [

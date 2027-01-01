@@ -138,11 +138,22 @@ describe("SVG badge generation & XML sanitization", () => {
 
     const unredactedCassette = structuredClone(SAMPLE_CASSETTE_MCP_LLM);
     unredactedCassette.scrubbing.redactedCount = 0;
-    const verifiedCassetteSpec = buildBadgeSpecFromArtifact({
+    const unverifiedCassetteSpec = buildBadgeSpecFromArtifact({
       kind: "cassette",
       cassette: unredactedCassette,
       label: "Clean",
     });
+    expect(unverifiedCassetteSpec.message).toBe("4 interactions · 0 scrubbed");
+
+    const verifiedCassetteSpec = buildBadgeSpecFromArtifact(
+      {
+        kind: "cassette",
+        cassette: unredactedCassette,
+        label: "Clean",
+      },
+      "evalvcr",
+      { verified: true }
+    );
     expect(verifiedCassetteSpec.message).toBe("4 interactions · verified");
 
     const strictMatchCassetteSpec = buildBadgeSpecFromArtifact(

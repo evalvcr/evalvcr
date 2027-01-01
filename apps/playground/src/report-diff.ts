@@ -7,6 +7,7 @@ import {
   diffReports as coreDiffReports,
   evaluateReportRegressionBudgets as coreEvaluateReportRegressionBudgets,
 } from "../../../packages/core/src/diff.js";
+import { redactExportText, type ExportRedactionOptions } from "./export-redact";
 import type {
   ReportDiffBudgetOptions,
   ReportDiffV1,
@@ -77,26 +78,31 @@ export function renderBudgetGateActionYaml(budget: ReportDiffBudgetOptions): str
   return lines.join("\n");
 }
 
-export function formatReportDiffMarkdown(diff: ReportDiffV1): string {
+export function formatReportDiffMarkdown(
+  diff: ReportDiffV1,
+  options?: ExportRedactionOptions
+): string {
   const lines = [
     `## evalvcr Baseline Report Diff`,
     ``,
-    `- **Baseline:** \`${diff.baseline.runId}\` (${diff.baseline.status}, avg ${(diff.baseline.averageScore * 100).toFixed(1)}%)`,
-    `- **Current:** \`${diff.current.runId}\` (${diff.current.status}, avg ${(diff.current.averageScore * 100).toFixed(1)}%)`,
+    `- **Baseline:** \`${redactExportText(diff.baseline.runId, options)}\` (${diff.baseline.status}, avg ${(diff.baseline.averageScore * 100).toFixed(1)}%)`,
+    `- **Current:** \`${redactExportText(diff.current.runId, options)}\` (${diff.current.status}, avg ${(diff.current.averageScore * 100).toFixed(1)}%)`,
     `- **Has Regression:** \`${diff.hasRegression}\``,
     `- **Deltas:** score ${diff.deltas.averageScore >= 0 ? "+" : ""}${diff.deltas.averageScore.toFixed(4)}, latency ${diff.deltas.totalDurationMs >= 0 ? "+" : ""}${diff.deltas.totalDurationMs}ms, tokens ${diff.deltas.totalTokens >= 0 ? "+" : ""}${diff.deltas.totalTokens}, cost ${diff.deltas.totalCostUsd >= 0 ? "+" : ""}$${diff.deltas.totalCostUsd.toFixed(4)}`,
   ];
   if (diff.budgetChecks && diff.budgetChecks.length > 0) {
     lines.push("", "### Regression Budget Gates", "");
     for (const chk of diff.budgetChecks) {
-      lines.push(`- **${chk.passed ? "PASS" : "BREACH"}** \`${chk.metric}\`: ${chk.message}`);
+      lines.push(
+        `- **${chk.passed ? "PASS" : "BREACH"}** \`${redactExportText(chk.metric, options)}\`: ${redactExportText(chk.message, options)}`
+      );
     }
   }
   if (diff.regressions.length > 0) {
     lines.push("", "### Regressed Cases", "");
     for (const item of diff.regressions) {
       lines.push(
-        `- \`${item.suite} / ${item.caseName}\`: ${(item.baselineScore * 100).toFixed(1)}% -> ${(item.currentScore * 100).toFixed(1)}%`
+        `- \`${redactExportText(item.suite, options)} / ${redactExportText(item.caseName, options)}\`: ${(item.baselineScore * 100).toFixed(1)}% -> ${(item.currentScore * 100).toFixed(1)}%`
       );
     }
   }
