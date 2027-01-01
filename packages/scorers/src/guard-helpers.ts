@@ -5,8 +5,13 @@
 
 import { isSensitiveFieldKey, REDACTED_PII, REDACTED_SECRET, scrubText } from "evalvcr/scrub";
 import type { FindingSeverity, ScorerInput, SecurityFindingV1 } from "evalvcr/types";
+import {
+  normalizeToolArgs,
+  parseToolEvents,
+  type ExtractedToolCall,
+} from "./tool-events.js";
 
-export { REDACTED_PII, REDACTED_SECRET };
+export { normalizeToolArgs, REDACTED_PII, REDACTED_SECRET, type ExtractedToolCall };
 
 export interface GuardFindingParams {
   ruleId: string;
@@ -244,115 +249,13 @@ export function collectGuardStrings(
   return collectAnnotatedGuardStrings(ctx, includeTraceResults, leafOpts).map((item) => item.text);
 }
 
-export interface ExtractedToolCall {
-  name: string;
-  args?: unknown;
-  rawArguments?: string;
-}
-
-function parseOpenAiArguments(raw: unknown): unknown {
-  if (typeof raw !== "string") return raw;
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return raw;
-  try {
-    return JSON.parse(trimmed) as unknown;
-  } catch {
-    return raw;
-  }
-}
-
-function parseJsonObjectString(raw: unknown): unknown {
-  if (typeof raw !== "string") return raw;
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("{")) return raw;
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed;
-    }
-    return raw;
-  } catch {
-    return raw;
-  }
-}
-
-export function normalizeToolArgs(args: unknown): unknown {
-  if (args === undefined || args === null) return {};
-  return parseJsonObjectString(args);
-}
-
-function toolCallFromRecord(rec: Record<string, unknown>): ExtractedToolCall | null {
-  const fn = rec.function;
-  const fnRec =
-    fn && typeof fn === "object" && !Array.isArray(fn) ? (fn as Record<string, unknown>) : undefined;
-  const rawName = rec.name ?? rec.toolName ?? fnRec?.name;
-  if (typeof rawName !== "string" || rawName.length === 0) return null;
-  const call: ExtractedToolCall = { name: rawName };
-  if (fnRec && "arguments" in fnRec) {
-    call.args = parseOpenAiArguments(fnRec.arguments);
-    if (typeof fnRec.arguments === "string") call.rawArguments = fnRec.arguments;
-  } else if ("args" in rec && rec.args !== null && rec.args !== undefined) {
-    call.args = parseJsonObjectString(rec.args);
-  } else if ("arguments" in rec && rec.arguments !== null && rec.arguments !== undefined) {
-    call.args = parseOpenAiArguments(rec.arguments);
-    if (typeof rec.arguments === "string") call.rawArguments = rec.arguments;
-  } else if ("input" in rec) {
-    call.args = parseJsonObjectString(rec.input);
-  }
-  return call;
-}
-
 export function extractToolCalls(source: unknown, ctx?: ScorerInput): ExtractedToolCall[] {
-  const list = Array.isArray(source)
-    ? source
-    : source && typeof source === "object"
-      ? (("toolCalls" in source && Array.isArray((source as { toolCalls?: unknown }).toolCalls)
-          ? (source as { toolCalls: unknown[] }).toolCalls
-          : undefined) ??
-        ("tool_calls" in source && Array.isArray((source as { tool_calls?: unknown }).tool_calls)
-          ? (source as { tool_calls: unknown[] }).tool_calls
-          : undefined) ??
-        [])
-      : [];
-  const parsed = list
-    .map((item) =>
-      typeof item === "string"
-        ? { name: item }
-        : item && typeof item === "object"
-          ? toolCallFromRecord(item as Record<string, unknown>)
-          : null
-    )
-    .filter((item): item is ExtractedToolCall => item !== null && item.name.length > 0);
-  if (parsed.length === 0 && source && typeof source === "object" && !Array.isArray(source)) {
-    const content = (source as { content?: unknown }).content;
-    if (Array.isArray(content)) {
-      for (const block of content) {
-        if (!block || typeof block !== "object") continue;
-        const rec = block as Record<string, unknown>;
-        if (rec.type !== "tool_use") continue;
-        const call = toolCallFromRecord(rec);
-        if (call) parsed.push(call);
-      }
-    }
-  }
-  if (parsed.length > 0 || !ctx?.traces) return parsed;
-  const fromTraces: ExtractedToolCall[] = [];
-  for (const span of ctx.traces) {
-    if (span.kind !== "tool" && span.kind !== "mcp") continue;
-    const attrs = span.attributes as Record<string, unknown> | undefined;
-    const fromAttrs = attrs
-      ? toolCallFromRecord({ ...attrs, name: attrs.toolName ?? attrs.name ?? span.name })
-      : null;
-    fromTraces.push(
-      fromAttrs ?? { name: span.name, ...(attrs && "args" in attrs ? { args: attrs.args } : {}) }
-    );
-  }
-  return fromTraces.filter((item) => item.name.length > 0);
+  return parseToolEvents(source, ctx?.traces).calls;
 }
 
 export function collectToolCallArgs(ctx: ScorerInput): unknown[] {
   const args: unknown[] = collectTracePayloads(ctx, false);
-  for (const call of extractToolCalls(ctx.output)) {
+  for (const call of parseToolEvents(ctx.output).calls) {
     if (call.args !== undefined) args.push(call.args);
     if (call.rawArguments) args.push(call.rawArguments);
   }

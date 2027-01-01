@@ -54,6 +54,8 @@ from evalvcr.runner import (
     run_evals,
 )
 from evalvcr.scorers import (
+    ExtractedToolCall,
+    ParsedToolEvents,
     Scorer,
     allowed_tools_only,
     clamp_score,
@@ -68,6 +70,7 @@ from evalvcr.scorers import (
     llm_judge,
     no_duplicate_tool_calls,
     normalize_score,
+    parse_tool_events,
     pii_leak_guard,
     prompt_injection_guard,
     regex_match,
@@ -267,6 +270,9 @@ __all__ = [
     "get_registered_suites",
     "clear_registered_suites",
     "Scorer",
+    "ExtractedToolCall",
+    "ParsedToolEvents",
+    "parse_tool_events",
     "clamp_score",
     "normalize_score",
     "create_scorer",
