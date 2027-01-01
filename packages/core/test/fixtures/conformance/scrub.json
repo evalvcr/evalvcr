@@ -26,6 +26,21 @@
       "id": "ssn-card-email",
       "input": "123-45-6789, 4111 1111 1111 1111, demo@example.invalid",
       "expected": "[REDACTED:PII], [REDACTED:PII], [REDACTED:PII]"
+    },
+    {
+      "id": "dot-card-and-unicode-email",
+      "input": "4111.1111.1111.1111, 192.168.1.1, nguyễn@example.invalid",
+      "expected": "[REDACTED:PII], 192.168.1.1, [REDACTED:PII]"
+    },
+    {
+      "id": "pwd-and-matkhau-keys",
+      "input": { "pwd": "fake", "mat_khau": "fake", "matKhau": "fake", "note": "ok" },
+      "expected": { "pwd": "[REDACTED:SECRET]", "mat_khau": "[REDACTED:SECRET]", "matKhau": "[REDACTED:SECRET]", "note": "ok" }
+    },
+    {
+      "id": "inline-cookie-and-apikey",
+      "input": "Cookie: sid=abc123; theme=dark\napi_key: demo_secret_val\npwd: required",
+      "expected": "Cookie: [REDACTED:SECRET]\napi_key: [REDACTED:SECRET]\npwd: required"
     }
   ]
 }
