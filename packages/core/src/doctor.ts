@@ -518,6 +518,32 @@ function inspectCassetteObject(
     }
   }
 
+  for (let i = 0; i < cassette.interactions.length; i += 1) {
+    const ix = cassette.interactions[i]!;
+    const chunks = ix.response.sdk?.chunks;
+    if (!Array.isArray(chunks)) continue;
+    const hasOpaqueBinary = chunks.some(
+      (chunk) =>
+        isPlainRecord(chunk) &&
+        (chunk.encoding === "base64" || chunk.opaqueBinary === true)
+    );
+    if (hasOpaqueBinary) {
+      findings.push(
+        makeFinding({
+          ruleId: "evalvcr/doctor-opaque-binary-payload",
+          severity: "info",
+          file,
+          interactionSeq: ix.seq,
+          path: `interactions[${i}].response.sdk.chunks`,
+          message:
+            "Interaction contains an opaque binary/base64 payload that pattern-based secret/PII scrubbing cannot deeply inspect.",
+          remediation:
+            "Verify the binary payload contains no sensitive data, or disable binary capture with allowBinaryCapture: false (default in strict profile).",
+        })
+      );
+    }
+  }
+
   if (byteSize !== undefined && byteSize > opts.maxBytes) {
     findings.push(
       makeFinding({
@@ -846,6 +872,12 @@ const DOCTOR_RULE_METADATA: Record<
     securitySeverity: "3.0",
     helpText:
       "Refresh cassette with '--mode record' against the current API contract.",
+  },
+  "evalvcr/doctor-opaque-binary-payload": {
+    tags: ["security", "privacy"],
+    securitySeverity: "2.0",
+    helpText:
+      "Verify the binary payload contains no sensitive data, or disable binary capture with allowBinaryCapture: false (default in strict profile).",
   },
 };
 

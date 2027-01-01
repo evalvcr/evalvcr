@@ -9,6 +9,10 @@ import type {
   CassetteMCPResponse,
   VCRController,
 } from "../types.js";
+import {
+  getInterceptedOrFailClosed,
+  resolveEffectiveInterceptorMode,
+} from "./stream-utils.js";
 
 export interface JSONRPCRequest {
   jsonrpc: "2.0";
@@ -215,8 +219,15 @@ export function wrapMCPClient<T extends MCPClientLike>(
         return (...rest: unknown[]) =>
           invokeRpc("prompts/list", rest[0] ?? {}, () => orig(...rest));
       }
-      const value = Reflect.get(targetObj, prop, receiver);
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        resolveEffectiveInterceptorMode(vcr),
+        "wrapMCPClient",
+        "client",
+        "request(), callTool(), listTools(), readResource(), listResources(), getPrompt(), or listPrompts()"
+      );
     },
   });
 }

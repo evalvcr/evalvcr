@@ -4,17 +4,23 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | Google GenAI (`@google/genai`) VCR wrapper
 
 import type {
+  CassetteInteractionRequestV1,
   CassetteInteractionUsageV1,
   CassetteToolCall,
   VCRController,
 } from "../types.js";
 import {
   assertNoNonStreamSdkFault,
+  beginRecordingAsyncStream,
   cloneReplayValue,
+  collectAsyncChunks,
   getInterceptedOrFailClosed,
   getRecordedStreamChunks,
   getStreamFaultError,
   replayAsyncChunks,
+  resolveEffectiveInterceptorMode,
+  resolveStreamCaptureBounds,
+  type StreamCaptureOptions,
 } from "./stream-utils.js";
 
 export interface GoogleGenAIModelsLike {
@@ -249,10 +255,54 @@ function buildReplayFallback(
   };
 }
 
+function finalizeGeminiStreamChunks(
+  chunks: Array<Record<string, unknown>>
+): {
+  response: {
+    body: Array<Record<string, unknown>>;
+    sdk: {
+      text?: string;
+      toolCalls?: CassetteToolCall[];
+      finishReason?: string;
+      chunks: Array<Record<string, unknown>>;
+    };
+  };
+  usage?: CassetteInteractionUsageV1;
+} {
+  const texts: string[] = [];
+  const toolCalls: CassetteToolCall[] = [];
+  let finishReason: string | undefined;
+  let usage: CassetteInteractionUsageV1 | undefined;
+
+  for (const chunk of chunks) {
+    const info = extractGeminiSdkInfo(chunk);
+    if (typeof info.text === "string") texts.push(info.text);
+    if (info.toolCalls) toolCalls.push(...info.toolCalls);
+    if (info.finishReason) finishReason = info.finishReason;
+    const chunkUsage = extractGeminiUsage(chunk);
+    if (chunkUsage) usage = chunkUsage;
+  }
+
+  return {
+    response: {
+      body: chunks,
+      sdk: {
+        ...(texts.length > 0 ? { text: texts.join("") } : {}),
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(finishReason !== undefined ? { finishReason } : {}),
+        chunks,
+      },
+    },
+    ...(usage ? { usage } : {}),
+  };
+}
+
 export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
   client: T,
-  vcr: VCRController
+  vcr: VCRController,
+  captureOptions?: StreamCaptureOptions
 ): T {
+  const bounds = resolveStreamCaptureBounds(captureOptions);
   const wrappedModels = new Proxy(client.models, {
     get(targetObj, prop, receiver) {
       if (prop === "generateContent") {
@@ -305,52 +355,47 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
           params: Record<string, unknown>
         ): Promise<AsyncIterable<Record<string, unknown>>> => {
           const model = normalizeGeminiModel(params.model);
+          const request: CassetteInteractionRequestV1 = {
+            method: "POST",
+            target: `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent`,
+            body: params,
+            sdk: {
+              adapter: "google-genai",
+              model,
+              operation: "models.generateContentStream",
+            },
+          };
+
+          if (vcr.isRecordingMode?.() && vcr.beginRecordInteraction) {
+            return beginRecordingAsyncStream<
+              Record<string, unknown>,
+              Record<string, unknown>
+            >({
+              vcr,
+              input: { kind: "llm.chat", provider: "google", request },
+              invoke: () => origStream(params),
+              finalize: finalizeGeminiStreamChunks,
+              options: bounds,
+              transformChunk: (rawChunk) =>
+                serializeGeminiResponse(
+                  (rawChunk ?? {}) as Record<string, unknown>
+                ),
+            });
+          }
+
           const interaction = await vcr.interact({
             kind: "llm.chat",
             provider: "google",
-            request: {
-              method: "POST",
-              target: `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent`,
-              body: params,
-              sdk: {
-                adapter: "google-genai",
-                model,
-                operation: "models.generateContentStream",
-              },
-            },
+            request,
             execute: async () => {
               const iterable = await origStream(params);
-              const chunks: Array<Record<string, unknown>> = [];
-              const texts: string[] = [];
-              const toolCalls: CassetteToolCall[] = [];
-              let finishReason: string | undefined;
-              let usage: CassetteInteractionUsageV1 | undefined;
-
-              for await (const rawChunk of iterable) {
-                const chunk = serializeGeminiResponse(
+              const rawChunks = await collectAsyncChunks(iterable, bounds);
+              const chunks = rawChunks.map((rawChunk) =>
+                serializeGeminiResponse(
                   (rawChunk ?? {}) as Record<string, unknown>
-                );
-                chunks.push(chunk);
-                const info = extractGeminiSdkInfo(chunk);
-                if (typeof info.text === "string") texts.push(info.text);
-                if (info.toolCalls) toolCalls.push(...info.toolCalls);
-                if (info.finishReason) finishReason = info.finishReason;
-                const chunkUsage = extractGeminiUsage(chunk);
-                if (chunkUsage) usage = chunkUsage;
-              }
-
-              return {
-                response: {
-                  body: chunks,
-                  sdk: {
-                    ...(texts.length > 0 ? { text: texts.join("") } : {}),
-                    ...(toolCalls.length > 0 ? { toolCalls } : {}),
-                    ...(finishReason !== undefined ? { finishReason } : {}),
-                    chunks,
-                  },
-                },
-                ...(usage ? { usage } : {}),
-              };
+                )
+              );
+              return finalizeGeminiStreamChunks(chunks);
             },
           });
 
@@ -366,7 +411,7 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
         targetObj,
         prop,
         receiver,
-        vcr.mode,
+        resolveEffectiveInterceptorMode(vcr),
         "wrapGoogleGenAI",
         "models",
         "models.generateContent() or models.generateContentStream()"
@@ -381,7 +426,7 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
         targetObj,
         prop,
         receiver,
-        vcr.mode,
+        resolveEffectiveInterceptorMode(vcr),
         "wrapGoogleGenAI",
         "client",
         "models.generateContent() or models.generateContentStream()"

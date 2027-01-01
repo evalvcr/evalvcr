@@ -203,7 +203,7 @@ class TestWave5Core(unittest.TestCase):
             with CassetteVCR("py-stream", cassette_dir=raw, mode="record") as vcr:
                 client = SimpleNamespace(responses=SimpleNamespace(create=create))
                 wrapped = wrap_client(vcr, client, adapter="openai")
-                wrapped.responses.create(model="gpt", input="x", stream=True)
+                list(wrapped.responses.create(model="gpt", input="x", stream=True))
             recorded = json.loads(next(Path(raw).glob("*.evalvcr.json")).read_text(encoding="utf-8"))
             calls = recorded["interactions"][0]["response"]["sdk"]["toolCalls"]
             self.assertEqual(len(calls), 1)

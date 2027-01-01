@@ -398,11 +398,23 @@ export interface FallbackMatchEvent {
   reason: "kind-and-target-fallback";
 }
 
+export interface VCRStreamRecordHandle {
+  commit(result: {
+    response: CassetteInteractionResponseV1;
+    usage?: CassetteInteractionUsageV1;
+  }): CassetteInteractionV1;
+  abort(): void;
+}
+
 export interface VCRController {
   readonly name: string;
   readonly mode: VCRMode;
   readonly cassettePath: string;
   interact(input: VCRInteractionInput): Promise<CassetteInteractionV1>;
+  isRecordingMode?(): boolean;
+  beginRecordInteraction?(
+    input: Omit<VCRInteractionInput, "execute">
+  ): VCRStreamRecordHandle;
   getProfile?(): VCRProfile;
   getFaultHistory?(): FaultEvent[];
   getScrubCollisions?(): ScrubCollisionEvent[];

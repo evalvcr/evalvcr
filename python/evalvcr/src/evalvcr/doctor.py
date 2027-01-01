@@ -492,6 +492,36 @@ def _inspect_cassette_object(
         else:
             first_seen[fp] = (idx, seq_val)
 
+    for idx, ix in enumerate(orig_interactions):
+        resp_obj = ix.get("response")
+        sdk_obj = resp_obj.get("sdk") if isinstance(resp_obj, dict) else None
+        chunks = sdk_obj.get("chunks") if isinstance(sdk_obj, dict) else None
+        if not isinstance(chunks, list):
+            continue
+        has_opaque_binary = any(
+            isinstance(chunk, dict)
+            and (chunk.get("encoding") == "base64" or chunk.get("opaqueBinary") is True)
+            for chunk in chunks
+        )
+        if has_opaque_binary:
+            findings.append(
+                _make_finding(
+                    rule_id="evalvcr/doctor-opaque-binary-payload",
+                    severity="info",
+                    file=file,
+                    interaction_seq=ix.get("seq"),
+                    path=f"interactions[{idx}].response.sdk.chunks",
+                    message=(
+                        "Interaction contains an opaque binary/base64 payload that "
+                        "pattern-based secret/PII scrubbing cannot deeply inspect."
+                    ),
+                    remediation=(
+                        "Verify the binary payload contains no sensitive data, or disable "
+                        "binary capture with allowBinaryCapture: false (default in strict profile)."
+                    ),
+                )
+            )
+
     max_bytes = opts["max_bytes"]
     max_interactions = opts["max_interactions"]
     if byte_size is not None and byte_size > max_bytes:
@@ -851,6 +881,11 @@ _DOCTOR_RULE_METADATA: dict[str, tuple[list[str], str, str]] = {
         ["maintainability", "freshness"],
         "3.0",
         "Refresh cassette with '--mode record' against the current API contract.",
+    ),
+    "evalvcr/doctor-opaque-binary-payload": (
+        ["security", "privacy"],
+        "2.0",
+        "Verify the binary payload contains no sensitive data, or disable binary capture with allowBinaryCapture: false (default in strict profile).",
     ),
 }
 

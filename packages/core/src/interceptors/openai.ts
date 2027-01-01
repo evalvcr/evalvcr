@@ -4,12 +4,14 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | OpenAI Chat Completions & Responses VCR wrapper
 
 import type {
+  CassetteInteractionRequestV1,
   CassetteInteractionUsageV1,
   CassetteToolCall,
   VCRController,
 } from "../types.js";
 import {
   assertNoNonStreamSdkFault,
+  beginRecordingAsyncStream,
   cloneReplayValue,
   collectAsyncChunks,
   getInterceptedOrFailClosed,
@@ -19,7 +21,11 @@ import {
   parseToolArgsJson,
   rejectUninterceptedMethod,
   replayAsyncChunks,
+  resolveEffectiveInterceptorMode,
+  resolveStreamCaptureBounds,
   shouldReplayAsSdkStream,
+  type ResolvedStreamCaptureBounds,
+  type StreamCaptureOptions,
 } from "./stream-utils.js";
 
 export interface OpenAIClientLike {
@@ -201,7 +207,7 @@ function extractStreamTextAndMeta(chunks: ReadonlyArray<unknown>): {
   };
 }
 
-async function collectOpenAIStream(raw: unknown): Promise<{
+function finalizeOpenAIStreamChunks(chunks: unknown[]): {
   response: {
     body: unknown[];
     sdk: {
@@ -212,8 +218,7 @@ async function collectOpenAIStream(raw: unknown): Promise<{
     };
   };
   usage?: CassetteInteractionUsageV1;
-}> {
-  const chunks = await collectAsyncChunks(raw);
+} {
   const meta = extractStreamTextAndMeta(chunks);
   return {
     response: {
@@ -227,6 +232,34 @@ async function collectOpenAIStream(raw: unknown): Promise<{
     },
     ...(meta.usage ? { usage: meta.usage } : {}),
   };
+}
+
+async function collectOpenAIStream(
+  raw: unknown,
+  bounds?: ResolvedStreamCaptureBounds
+): Promise<ReturnType<typeof finalizeOpenAIStreamChunks>> {
+  const chunks = await collectAsyncChunks(raw, bounds);
+  return finalizeOpenAIStreamChunks(chunks);
+}
+
+async function recordOpenAIStream(params: {
+  vcr: VCRController;
+  kind: "llm.chat" | "llm.responses";
+  request: CassetteInteractionRequestV1;
+  invoke: () => PromiseLike<unknown>;
+  bounds: ResolvedStreamCaptureBounds;
+}): Promise<AsyncIterable<unknown>> {
+  return beginRecordingAsyncStream({
+    vcr: params.vcr,
+    input: {
+      kind: params.kind,
+      provider: "openai",
+      request: params.request,
+    },
+    invoke: params.invoke,
+    finalize: finalizeOpenAIStreamChunks,
+    options: params.bounds,
+  });
 }
 
 function extractOpenAIUsage(
@@ -338,7 +371,7 @@ function extractResponsesOutput(res: Record<string, unknown>): {
 }
 
 function rejectUninterceptedOpenAIMethod(
-  vcr: VCRController,
+  mode: string,
   namespace: string,
   method: string
 ): () => never {
@@ -350,7 +383,7 @@ function rejectUninterceptedOpenAIMethod(
         : "chat.completions.create() or responses.create()";
   return rejectUninterceptedMethod(
     "wrapOpenAI",
-    vcr.mode,
+    mode,
     `${namespace}.${method}`,
     hint
   );
@@ -358,8 +391,10 @@ function rejectUninterceptedOpenAIMethod(
 
 export function wrapOpenAI<T extends OpenAIClientLike>(
   client: T,
-  vcr: VCRController
+  vcr: VCRController,
+  captureOptions?: StreamCaptureOptions
 ): T {
+  const bounds = resolveStreamCaptureBounds(captureOptions);
   const wrappedCompletions = client.chat?.completions
     ? new Proxy(client.chat.completions, {
         get(compTarget, compProp, compReceiver) {
@@ -372,25 +407,39 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
               const model =
                 typeof params.model === "string" ? params.model : "gpt";
               const isStream = params.stream === true;
+              const request: CassetteInteractionRequestV1 = {
+                method: "POST",
+                target: "https://api.openai.com/v1/chat/completions",
+                body: params,
+                sdk: {
+                  adapter: "openai",
+                  model,
+                  operation: isStream
+                    ? "chat.completions.create.stream"
+                    : "chat.completions.create",
+                },
+              };
+              if (
+                isStream &&
+                vcr.isRecordingMode?.() &&
+                vcr.beginRecordInteraction
+              ) {
+                return recordOpenAIStream({
+                  vcr,
+                  kind: "llm.chat",
+                  request,
+                  invoke: () => orig(params, options),
+                  bounds,
+                });
+              }
               const interaction = await vcr.interact({
                 kind: "llm.chat",
                 provider: "openai",
-                request: {
-                  method: "POST",
-                  target: "https://api.openai.com/v1/chat/completions",
-                  body: params,
-                  sdk: {
-                    adapter: "openai",
-                    model,
-                    operation: isStream
-                      ? "chat.completions.create.stream"
-                      : "chat.completions.create",
-                  },
-                },
+                request,
                 execute: async () => {
                   const raw = await orig(params, options);
                   if (isStream || isAsyncIterable(raw)) {
-                    return collectOpenAIStream(raw);
+                    return collectOpenAIStream(raw, bounds);
                   }
                   const res = (raw ?? {}) as Record<string, unknown>;
                   const sdkInfo = extractChatResponse(res);
@@ -436,12 +485,13 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
               };
             };
           }
+          const effectiveMode = resolveEffectiveInterceptorMode(vcr);
           if (
             (compProp === "stream" || compProp === "parse") &&
-            (vcr.mode === "replay" || vcr.mode === "strict")
+            (effectiveMode === "replay" || effectiveMode === "strict")
           ) {
             return rejectUninterceptedOpenAIMethod(
-              vcr,
+              effectiveMode,
               "chat.completions",
               String(compProp)
             );
@@ -450,7 +500,7 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
             compTarget,
             compProp,
             compReceiver,
-            vcr.mode,
+            effectiveMode,
             "wrapOpenAI",
             "chat.completions",
             "chat.completions.create()"
@@ -469,7 +519,7 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
             chatTarget,
             chatProp,
             chatReceiver,
-            vcr.mode,
+            resolveEffectiveInterceptorMode(vcr),
             "wrapOpenAI",
             "chat",
             "chat.completions.create() or responses.create()"
@@ -490,25 +540,39 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
               const model =
                 typeof params.model === "string" ? params.model : "gpt";
               const isStream = params.stream === true;
+              const request: CassetteInteractionRequestV1 = {
+                method: "POST",
+                target: "https://api.openai.com/v1/responses",
+                body: params,
+                sdk: {
+                  adapter: "openai",
+                  model,
+                  operation: isStream
+                    ? "responses.create.stream"
+                    : "responses.create",
+                },
+              };
+              if (
+                isStream &&
+                vcr.isRecordingMode?.() &&
+                vcr.beginRecordInteraction
+              ) {
+                return recordOpenAIStream({
+                  vcr,
+                  kind: "llm.responses",
+                  request,
+                  invoke: () => orig(params, options),
+                  bounds,
+                });
+              }
               const interaction = await vcr.interact({
                 kind: "llm.responses",
                 provider: "openai",
-                request: {
-                  method: "POST",
-                  target: "https://api.openai.com/v1/responses",
-                  body: params,
-                  sdk: {
-                    adapter: "openai",
-                    model,
-                    operation: isStream
-                      ? "responses.create.stream"
-                      : "responses.create",
-                  },
-                },
+                request,
                 execute: async () => {
                   const raw = await orig(params, options);
                   if (isStream || isAsyncIterable(raw)) {
-                    return collectOpenAIStream(raw);
+                    return collectOpenAIStream(raw, bounds);
                   }
                   const res = (raw ?? {}) as Record<string, unknown>;
                   const extracted = extractResponsesOutput(res);
@@ -552,17 +616,22 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
               };
             };
           }
+          const effectiveMode = resolveEffectiveInterceptorMode(vcr);
           if (
             (respProp === "stream" || respProp === "parse") &&
-            (vcr.mode === "replay" || vcr.mode === "strict")
+            (effectiveMode === "replay" || effectiveMode === "strict")
           ) {
-            return rejectUninterceptedOpenAIMethod(vcr, "responses", String(respProp));
+            return rejectUninterceptedOpenAIMethod(
+              effectiveMode,
+              "responses",
+              String(respProp)
+            );
           }
           return getInterceptedOrFailClosed(
             respTarget,
             respProp,
             respReceiver,
-            vcr.mode,
+            effectiveMode,
             "wrapOpenAI",
             "responses",
             "responses.create()"
@@ -579,7 +648,7 @@ export function wrapOpenAI<T extends OpenAIClientLike>(
         targetObj,
         prop,
         receiver,
-        vcr.mode,
+        resolveEffectiveInterceptorMode(vcr),
         "wrapOpenAI",
         "client",
         "chat.completions.create() or responses.create()"
