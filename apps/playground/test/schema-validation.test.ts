@@ -138,6 +138,57 @@ describe("validateCassetteV1 error paths", () => {
       expect(joined).toContain("interactions[2].usage.costUsd must be a finite number");
     }
   });
+
+  it("validates optional matching.semanticHeaderAllowlist cleanly", () => {
+    const emptyMatching = structuredClone(SAMPLE_CASSETTE_MCP_LLM) as unknown as Record<string, unknown>;
+    emptyMatching.matching = {};
+    expect(validateCassetteV1(emptyMatching).valid).toBe(true);
+
+    const emptyAllowlist = structuredClone(SAMPLE_CASSETTE_MCP_LLM) as unknown as Record<string, unknown>;
+    emptyAllowlist.matching = { semanticHeaderAllowlist: [] };
+    expect(validateCassetteV1(emptyAllowlist).valid).toBe(true);
+
+    const validMatching = structuredClone(SAMPLE_CASSETTE_MCP_LLM) as unknown as Record<string, unknown>;
+    validMatching.matching = { semanticHeaderAllowlist: ["accept-language", "x-tenant-mode"] };
+    const validRes = validateCassetteV1(validMatching);
+    expect(validRes.valid).toBe(true);
+    if (validRes.valid) {
+      expect(validRes.data.matching?.semanticHeaderAllowlist).toEqual([
+        "accept-language",
+        "x-tenant-mode",
+      ]);
+    }
+    const parsed = parseArtifactJson(JSON.stringify(validMatching), "semantic.evalvcr.json");
+    expect(parsed.ok).toBe(true);
+
+    for (const badMatching of [null, "accept-language", ["accept-language"], 123]) {
+      const broken = structuredClone(SAMPLE_CASSETTE_MCP_LLM) as unknown as Record<string, unknown>;
+      broken.matching = badMatching;
+      const res = validateCassetteV1(broken);
+      expect(res.valid).toBe(false);
+      if (!res.valid) {
+        expect(res.errors).toContain("matching must be an object");
+      }
+    }
+
+    for (const badAllowlist of [
+      "accept-language",
+      { header: "accept-language" },
+      [123],
+      ["accept-language", ""],
+      ["   "],
+    ]) {
+      const broken = structuredClone(SAMPLE_CASSETTE_MCP_LLM) as unknown as Record<string, unknown>;
+      broken.matching = { semanticHeaderAllowlist: badAllowlist };
+      const res = validateCassetteV1(broken);
+      expect(res.valid).toBe(false);
+      if (!res.valid) {
+        expect(res.errors).toContain(
+          "matching.semanticHeaderAllowlist must be an array of non-empty strings"
+        );
+      }
+    }
+  });
 });
 
 describe("validateReportV1 error paths", () => {

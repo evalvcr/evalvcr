@@ -3,7 +3,11 @@
 // packages/core/src/scrub.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic 7-step ASCII scrubber + cassette scrubbing
 
-import { computeFingerprintFromScrubbed } from "./schemas.js";
+import {
+  computeCassetteIntegrityDigest,
+  computeFingerprintFromScrubbed,
+  normalizeSemanticHeaderAllowlist,
+} from "./schemas.js";
 import {
   recordRule,
   scrubText,
@@ -48,6 +52,21 @@ export function scrubCassetteDetailed(
     for (const r of metaRes.rulesApplied) recordRule(allRules, r);
   }
 
+  let semanticHeaderAllowlist: string[] = [];
+  if (cassette.matching?.semanticHeaderAllowlist !== undefined) {
+    try {
+      semanticHeaderAllowlist = normalizeSemanticHeaderAllowlist(
+        cassette.matching.semanticHeaderAllowlist
+      );
+    } catch {
+      semanticHeaderAllowlist = [];
+    }
+  }
+  const fpOpts =
+    semanticHeaderAllowlist.length > 0
+      ? { semanticHeaderAllowlist }
+      : undefined;
+
   const interactions = cassette.interactions.map((interaction) => {
     const reqRes = scrubValueDetailed(interaction.request, "request", options);
     const respRes = scrubValueDetailed(interaction.response, "response", options);
@@ -62,7 +81,8 @@ export function scrubCassetteDetailed(
     const fingerprint = computeFingerprintFromScrubbed(
       interaction.kind,
       interaction.provider,
-      reqRes.value
+      reqRes.value,
+      fpOpts
     );
 
     return {
@@ -77,19 +97,38 @@ export function scrubCassetteDetailed(
   const existingRules = cassette.scrubbing?.rulesApplied ?? [];
   for (const r of existingRules) recordRule(allRules, r);
 
+  const nextCassette: CassetteV1 = {
+    ...cassette,
+    name: nameRes.text,
+    ...(metaRes ? { metadata: metaRes.value } : {}),
+    scrubbing: {
+      enabled: true,
+      redactedCount: (cassette.scrubbing?.redactedCount ?? 0) + totalRedacted,
+      rulesApplied: allRules,
+    },
+    interactions,
+  };
+
+  let finalCassette: CassetteV1 = nextCassette;
+  if (cassette.integrity !== undefined && cassette.integrity !== null) {
+    let digestSource: CassetteV1 = nextCassette;
+    try {
+      digestSource = JSON.parse(JSON.stringify(nextCassette)) as CassetteV1;
+    } catch {
+      digestSource = nextCassette;
+    }
+    finalCassette = {
+      ...nextCassette,
+      integrity: {
+        algorithm: "sha256",
+        digest: computeCassetteIntegrityDigest(digestSource),
+      },
+    };
+  }
+
   return {
     deltaRedacted: totalRedacted,
-    cassette: {
-      ...cassette,
-      name: nameRes.text,
-      ...(metaRes ? { metadata: metaRes.value } : {}),
-      scrubbing: {
-        enabled: true,
-        redactedCount: (cassette.scrubbing?.redactedCount ?? 0) + totalRedacted,
-        rulesApplied: allRules,
-      },
-      interactions,
-    },
+    cassette: finalCassette,
   };
 }
 

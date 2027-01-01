@@ -1530,6 +1530,23 @@ def scrub_cassette_detailed(
         for r in meta_res.rules_applied:
             _record_rule(all_rules, r)
 
+    from evalvcr.cassette import (
+        compute_cassette_integrity_digest,
+        fingerprint_from_scrubbed,
+        normalize_semantic_header_allowlist,
+    )
+
+    raw_matching = cassette.get("matching")
+    raw_allowlist = (
+        raw_matching.get("semanticHeaderAllowlist")
+        if isinstance(raw_matching, Mapping)
+        else None
+    )
+    try:
+        semantic_header_allowlist = normalize_semantic_header_allowlist(raw_allowlist)
+    except ValueError:
+        semantic_header_allowlist = []
+
     new_interactions: list[dict[str, Any]] = []
     for interaction in cassette.get("interactions", []):
         req_res = scrub_value_detailed(interaction.get("request"), "request", presets=presets, custom_rules=custom_rules)
@@ -1547,12 +1564,11 @@ def scrub_cassette_detailed(
         updated = copy.deepcopy(interaction)
         updated["request"] = req_res.value
         updated["response"] = resp_res.value
-        from evalvcr.cassette import fingerprint_from_scrubbed
-
         fingerprint = fingerprint_from_scrubbed(
             str(interaction.get("kind") or ""),
             str(interaction.get("provider") or ""),
             req_res.value if isinstance(req_res.value, dict) else {},
+            semantic_header_allowlist,
         )
         updated["fingerprint"] = fingerprint
         if merged_fields:
@@ -1573,6 +1589,11 @@ def scrub_cassette_detailed(
         "rulesApplied": all_rules,
     }
     out["interactions"] = new_interactions
+    if "integrity" in cassette and cassette["integrity"] is not None:
+        out["integrity"] = {
+            "algorithm": "sha256",
+            "digest": compute_cassette_integrity_digest(out),
+        }
     return out, total_redacted
 
 

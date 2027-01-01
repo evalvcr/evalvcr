@@ -22,7 +22,7 @@ import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from evalvcr._version import __version__
 from evalvcr.faults import (
@@ -34,7 +34,14 @@ from evalvcr.faults import (
     create_fault_error,
 )
 from evalvcr.normalizers import RequestNormalizer, apply_request_normalizers
-from evalvcr.scrub import scrub_text, scrub_text_detailed, scrub_value, scrub_value_detailed
+from evalvcr.scrub import (
+    SENSITIVE_HEADER_NAMES,
+    is_sensitive_field_key,
+    scrub_text,
+    scrub_text_detailed,
+    scrub_value,
+    scrub_value_detailed,
+)
 
 VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
     {
@@ -48,6 +55,12 @@ VALID_INTERACTION_KINDS: frozenset[str] = frozenset(
 )
 
 VALID_MODES: frozenset[str] = frozenset({"record", "replay", "auto", "strict"})
+
+VALID_PROFILES: frozenset[str] = frozenset({"standard", "strict"})
+
+VALID_VERIFY_INTEGRITY_MODES: frozenset[str] = frozenset(
+    {"if-present", "strict", "off"}
+)
 
 VALID_REPORT_STATUSES: frozenset[str] = frozenset({"passed", "failed", "error"})
 
@@ -432,16 +445,83 @@ def compute_cassette_integrity_digest(cassette: dict[str, Any]) -> str:
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
+def normalize_semantic_header_allowlist(
+    allowlist: Sequence[str] | None,
+) -> list[str]:
+    """Normalize and validate an opt-in semantic header allowlist.
+
+    Lowercases, strips whitespace, drops empty entries, deduplicates, and sorts
+    lexicographically. Raises ValueError if any header is sensitive (auth,
+    cookies, API keys, tokens, or secrets).
+    """
+    if allowlist is None:
+        return []
+    if isinstance(allowlist, (str, bytes)):
+        raise ValueError(
+            "semantic_header_allowlist must be a sequence of header names, not a string"
+        )
+    normalized: set[str] = set()
+    for entry in allowlist:
+        if not isinstance(entry, str):
+            raise ValueError(
+                f"semantic_header_allowlist entries must be strings, got {type(entry).__name__}"
+            )
+        name = entry.strip().lower()
+        if not name:
+            continue
+        if name in SENSITIVE_HEADER_NAMES or is_sensitive_field_key(name):
+            raise ValueError(
+                f'Sensitive header "{name}" is not allowed in semantic_header_allowlist'
+            )
+        normalized.add(name)
+    return sorted(normalized)
+
+
+def _extract_semantic_headers(
+    headers: Any,
+    allowlist: Sequence[str],
+) -> dict[str, Any]:
+    if not allowlist or headers is None:
+        return {}
+    allow_set = set(allowlist)
+    matched: dict[str, Any] = {}
+    if isinstance(headers, Mapping):
+        for raw_key, raw_val in headers.items():
+            if not isinstance(raw_key, str) or raw_val is None:
+                continue
+            key_lower = raw_key.lower()
+            if key_lower in allow_set:
+                matched[key_lower] = raw_val
+    elif isinstance(headers, (list, tuple)):
+        for pair in headers:
+            if (
+                isinstance(pair, (list, tuple))
+                and len(pair) == 2
+                and isinstance(pair[0], str)
+                and pair[1] is not None
+            ):
+                key_lower = pair[0].lower()
+                if key_lower in allow_set:
+                    matched[key_lower] = pair[1]
+    if not matched:
+        return {}
+    return {k: matched[k] for k in allowlist if k in matched}
+
+
 def _envelope_from_scrubbed(
     kind: str,
     provider: str,
     scrubbed_req: dict[str, Any],
+    semantic_header_allowlist: Sequence[str] | None = None,
 ) -> dict[str, Any]:
+    normalized_allowlist = normalize_semantic_header_allowlist(
+        semantic_header_allowlist
+    )
     method_val = scrubbed_req.get("method")
     body_val = scrubbed_req.get("body")
     mcp_val = scrubbed_req.get("mcp")
     sdk_val = scrubbed_req.get("sdk")
-    return {
+    envelope: dict[str, Any] = {
         "kind": kind,
         "provider": provider,
         "method": method_val if method_val is not None else "",
@@ -469,22 +549,59 @@ def _envelope_from_scrubbed(
             else None
         ),
     }
+    if normalized_allowlist:
+        semantic_headers = _extract_semantic_headers(
+            scrubbed_req.get("headers"),
+            normalized_allowlist,
+        )
+        if semantic_headers:
+            envelope["headers"] = semantic_headers
+    return envelope
+
+
+def build_fingerprint_envelope_from_scrubbed(
+    kind: str,
+    provider: str,
+    scrubbed_req: dict[str, Any],
+    semantic_header_allowlist: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    return _envelope_from_scrubbed(
+        kind,
+        provider,
+        scrubbed_req,
+        semantic_header_allowlist,
+    )
 
 
 def build_fingerprint_envelope(
     kind: str,
     provider: str,
     request: dict[str, Any],
+    semantic_header_allowlist: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    return _envelope_from_scrubbed(kind, provider, scrub_value(request))
+    normalized_allowlist = normalize_semantic_header_allowlist(
+        semantic_header_allowlist
+    )
+    return _envelope_from_scrubbed(
+        kind,
+        provider,
+        scrub_value(request),
+        normalized_allowlist,
+    )
 
 
 def compute_fingerprint(
     kind: str,
     provider: str,
     request: dict[str, Any],
+    semantic_header_allowlist: Sequence[str] | None = None,
 ) -> str:
-    envelope = build_fingerprint_envelope(kind, provider, request)
+    envelope = build_fingerprint_envelope(
+        kind,
+        provider,
+        request,
+        semantic_header_allowlist,
+    )
     serialized = canonical_json(envelope)
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -493,10 +610,19 @@ def fingerprint_from_scrubbed(
     kind: str,
     provider: str,
     scrubbed_request: dict[str, Any],
+    semantic_header_allowlist: Sequence[str] | None = None,
 ) -> str:
     """SHA-256 of an already-scrubbed request. Must match ``compute_fingerprint``."""
-    envelope = _envelope_from_scrubbed(kind, provider, scrubbed_request)
+    envelope = _envelope_from_scrubbed(
+        kind,
+        provider,
+        scrubbed_request,
+        semantic_header_allowlist,
+    )
     return hashlib.sha256(canonical_json(envelope).encode("utf-8")).hexdigest()
+
+
+compute_fingerprint_from_scrubbed = fingerprint_from_scrubbed
 
 
 def sanitize_cassette_name(name: str) -> str:
@@ -704,6 +830,21 @@ def validate_cassette_v1(data: Any) -> ValidationResult:
         if not isinstance(scrubbing.get("rulesApplied"), list):
             errors.append("scrubbing.rulesApplied must be an array")
 
+    if "matching" in data and data["matching"] is not None:
+        matching = data["matching"]
+        if not isinstance(matching, dict):
+            errors.append("matching must be an object")
+        else:
+            raw_allowlist = matching.get("semanticHeaderAllowlist")
+            if raw_allowlist is not None:
+                if not isinstance(raw_allowlist, list) or not all(
+                    isinstance(header, str) and bool(header.strip())
+                    for header in raw_allowlist
+                ):
+                    errors.append(
+                        "matching.semanticHeaderAllowlist must be an array of non-empty strings"
+                    )
+
     interactions = data.get("interactions")
     if not isinstance(interactions, list):
         errors.append("interactions must be an array")
@@ -826,9 +967,12 @@ class CassetteVCR:
         cassette_path: str | Path | None = None,
         cassette_dir: str | Path = ".evalvcr/cassettes",
         mode: str = "replay",
+        profile: str = "standard",
         scrub: bool = True,
         allow_fallback_match: bool = False,
-        on_scrub_collision: str = "warn",
+        on_scrub_collision: str | None = None,
+        semantic_header_allowlist: Sequence[str] | None = None,
+        verify_integrity: str | None = None,
         save_on_error: bool = False,
         request_normalizers: Sequence[RequestNormalizer] | None = None,
         faults: Sequence[dict[str, Any]] | None = None,
@@ -839,16 +983,41 @@ class CassetteVCR:
     ) -> None:
         if mode not in VALID_MODES:
             raise ValueError(f"Invalid VCR mode: {mode!r}")
-        if on_scrub_collision not in ("warn", "error", "ignore"):
+        if profile not in VALID_PROFILES:
             raise ValueError(
-                f"Invalid on_scrub_collision policy: {on_scrub_collision!r} "
+                f"Invalid VCR profile: {profile!r} (expected 'standard' or 'strict')"
+            )
+        resolved_collision = (
+            ("error" if profile == "strict" else "warn")
+            if on_scrub_collision is None
+            else on_scrub_collision
+        )
+        if resolved_collision not in ("warn", "error", "ignore"):
+            raise ValueError(
+                f"Invalid on_scrub_collision policy: {resolved_collision!r} "
                 "(expected 'warn', 'error', or 'ignore')"
+            )
+        resolved_verify_integrity = (
+            ("strict" if profile == "strict" else "if-present")
+            if verify_integrity is None
+            else verify_integrity
+        )
+        if resolved_verify_integrity not in VALID_VERIFY_INTEGRITY_MODES:
+            raise ValueError(
+                f"Invalid verify_integrity mode: {resolved_verify_integrity!r} "
+                "(expected 'if-present', 'strict', or 'off')"
             )
         self.name = name
         self.mode = mode
+        self.profile = profile
         self.scrub_enabled = scrub
         self.allow_fallback_match = allow_fallback_match
-        self.on_scrub_collision = on_scrub_collision
+        self.on_scrub_collision = resolved_collision
+        self.verify_integrity = resolved_verify_integrity
+        self._explicit_semantic_header_allowlist = semantic_header_allowlist is not None
+        self.semantic_header_allowlist: list[str] = normalize_semantic_header_allowlist(
+            semantic_header_allowlist
+        )
         self.save_on_error = save_on_error
         self._request_normalizers: tuple[RequestNormalizer, ...] = tuple(
             request_normalizers or ()
@@ -900,6 +1069,38 @@ class CassetteVCR:
 
         self._load_from_disk()
 
+    def get_profile(self) -> str:
+        return self.profile
+
+    def _verify_loaded_integrity(self, cassette: dict[str, Any]) -> None:
+        if self.verify_integrity == "off":
+            return
+        safe_path = scrub_text(str(self.cassette_path))
+        raw_integrity = cassette.get("integrity")
+        if raw_integrity is None:
+            if self.verify_integrity == "strict":
+                raise InvalidCassetteError(
+                    f'Cassette "{safe_path}" is missing required integrity.digest '
+                    "in strict verification mode"
+                )
+            return
+        if (
+            not isinstance(raw_integrity, dict)
+            or raw_integrity.get("algorithm") != "sha256"
+            or not isinstance(raw_integrity.get("digest"), str)
+            or not _HEX64_RE.fullmatch(raw_integrity["digest"])
+        ):
+            raise InvalidCassetteError(
+                f'Cassette "{safe_path}" has invalid integrity metadata '
+                '(expected algorithm "sha256" and 64-char hex digest)'
+            )
+        expected_digest = compute_cassette_integrity_digest(cassette)
+        if raw_integrity["digest"] != expected_digest:
+            raise InvalidCassetteError(
+                f'Cassette "{safe_path}" failed integrity verification '
+                f'(expected {expected_digest}, got {raw_integrity["digest"]})'
+            )
+
     def _load_from_disk(self) -> None:
         self.had_existing_file = self.cassette_path.is_file()
         if not self.had_existing_file:
@@ -927,6 +1128,24 @@ class CassetteVCR:
             raise InvalidCassetteError(
                 f'Invalid cassette file "{self.cassette_path}": {"; ".join(validated.errors)}'
             )
+
+        self._verify_loaded_integrity(validated.data)
+
+        raw_matching = validated.data.get("matching")
+        if (
+            isinstance(raw_matching, dict)
+            and raw_matching.get("semanticHeaderAllowlist") is not None
+        ):
+            try:
+                loaded_allowlist = normalize_semantic_header_allowlist(
+                    raw_matching.get("semanticHeaderAllowlist")
+                )
+            except ValueError as exc:
+                raise InvalidCassetteError(
+                    f'Invalid cassette file "{scrub_text(str(self.cassette_path))}": {scrub_text(str(exc))}'
+                ) from exc
+            if not self._explicit_semantic_header_allowlist and loaded_allowlist:
+                self.semantic_header_allowlist = loaded_allowlist
 
         self._file_existed_on_load = True
         self._loaded_cassette = validated.data
@@ -974,6 +1193,7 @@ class CassetteVCR:
             recorded_item["kind"],
             recorded_item["provider"],
             normalized,
+            self.semantic_header_allowlist,
         )
         return normalized, fp
 
@@ -1043,6 +1263,7 @@ class CassetteVCR:
             kind,
             provider,
             self._normalize_pre_scrub_value(normalized_pre_scrub),
+            self.semantic_header_allowlist,
         )
         return hashlib.sha256(canonical_json(raw_env).encode("utf-8")).hexdigest()
 
@@ -1106,11 +1327,17 @@ class CassetteVCR:
             base_req = snap
         effective_req = self._normalize_request_for_matching(kind, provider, base_req)
         if self._request_normalizers:
-            fingerprint = fingerprint_from_scrubbed(kind, provider, effective_req)
+            fingerprint = fingerprint_from_scrubbed(
+                kind, provider, effective_req, self.semantic_header_allowlist
+            )
         elif self.scrub_enabled and hasattr(scrubbed_req, "value"):
-            fingerprint = fingerprint_from_scrubbed(kind, provider, scrubbed_req.value)
+            fingerprint = fingerprint_from_scrubbed(
+                kind, provider, scrubbed_req.value, self.semantic_header_allowlist
+            )
         else:
-            fingerprint = compute_fingerprint(kind, provider, request)
+            fingerprint = compute_fingerprint(
+                kind, provider, request, self.semantic_header_allowlist
+            )
         if self._request_normalizers:
             if hasattr(scrubbed_req, "value"):
                 scrubbed_req.value = effective_req
@@ -1254,9 +1481,19 @@ class CassetteVCR:
         for idx, item in pool:
             comp_req, comp_fp = self._recorded_comparison(item)
             item_env = scrub_value(
-                _envelope_from_scrubbed(item["kind"], item["provider"], comp_req)
+                _envelope_from_scrubbed(
+                    item["kind"],
+                    item["provider"],
+                    comp_req,
+                    self.semantic_header_allowlist,
+                )
                 if self._request_normalizers
-                else build_fingerprint_envelope(item["kind"], item["provider"], comp_req)
+                else build_fingerprint_envelope(
+                    item["kind"],
+                    item["provider"],
+                    comp_req,
+                    self.semantic_header_allowlist,
+                )
             )
             item_leaves: dict[str, str] = {}
             self._collect_leaf_fields(item_env, "", item_leaves)
@@ -1303,9 +1540,13 @@ class CassetteVCR:
             else (scrubbed_req if isinstance(scrubbed_req, dict) else request)
         )
         actual_env = scrub_value(
-            _envelope_from_scrubbed(kind, provider, effective_req)
+            _envelope_from_scrubbed(
+                kind, provider, effective_req, self.semantic_header_allowlist
+            )
             if self._request_normalizers
-            else build_fingerprint_envelope(kind, provider, effective_req)
+            else build_fingerprint_envelope(
+                kind, provider, effective_req, self.semantic_header_allowlist
+            )
         )
         diffs: list[dict[str, Any]] = []
         candidate_index: int | None = None
@@ -1414,10 +1655,18 @@ class CassetteVCR:
                             "path": f"interactions[{seq}]",
                             "expected": None,
                             "actual": (
-                                _envelope_from_scrubbed(kind, provider, effective_req)
+                                _envelope_from_scrubbed(
+                                    kind,
+                                    provider,
+                                    effective_req,
+                                    self.semantic_header_allowlist,
+                                )
                                 if self._request_normalizers
                                 else build_fingerprint_envelope(
-                                    kind, provider, effective_req
+                                    kind,
+                                    provider,
+                                    effective_req,
+                                    self.semantic_header_allowlist,
                                 )
                             ),
                         }
@@ -1438,18 +1687,24 @@ class CassetteVCR:
                         recorded_item["kind"],
                         recorded_item["provider"],
                         expected_req,
+                        self.semantic_header_allowlist,
                     )
                     if self._request_normalizers
                     else build_fingerprint_envelope(
                         recorded_item["kind"],
                         recorded_item["provider"],
                         expected_req,
+                        self.semantic_header_allowlist,
                     )
                 )
                 actual_env = (
-                    _envelope_from_scrubbed(kind, provider, effective_req)
+                    _envelope_from_scrubbed(
+                        kind, provider, effective_req, self.semantic_header_allowlist
+                    )
                     if self._request_normalizers
-                    else build_fingerprint_envelope(kind, provider, request)
+                    else build_fingerprint_envelope(
+                        kind, provider, request, self.semantic_header_allowlist
+                    )
                 )
                 diffs = diff_values(expected_env, actual_env)
                 if not diffs:
@@ -1838,8 +2093,16 @@ class CassetteVCR:
             },
             "interactions": list(interactions),
         }
+        if self.semantic_header_allowlist:
+            cassette["matching"] = {
+                "semanticHeaderAllowlist": list(self.semantic_header_allowlist),
+            }
         if cassette_metadata is not None:
             cassette["metadata"] = cassette_metadata
+        cassette["integrity"] = {
+            "algorithm": "sha256",
+            "digest": compute_cassette_integrity_digest(cassette),
+        }
         return cassette
 
     def get_stats(self) -> dict[str, Any]:
@@ -1923,7 +2186,17 @@ VCREngine = CassetteVCR
 def with_vcr(
     name: str,
     fn: Callable[[CassetteVCR], Any],
+    *,
+    profile: str = "standard",
+    semantic_header_allowlist: Sequence[str] | None = None,
+    verify_integrity: str | None = None,
     **options: Any,
 ) -> Any:
-    with CassetteVCR(name, **options) as vcr:
+    with CassetteVCR(
+        name,
+        profile=profile,
+        semantic_header_allowlist=semantic_header_allowlist,
+        verify_integrity=verify_integrity,
+        **options,
+    ) as vcr:
         return fn(vcr)

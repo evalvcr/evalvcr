@@ -16,6 +16,7 @@ import { normalizeSarifUri, type SarifLog } from "./reporters/sarif.js";
 import { EvalVCRInputError } from "./runner.js";
 import {
   computeCassetteIntegrityDigest,
+  normalizeSemanticHeaderAllowlist,
   validateCassetteV1,
   validateReportV1,
 } from "./schemas.js";
@@ -305,6 +306,15 @@ export function verifyArtifactFile(
         issues.push(
           "Cassette scrubbing is disabled (scrubbing.enabled is false); run 'evalvcr scrub <path> --write'"
         );
+      }
+      const rawAllowlist = validated.data.matching?.semanticHeaderAllowlist;
+      if (rawAllowlist !== undefined) {
+        try {
+          normalizeSemanticHeaderAllowlist(rawAllowlist);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          issues.push(scrubText(`Invalid matching.semanticHeaderAllowlist: ${msg}`));
+        }
       }
       const { cassette: scrubbed, deltaRedacted } = scrubCassetteDetailed(
         validated.data

@@ -55,8 +55,65 @@ optional SDK and MCP fields, report trials, scores, traces, and findings.
 To guarantee identical fingerprints in TypeScript and Python:
 
 1. Requests are scrubbed **before** hashing.
-2. Envelopes are serialized using JCS-aligned canonical JSON (UTF-16 code unit key order, `-0` normalized to `0`, `undefined` omitted in objects / `null` in arrays, `mcp.id` excluded).
+2. Envelopes are serialized using JCS-aligned canonical JSON (UTF-16 code unit key order, `-0` normalized to `0`, `undefined` omitted in objects / `null` in arrays, `mcp.id` excluded). When `semanticHeaderAllowlist` (Python: `semantic_header_allowlist`) is configured and at least one allowlisted header is present on the scrubbed request, those allowlisted headers are included under `headers` in lowercase sorted order; otherwise `headers` is omitted so non-allowlist cassettes stay byte-identical.
 3. Lowercase hex SHA-256 of the canonical UTF-8 envelope becomes `interaction.fingerprint`.
+
+## VCR Profiles, Scrub Collisions & Semantic Header Allowlists
+
+`VCREngine` / `withVCR` (TypeScript) and `CassetteVCR` / `with_vcr` (Python) accept a `profile` setting (`"standard"` or `"strict"`, default `"standard"`) to control collision handling and load-time integrity checks:
+
+| Profile | Default `onScrubCollision` / `on_scrub_collision` | Default `verifyIntegrity` / `verify_integrity` |
+| :--- | :--- | :--- |
+| `"standard"` (default) | `"warn"` | `"if-present"` |
+| `"strict"` | `"error"` | `"strict"` |
+
+- **Strict scrub-collision enforcement:** When two distinct pre-scrub requests collapse to the same post-scrub SHA-256 fingerprint during recording (for example, `alice@example.com` and `bob@example.com` both redact to `[REDACTED:PII]`), `onScrubCollision: "error"` throws `CassetteScrubCollisionError` instead of silently recording a colliding replay entry. Explicit `onScrubCollision` / `verifyIntegrity` options still override the profile default if needed.
+- **Never disable scrubbing to resolve collisions:** Do not set `scrub: false` (Python: `scrub=False`) to work around a scrub collision. Keep scrubbing enabled and disambiguate requests using non-sensitive fixture fields, explicit test identifiers, or separate cassettes.
+- **Opt-in semantic header allowlist:** Pass `semanticHeaderAllowlist` (TypeScript) or `semantic_header_allowlist` (Python) to differentiate replay fingerprints on non-sensitive headers such as `accept-language` or `x-tenant-mode` while continuing to ignore volatile headers such as `x-request-id`. Header names are trimmed, lowercased, deduplicated, sorted lexicographically, and saved on the cassette under `matching.semanticHeaderAllowlist` when non-empty. `evalvcr verify` reads `matching.semanticHeaderAllowlist` when recomputing interaction fingerprints.
+- **Sensitive headers are rejected:** Attempting to allowlist any sensitive header (anything in `SENSITIVE_HEADER_NAMES` or matching `isSensitiveFieldKey` / `is_sensitive_field_key`, including `authorization`, `cookie`, `set-cookie`, `x-api-key`, `proxy-authorization`, and `x-auth-token`) fails immediately (`Error` in TypeScript, `ValueError` in Python) so credentials can never enter fingerprint envelopes.
+
+```ts
+import { VCREngine } from "evalvcr";
+
+const vcr = new VCREngine({
+  name: "localized-orders",
+  mode: "strict",
+  profile: "strict",
+  semanticHeaderAllowlist: ["accept-language", "x-tenant-mode"],
+});
+```
+
+```python
+from evalvcr import CassetteVCR
+
+vcr = CassetteVCR(
+    name="localized-orders",
+    mode="strict",
+    profile="strict",
+    semantic_header_allowlist=["accept-language", "x-tenant-mode"],
+)
+```
+
+## Cassette Integrity Digests
+
+Every cassette returned by `getCassette()` (`get_cassette()` in Python) or saved to disk automatically includes an `integrity` block:
+
+```json
+{
+  "integrity": {
+    "algorithm": "sha256",
+    "digest": "<64-char lowercase hex SHA-256>"
+  }
+}
+```
+
+The digest is computed over canonical JSON of `schemaVersion` and each interaction's `seq`, `kind`, `provider`, `fingerprint`, `request`, and `response`. On load:
+
+- **`verifyIntegrity: "if-present"` (default in `"standard"` profile):** Verifies `integrity.digest` whenever present and fails on mismatch (throws `InvalidCassetteError`, catching tampered `response.body` or `response.sdk.text`); accepts legacy cassettes that omit `integrity`.
+- **`verifyIntegrity: "strict"` (default in `"strict"` profile):** Requires `integrity.digest` to be present and valid; rejects missing or mismatched digests on load (throws `InvalidCassetteError`).
+- **`verifyIntegrity: "off"`:** Skips load-time integrity verification.
+
+**Security boundary:** An unkeyed SHA-256 `integrity.digest` detects accidental file corruption and single-field edits (for example, modifying a recorded response without updating the digest). It does **not** defend against an adversary who can rewrite the entire cassette file and recompute `integrity.digest`. For tamper-resistant provenance in CI/CD, pair cassettes with signed Git commits, branch protection, or CI artifact attestation.
 
 ## 7-Step Deterministic Scrubber
 

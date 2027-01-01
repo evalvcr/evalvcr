@@ -6,6 +6,8 @@
 import type { FaultEvent, FaultRule } from "./faults.js";
 
 export type VCRMode = "record" | "replay" | "auto" | "strict";
+export type VCRProfile = "standard" | "strict";
+export type VerifyIntegrityMode = "if-present" | "strict" | "off";
 
 export type InteractionKind =
   | "llm.chat"
@@ -123,6 +125,15 @@ export interface CassetteInteractionV1 {
   scrubbedFields?: string[];
 }
 
+export interface CassetteMatchingInfo {
+  semanticHeaderAllowlist?: string[];
+}
+
+export interface CassetteIntegrityInfo {
+  algorithm: "sha256";
+  digest: string;
+}
+
 export interface CassetteV1 {
   schemaVersion: "evalvcr.cassette.v1";
   id: string;
@@ -131,6 +142,8 @@ export interface CassetteV1 {
   updatedAt: string;
   runtime: CassetteRuntimeInfo;
   scrubbing: CassetteScrubbingInfo;
+  matching?: CassetteMatchingInfo;
+  integrity?: CassetteIntegrityInfo;
   metadata?: Record<string, unknown>;
   interactions: CassetteInteractionV1[];
 }
@@ -390,6 +403,7 @@ export interface VCRController {
   readonly mode: VCRMode;
   readonly cassettePath: string;
   interact(input: VCRInteractionInput): Promise<CassetteInteractionV1>;
+  getProfile?(): VCRProfile;
   getFaultHistory?(): FaultEvent[];
   getScrubCollisions?(): ScrubCollisionEvent[];
   getFallbackMatches?(): FallbackMatchEvent[];
