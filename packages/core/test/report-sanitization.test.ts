@@ -44,6 +44,10 @@ const SENSITIVE_SUBSTRINGS = [
   "opaqueHeaderTokenValue123456",
 ];
 
+const majorMinor = process.versions.node.split(".").map(Number);
+const hasNodeSqlite =
+  majorMinor[0]! > 22 || (majorMinor[0] === 22 && majorMinor[1]! >= 5);
+
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
@@ -343,14 +347,14 @@ describe("ReportV1 sanitization before persistence and export sinks", () => {
 
     const dbPath = join(storageDirRaw, "evalvcr.db");
     const jsonPath = join(storageDirRaw, "history.json");
-    try {
+    if (hasNodeSqlite) {
       const sqlite = new SqliteStorage(dbPath);
       await sqlite.init();
       const loaded = await sqlite.getRun(rawReturned.runId);
       await sqlite.close();
       expect(loaded).not.toBeNull();
       assertNoSensitiveValues(JSON.stringify(loaded), "runEvals SQLite sink");
-    } catch {
+    } else {
       const disk = readFileSync(jsonPath, "utf8");
       assertNoSensitiveValues(disk, "runEvals JsonFile sink");
     }
@@ -366,14 +370,16 @@ describe("ReportV1 sanitization before persistence and export sinks", () => {
     expect(raw).toEqual(snapshot);
     assertNoSensitiveValues(readFileSync(jsonStore.filePath, "utf8"), "JsonFileStorage");
 
-    const sqliteStore = new SqliteStorage(join(dir, "evalvcr.db"));
-    await sqliteStore.init();
-    await sqliteStore.saveRun(raw);
-    expect(raw).toEqual(snapshot);
-    const sqliteLoaded = await sqliteStore.getRun(raw.runId);
-    await sqliteStore.close();
-    expect(sqliteLoaded).not.toBeNull();
-    assertNoSensitiveValues(JSON.stringify(sqliteLoaded), "SqliteStorage");
+    if (hasNodeSqlite) {
+      const sqliteStore = new SqliteStorage(join(dir, "evalvcr.db"));
+      await sqliteStore.init();
+      await sqliteStore.saveRun(raw);
+      expect(raw).toEqual(snapshot);
+      const sqliteLoaded = await sqliteStore.getRun(raw.runId);
+      await sqliteStore.close();
+      expect(sqliteLoaded).not.toBeNull();
+      assertNoSensitiveValues(JSON.stringify(sqliteLoaded), "SqliteStorage");
+    }
 
     const sarif = toSarif(raw);
     expect(raw).toEqual(snapshot);
