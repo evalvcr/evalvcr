@@ -10,6 +10,7 @@ import {
   scrubTextDetailed,
   scrubValue,
   scrubValueDetailed,
+  type ScrubOptions,
 } from "./scrub-core.js";
 import type {
   CassetteV1,
@@ -24,20 +25,23 @@ import type {
 
 export * from "./scrub-core.js";
 
-export function scrubCassetteDetailed(cassette: CassetteV1): {
+export function scrubCassetteDetailed(
+  cassette: CassetteV1,
+  options?: ScrubOptions
+): {
   cassette: CassetteV1;
   deltaRedacted: number;
 } {
   let totalRedacted = 0;
   const allRules: string[] = [];
 
-  const nameRes = scrubTextDetailed(cassette.name);
+  const nameRes = scrubTextDetailed(cassette.name, options);
   totalRedacted += nameRes.redactedCount;
   for (const r of nameRes.rulesApplied) recordRule(allRules, r);
 
   const metaRes =
     cassette.metadata !== undefined
-      ? scrubValueDetailed(cassette.metadata, "metadata")
+      ? scrubValueDetailed(cassette.metadata, "metadata", options)
       : undefined;
   if (metaRes) {
     totalRedacted += metaRes.redactedCount;
@@ -45,8 +49,8 @@ export function scrubCassetteDetailed(cassette: CassetteV1): {
   }
 
   const interactions = cassette.interactions.map((interaction) => {
-    const reqRes = scrubValueDetailed(interaction.request, "request");
-    const respRes = scrubValueDetailed(interaction.response, "response");
+    const reqRes = scrubValueDetailed(interaction.request, "request", options);
+    const respRes = scrubValueDetailed(interaction.response, "response", options);
     totalRedacted += reqRes.redactedCount + respRes.redactedCount;
     for (const r of [...reqRes.rulesApplied, ...respRes.rulesApplied]) {
       recordRule(allRules, r);
@@ -89,8 +93,11 @@ export function scrubCassetteDetailed(cassette: CassetteV1): {
   };
 }
 
-export function scrubCassette(cassette: CassetteV1): CassetteV1 {
-  return scrubCassetteDetailed(cassette).cassette;
+export function scrubCassette(
+  cassette: CassetteV1,
+  options?: ScrubOptions
+): CassetteV1 {
+  return scrubCassetteDetailed(cassette, options).cassette;
 }
 
 function scrubStringIfPresent(value: unknown): unknown {

@@ -21,7 +21,7 @@ The local MCP `stdio` server exposes four read-only tools (`evalvcr_inspect_cass
 - **Workspace confinement:** Every file read is strictly confined to the directory configured by `--root` (defaulting to the current working directory). Path traversal (`..`), null bytes, reserved OS device paths, and symlinks resolving outside `--root` are rejected.
 - **No disk mutations:** The MCP server never creates, modifies, or deletes files on disk.
 - **Data minimization:** Tools inspect only the specific cassette or report paths requested in each tool call and return concise summaries, verification diagnostics, scrub checks, or diff results. The server does not log conversations, prompt history, or tool payloads.
-- **Pre-output secret and PII scrubbing:** A deterministic 7-step ASCII scrubber redacts sensitive headers, PEM private keys, database and URL credentials, query/fragment secrets, Bearer/JWT/provider API tokens (including `\u00xx` escaped tokens), US SSNs, Luhn-validated payment cards, and email addresses across all tool responses and error messages before returning output.
+- **Pre-output secret and PII scrubbing:** A deterministic scrubber redacts sensitive headers and keys (including `pwd` and `matkhau` / `mat_khau` / `mat-khau` / `matKhau`), inline `Cookie:` / `Set-Cookie:` / `api_key:` / `x-api-key:` / `api-key:` / `password:` / `passwd:` / `pwd:` / `mat_khau:` / `mat-khau:` / `matkhau:` credentials in free text, PEM private keys, database and URL credentials, query/fragment secrets, Bearer/JWT/provider API tokens (including `\u00xx` escaped tokens), US SSNs, Luhn- and IIN-validated payment cards (dash-, space-, and dot-separated), and email addresses (including RFC 6531 Unicode local-parts) across all tool responses and error messages before returning output.
 
 ## Data Retention
 
@@ -35,12 +35,38 @@ The local MCP `stdio` server exposes four read-only tools (`evalvcr_inspect_cass
 | Sink / Boundary | Scrubbed? | Notes |
 | :--- | :--- | :--- |
 | **In-RAM scoring (`secretLeakGuard`, `piiLeakGuard`, etc.)** | Raw in RAM only | Evaluators see unredacted `input`, `output`, `expected`, and `traces` solely in memory so leak guards and functional scorers remain accurate; never written to disk unredacted. |
-| **Cassettes (`.evalvcr.json`)** | Yes (before write) | Recorded interactions pass through the 7-step scrubber (headers, PEM keys, DB/URL credentials, query secrets, Bearer/API tokens, SSNs, Luhn-valid cards, emails) before hitting disk. |
+| **Cassettes (`.evalvcr.json`)** | Yes (before write) | Recorded interactions pass through the deterministic scrubber (sensitive headers/keys including `pwd`/`matkhau`, inline `Cookie:`/`Set-Cookie:`/`api_key:`/`pwd:`/`mat_khau:` credentials, PEM keys, DB/URL credentials, query secrets, Bearer/API tokens, SSNs, dash-/space-/dot-separated Luhn+IIN cards, and ASCII/Unicode emails) before hitting disk. |
 | **`ReportV1` returned by `runEvals`** | Yes (default `sanitizeReport: true`) | `sanitizeReportForPersistence` deeply scrubs suite/case/trial inputs, outputs, expected values, cassette paths, columns, errors, drift, scorer metadata/findings, `failedGates`, traces, top-level findings, `notEvaluatedReason`, `runtime.branch`, and `runtime.gitSha` without mutating the caller object. |
 | **Storage (`JsonFileStorage`, `SqliteStorage`, `@evalvcr/storage-neon`)** | Yes (always, even if `sanitizeReport: false`) | All storage adapters call `sanitizeReportForPersistence` before persisting reports; `@evalvcr/storage-neon` also scrubs `branch` and `gitSha` SQL parameters before writing to Postgres. |
 | **JSON, Markdown, SARIF exports** | Yes | `toJson` sanitizes `ReportV1` by default (`sanitize: true`); `toSarif` and `toMarkdown` scrub finding fields, suite names, and remediations via `scrubText`. |
 | **JUnit XML export** | Via sanitized `ReportV1` (drift fields always scrubbed) | Inherits sanitization from default `runEvals` reports (`sanitizeReport: true`). Direct `toJunit` calls only scrub drift fields (`cassette`, `firstDiffPath`, `cassettePath`, parsed drift error text), so call `sanitizeReportForPersistence(report)` first if passing an unsanitized report (for example from `sanitizeReport: false`). |
 | **OTLP export (`--format otlp`, with or without `--include-content`)** | Yes | Raw request/response bodies and case/trial payloads are omitted unless `--include-content` is passed; when included, `scrubValue` runs before JSON serialization, and `traceSpan.attributes` are always scrubbed with `scrubValue` before emission. |
+
+### Regional Presets and Custom Rules
+
+Built-in regional rules are strictly opt-in so non-matching IDs and numbers are not over-redacted by default. Both TypeScript and Python accept optional rule settings on `scrubText*`, `scrubValue*`, and `scrubCassette*` (Python: `scrub_text*`, `scrub_value*`, `scrub_cassette*`):
+
+- **`vi-VN` preset (`presets: ["vi-VN"]` / `presets=("vi-VN",)`):** Adds Vietnamese mobile phone (`vi-vn-phone`, including `0...`, `+84...`, and grouped `84 ...` forms) and 12-digit citizen ID (`vi-vn-cccd`) redaction mapped to `[REDACTED:PII]`. Inspect the rules with `getScrubPresetRules("vi-VN")` (Python: `get_scrub_preset_rules("vi-VN")`).
+- **Custom rules (`customRules` / `custom_rules`):** Pass `{ id, pattern, replacement? }` (`ScrubRule`) entries to redact domain-specific identifiers or proprietary token prefixes. Missing `g` flags in TypeScript are cloned safely, zero-length matches stop immediately, and omitted `replacement` defaults to `[REDACTED:SECRET]`.
+
+```ts
+import { scrubText } from "evalvcr/scrub";
+
+const safe = scrubText("sdt 0987 654 321 tok=acmecorp_123456", {
+  presets: ["vi-VN"],
+  customRules: [{ id: "acme-token", pattern: /acmecorp_[0-9]+/g }],
+});
+```
+
+```python
+from evalvcr import ScrubRule, scrub_text
+
+safe = scrub_text(
+    "sdt 0987 654 321 tok=acmecorp_123456",
+    presets=("vi-VN",),
+    custom_rules=(ScrubRule(id="acme-token", pattern=r"acmecorp_[0-9]+"),),
+)
+```
 
 ### Coverage Limits
 
