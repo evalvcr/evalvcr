@@ -27,17 +27,60 @@ import type {
 } from "./types";
 
 function findSensitivePathSegment(path: string): string | undefined {
-  for (const segment of path.split(".")) {
-    const base = segment.replace(/\[[^\]]*\]/g, "");
-    if (base && isSensitiveFieldKey(base)) {
-      return base;
+  const len = path.length;
+  const lastCloseBracket = path.lastIndexOf("]");
+  let noMoreDoubleQuote = false;
+  let noMoreSingleQuote = false;
+  let i = 0;
+
+  while (i < len) {
+    const ch = path[i];
+    if (ch === ".") {
+      i += 1;
+      continue;
     }
-    for (const match of segment.matchAll(/\[["']([^"']+)["']\]/g)) {
-      const key = match[1];
-      if (key && isSensitiveFieldKey(key)) {
-        return key;
+    if (ch === "[") {
+      if (i >= lastCloseBracket) {
+        i += 1;
+        continue;
       }
+      const next = path[i + 1];
+      if (next === '"' || next === "'") {
+        const quoteMissing = next === '"' ? noMoreDoubleQuote : noMoreSingleQuote;
+        if (!quoteMissing) {
+          const closeQuote = path.indexOf(next, i + 2);
+          if (closeQuote === -1) {
+            if (next === '"') {
+              noMoreDoubleQuote = true;
+            } else {
+              noMoreSingleQuote = true;
+            }
+          } else if (path[closeQuote + 1] === "]") {
+            const key = path.slice(i + 2, closeQuote);
+            if (key && isSensitiveFieldKey(key)) {
+              return key;
+            }
+            i = closeQuote + 2;
+            continue;
+          }
+        }
+        i += 1;
+        continue;
+      }
+      const closeBracket = path.indexOf("]", i + 1);
+      i = closeBracket === -1 ? i + 1 : closeBracket + 1;
+      continue;
     }
+
+    let end = i;
+    while (end < len && path[end] !== "." && path[end] !== "[") {
+      end += 1;
+    }
+    const seg = path.slice(i, end);
+    if (seg && isSensitiveFieldKey(seg)) {
+      return seg;
+    }
+    i = end;
   }
   return undefined;
 }

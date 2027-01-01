@@ -577,4 +577,36 @@ describe("EV-03 & WEB-F04: DOM clipboard, download, and opt-in raw unredacted ex
     expect(timelineToast).not.toContain("alice");
     expect(timelineToast).not.toContain("live1234567890abcdef1234");
   });
+
+  it("keeps copy-jcs valid JSON when body contains informational Cookie text and query target, while redacting secrets", async () => {
+    const root = mount("/");
+    const cassette = structuredClone(SAMPLE_CASSETTE_MCP_LLM);
+    cassette.scrubbing = { enabled: false, redactedCount: 0, rulesApplied: [] };
+    const first = cassette.interactions[0]!;
+    first.request.target = "https://example.test/?q=safe";
+    first.request.headers = {
+      authorization: `Bearer ${SYNTH_API_KEY}`,
+    };
+    first.request.body = {
+      note: "Cookie: informational",
+      password: SYNTH_PASSWORD,
+      contact: SYNTH_EMAIL,
+    };
+
+    pasteAndLoad(root, cassette);
+    click(root, '[data-action="copy-jcs"]');
+    await flush();
+
+    const jcsText = clipboardWrites.at(-1) ?? "";
+    expect(() => JSON.parse(jcsText)).not.toThrow();
+    const parsed = JSON.parse(jcsText) as {
+      target: string;
+      body: { note: string; password: string; contact: string };
+    };
+    expect(parsed.target).toBe("https://example.test/?q=safe");
+    expect(parsed.body.note).toBe("Cookie: informational");
+    expect(parsed.body.password).toBe(REDACTED_SECRET);
+    expect(parsed.body.contact).toBe(REDACTED_PII);
+    assertNoRawSecrets(jcsText, "copy-jcs valid JSON");
+  });
 });

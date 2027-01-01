@@ -886,17 +886,71 @@ describe("Markdown, timeline, and diff export redaction (EV-03 & EV-24)", () => 
               expected: "opaqueHeaderKeyOld",
               actual: "opaqueHeaderKeyNew",
             },
+            {
+              path: "request.headers['password'][0].value",
+              expected: "opaqueSingleQuoteOld",
+              actual: "opaqueSingleQuoteNew",
+            },
           ],
         },
       ],
     };
     const bracketMd = serializeDriftExportMarkdown({ kind: "diff", diff: bracketDiff, label: "Bracket" });
     const bracketJson = serializeDriftExportJson({ kind: "diff", diff: bracketDiff, label: "Bracket" });
-    expect(bracketMd).not.toContain("opaqueHeaderKeyOld");
-    expect(bracketMd).not.toContain("opaqueHeaderKeyNew");
-    expect(bracketJson).not.toContain("opaqueHeaderKeyOld");
-    expect(bracketJson).not.toContain("opaqueHeaderKeyNew");
+    for (const val of [
+      "opaqueHeaderKeyOld",
+      "opaqueHeaderKeyNew",
+      "opaqueSingleQuoteOld",
+      "opaqueSingleQuoteNew",
+    ]) {
+      expect(bracketMd).not.toContain(val);
+      expect(bracketJson).not.toContain(val);
+    }
     expect(bracketJson).toContain(REDACTED_SECRET);
+
+    // Pathological unmatched '[' input completes in linear time (<200ms) and still redacts trailing sensitive segments
+    const adversarialDiff: EvalVcrDiffV1 = {
+      ...bracketDiff,
+      summary: { ...bracketDiff.summary, totalDiffs: 3 },
+      entries: [
+        {
+          seq: 0,
+          status: "drifted",
+          diffs: [
+            {
+              path: "[".repeat(20_000),
+              expected: "safeOld",
+              actual: "safeNew",
+            },
+            {
+              path: `${"[".repeat(20_000)}.password`,
+              expected: "opaqueAfterBracketsOld",
+              actual: "opaqueAfterBracketsNew",
+            },
+            {
+              path: '["unclosed[\'unclosed.secret[0]',
+              expected: "opaqueMalformedOld",
+              actual: "opaqueMalformedNew",
+            },
+          ],
+        },
+      ],
+    };
+    const startMs = performance.now();
+    const advJson = serializeDriftExportJson({ kind: "diff", diff: adversarialDiff, label: "Adv" });
+    const advMd = serializeDriftExportMarkdown({ kind: "diff", diff: adversarialDiff, label: "Adv" });
+    const elapsedMs = performance.now() - startMs;
+    expect(elapsedMs).toBeLessThan(200);
+    for (const val of [
+      "opaqueAfterBracketsOld",
+      "opaqueAfterBracketsNew",
+      "opaqueMalformedOld",
+      "opaqueMalformedNew",
+    ]) {
+      expect(advJson).not.toContain(val);
+      expect(advMd).not.toContain(val);
+    }
+    expect(advJson).toContain("safeOld");
   });
 });
 

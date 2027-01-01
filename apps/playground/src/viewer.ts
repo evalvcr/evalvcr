@@ -4222,10 +4222,7 @@ export function mountPlayground(root: HTMLElement): void {
                 ? redactExportText(sel.detail.fingerprint, redactOpts)
                 : state.exportRawUnredacted
                   ? fingerprintEnvelope(sel.detail)
-                  : redactExportText(
-                      fingerprintEnvelope(redactExportValue(sel.detail, redactOpts)),
-                      redactOpts
-                    );
+                  : fingerprintEnvelope(redactExportValue(sel.detail, redactOpts));
             void copyText(
               text,
               action === "copy-fingerprint" ? "SHA-256" : "JCS envelope",
