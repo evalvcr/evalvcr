@@ -4,8 +4,23 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic 7-step ASCII scrubber + cassette scrubbing
 
 import { computeFingerprintFromScrubbed } from "./schemas.js";
-import { recordRule, scrubTextDetailed, scrubValueDetailed } from "./scrub-core.js";
-import type { CassetteV1 } from "./types.js";
+import {
+  recordRule,
+  scrubText,
+  scrubTextDetailed,
+  scrubValue,
+  scrubValueDetailed,
+} from "./scrub-core.js";
+import type {
+  CassetteV1,
+  ReportCaseV1,
+  ReportSuiteV1,
+  ReportTrialV1,
+  ReportV1,
+  ScorerResultV1,
+  SecurityFindingV1,
+  TraceSpanV1,
+} from "./types.js";
 
 export * from "./scrub-core.js";
 
@@ -76,4 +91,224 @@ export function scrubCassetteDetailed(cassette: CassetteV1): {
 
 export function scrubCassette(cassette: CassetteV1): CassetteV1 {
   return scrubCassetteDetailed(cassette).cassette;
+}
+
+function scrubStringIfPresent(value: unknown): unknown {
+  return typeof value === "string" ? scrubText(value) : value;
+}
+
+function sanitizeFindingForPersistence(
+  finding: SecurityFindingV1
+): SecurityFindingV1 {
+  if (!finding || typeof finding !== "object") {
+    return finding;
+  }
+  return {
+    ...finding,
+    ...(finding.ruleId !== undefined
+      ? { ruleId: scrubStringIfPresent(finding.ruleId) as string }
+      : {}),
+    ...(finding.message !== undefined
+      ? { message: scrubStringIfPresent(finding.message) as string }
+      : {}),
+    ...(finding.remediation !== undefined
+      ? { remediation: scrubStringIfPresent(finding.remediation) as string }
+      : {}),
+    ...(finding.file !== undefined
+      ? { file: scrubStringIfPresent(finding.file) as string }
+      : {}),
+    ...(finding.suite !== undefined
+      ? { suite: scrubStringIfPresent(finding.suite) as string }
+      : {}),
+    ...(finding.caseName !== undefined
+      ? { caseName: scrubStringIfPresent(finding.caseName) as string }
+      : {}),
+    ...(finding.evidence !== undefined
+      ? { evidence: scrubStringIfPresent(finding.evidence) as string }
+      : {}),
+  };
+}
+
+function sanitizeScorerResultForPersistence(
+  scorer: ScorerResultV1
+): ScorerResultV1 {
+  if (!scorer || typeof scorer !== "object") {
+    return scorer;
+  }
+  return {
+    ...scorer,
+    ...(scorer.name !== undefined
+      ? { name: scrubStringIfPresent(scorer.name) as string }
+      : {}),
+    ...(scorer.metadata !== undefined
+      ? { metadata: scrubValue(scorer.metadata) as Record<string, unknown> }
+      : {}),
+    ...(Array.isArray(scorer.findings)
+      ? { findings: scorer.findings.map(sanitizeFindingForPersistence) }
+      : {}),
+  };
+}
+
+function sanitizeTraceSpanForPersistence(span: TraceSpanV1): TraceSpanV1 {
+  if (!span || typeof span !== "object") {
+    return span;
+  }
+  return {
+    ...span,
+    ...(span.name !== undefined
+      ? { name: scrubStringIfPresent(span.name) as string }
+      : {}),
+    ...(span.attributes !== undefined
+      ? { attributes: scrubValue(span.attributes) as Record<string, unknown> }
+      : {}),
+  };
+}
+
+function sanitizeTrialForPersistence(trial: ReportTrialV1): ReportTrialV1 {
+  if (!trial || typeof trial !== "object") {
+    return trial;
+  }
+  return {
+    ...trial,
+    ...(trial.output !== undefined ? { output: scrubValue(trial.output) } : {}),
+    ...(trial.error !== undefined
+      ? { error: scrubStringIfPresent(trial.error) as string }
+      : {}),
+    ...(trial.drift !== undefined && trial.drift !== null
+      ? {
+          drift: {
+            ...trial.drift,
+            ...(trial.drift.cassette !== undefined
+              ? { cassette: scrubStringIfPresent(trial.drift.cassette) as string }
+              : {}),
+            ...(trial.drift.firstDiffPath !== undefined
+              ? {
+                  firstDiffPath: scrubStringIfPresent(
+                    trial.drift.firstDiffPath
+                  ) as string,
+                }
+              : {}),
+          },
+        }
+      : {}),
+    ...(Array.isArray(trial.failedGates)
+      ? {
+          failedGates: trial.failedGates.map(
+            (gate) => scrubStringIfPresent(gate) as string
+          ),
+        }
+      : {}),
+    ...(Array.isArray(trial.scores)
+      ? { scores: trial.scores.map(sanitizeScorerResultForPersistence) }
+      : {}),
+    ...(Array.isArray(trial.traces)
+      ? { traces: trial.traces.map(sanitizeTraceSpanForPersistence) }
+      : {}),
+    ...(trial.usage !== undefined && trial.usage !== null
+      ? { usage: { ...trial.usage } }
+      : {}),
+  };
+}
+
+function sanitizeCaseForPersistence(tc: ReportCaseV1): ReportCaseV1 {
+  if (!tc || typeof tc !== "object") {
+    return tc;
+  }
+  return {
+    ...tc,
+    ...(tc.id !== undefined ? { id: scrubStringIfPresent(tc.id) as string } : {}),
+    ...(tc.name !== undefined
+      ? { name: scrubStringIfPresent(tc.name) as string }
+      : {}),
+    ...(tc.input !== undefined ? { input: scrubValue(tc.input) } : {}),
+    ...(tc.expected !== undefined ? { expected: scrubValue(tc.expected) } : {}),
+    ...(tc.output !== undefined ? { output: scrubValue(tc.output) } : {}),
+    ...(tc.cassettePath !== undefined
+      ? { cassettePath: scrubStringIfPresent(tc.cassettePath) as string }
+      : {}),
+    ...(Array.isArray(tc.columns)
+      ? {
+          columns: tc.columns.map((col) =>
+            col && typeof col === "object"
+              ? {
+                  ...col,
+                  ...(col.label !== undefined
+                    ? { label: scrubStringIfPresent(col.label) as string }
+                    : {}),
+                  ...(col.value !== undefined
+                    ? { value: scrubValue(col.value) }
+                    : {}),
+                }
+              : col
+          ),
+        }
+      : {}),
+    ...(Array.isArray(tc.trials)
+      ? { trials: tc.trials.map(sanitizeTrialForPersistence) }
+      : {}),
+  };
+}
+
+function sanitizeSuiteForPersistence(suite: ReportSuiteV1): ReportSuiteV1 {
+  if (!suite || typeof suite !== "object") {
+    return suite;
+  }
+  return {
+    ...suite,
+    ...(suite.id !== undefined
+      ? { id: scrubStringIfPresent(suite.id) as string }
+      : {}),
+    ...(suite.name !== undefined
+      ? { name: scrubStringIfPresent(suite.name) as string }
+      : {}),
+    ...(suite.file !== undefined
+      ? { file: scrubStringIfPresent(suite.file) as string }
+      : {}),
+    ...(Array.isArray(suite.cases)
+      ? { cases: suite.cases.map(sanitizeCaseForPersistence) }
+      : {}),
+  };
+}
+
+export function sanitizeReportForPersistence(report: ReportV1): ReportV1 {
+  return {
+    ...report,
+    ...(report.runtime && typeof report.runtime === "object"
+      ? {
+          runtime: {
+            ...report.runtime,
+            ...(report.runtime.branch !== undefined
+              ? { branch: scrubStringIfPresent(report.runtime.branch) as string }
+              : {}),
+            ...(report.runtime.gitSha !== undefined
+              ? { gitSha: scrubStringIfPresent(report.runtime.gitSha) as string }
+              : {}),
+          },
+        }
+      : {}),
+    ...(report.notEvaluatedReason !== undefined
+      ? {
+          notEvaluatedReason: scrubStringIfPresent(
+            report.notEvaluatedReason
+          ) as string,
+        }
+      : {}),
+    ...(report.summary && typeof report.summary === "object"
+      ? {
+          summary: {
+            ...report.summary,
+            ...(report.summary.findingsBySeverity &&
+            typeof report.summary.findingsBySeverity === "object"
+              ? { findingsBySeverity: { ...report.summary.findingsBySeverity } }
+              : {}),
+          },
+        }
+      : {}),
+    ...(Array.isArray(report.suites)
+      ? { suites: report.suites.map(sanitizeSuiteForPersistence) }
+      : {}),
+    ...(Array.isArray(report.findings)
+      ? { findings: report.findings.map(sanitizeFindingForPersistence) }
+      : {}),
+  };
 }

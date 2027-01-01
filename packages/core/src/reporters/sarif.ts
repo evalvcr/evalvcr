@@ -253,17 +253,19 @@ export function toSarif(
 
   for (const finding of report.findings) {
     const level = mapSeverityToSarifLevel(finding.severity);
-    const existing = rulesMap.get(finding.ruleId);
+    const cleanRuleId = scrubText(finding.ruleId);
+    const cleanRemediation =
+      typeof finding.remediation === "string" && finding.remediation.trim().length > 0
+        ? scrubText(finding.remediation)
+        : stableRuleText(cleanRuleId);
+    const existing = rulesMap.get(cleanRuleId);
     if (!existing || severityRank(level) > severityRank(existing.defaultConfiguration.level)) {
-      rulesMap.set(finding.ruleId, {
-        id: finding.ruleId,
-        name: finding.ruleId,
-        shortDescription: { text: stableRuleText(finding.ruleId) },
+      rulesMap.set(cleanRuleId, {
+        id: cleanRuleId,
+        name: cleanRuleId,
+        shortDescription: { text: stableRuleText(cleanRuleId) },
         help: {
-          text:
-            typeof finding.remediation === "string" && finding.remediation.trim().length > 0
-              ? finding.remediation
-              : stableRuleText(finding.ruleId),
+          text: cleanRemediation,
         },
         defaultConfiguration: { level },
         properties: {
@@ -276,17 +278,27 @@ export function toSarif(
 
   const results: SarifResult[] = report.findings.map((finding) => {
     const level = mapSeverityToSarifLevel(finding.severity);
-    const uri = normalizeSarifUri(finding.file);
-    const textParts = [finding.message];
-    if (finding.evidence) {
-      textParts.push(`Evidence: ${finding.evidence}`);
+    const cleanRuleId = scrubText(finding.ruleId);
+    const cleanFile = typeof finding.file === "string" ? scrubText(finding.file) : undefined;
+    const cleanMessage = scrubText(finding.message);
+    const cleanEvidence = finding.evidence ? scrubText(finding.evidence) : undefined;
+    const cleanRemediation =
+      typeof finding.remediation === "string" && finding.remediation.trim().length > 0
+        ? scrubText(finding.remediation)
+        : undefined;
+    const cleanSuite = finding.suite ? scrubText(finding.suite) : undefined;
+    const cleanCaseName = finding.caseName ? scrubText(finding.caseName) : undefined;
+    const uri = normalizeSarifUri(cleanFile);
+    const textParts = [cleanMessage];
+    if (cleanEvidence) {
+      textParts.push(`Evidence: ${cleanEvidence}`);
     }
-    if (typeof finding.remediation === "string" && finding.remediation.trim().length > 0) {
-      textParts.push(`Remediation: ${finding.remediation}`);
+    if (cleanRemediation) {
+      textParts.push(`Remediation: ${cleanRemediation}`);
     }
 
     return {
-      ruleId: finding.ruleId,
+      ruleId: cleanRuleId,
       level,
       message: { text: textParts.join(" | ") },
       locations: [
@@ -301,18 +313,18 @@ export function toSarif(
       ],
       partialFingerprints: {
         primaryLocationLineHash: primaryLocationLineHash(
-          finding.ruleId,
+          cleanRuleId,
           uri,
-          finding.suite ?? "",
-          finding.caseName ?? "",
-          finding.message
+          cleanSuite ?? "",
+          cleanCaseName ?? "",
+          cleanMessage
         ),
       },
-      ...(finding.suite || finding.caseName
+      ...(cleanSuite || cleanCaseName
         ? {
             properties: {
-              ...(finding.suite ? { suite: finding.suite } : {}),
-              ...(finding.caseName ? { caseName: finding.caseName } : {}),
+              ...(cleanSuite ? { suite: cleanSuite } : {}),
+              ...(cleanCaseName ? { caseName: cleanCaseName } : {}),
             },
           }
         : {}),

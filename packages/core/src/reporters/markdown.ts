@@ -3,6 +3,7 @@
 // packages/core/src/reporters/markdown.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | Markdown PR summary formatter
 
+import { scrubText } from "../scrub.js";
 import type { ReportV1 } from "../types.js";
 
 function escapeCell(value: string): string {
@@ -75,7 +76,7 @@ export function toMarkdown(report: ReportV1): string {
       const passedCases = suite.cases.filter((c) => c.passed).length;
       const badge = suite.passed ? "PASS" : "FAIL";
       lines.push(
-        `| ${escapeCell(suite.name)} | ${passedCases}/${suite.cases.length} | ${(suite.averageScore * 100).toFixed(1)}% | ${badge} | ${suite.durationMs}ms |`
+        `| ${escapeCell(scrubText(suite.name))} | ${passedCases}/${suite.cases.length} | ${(suite.averageScore * 100).toFixed(1)}% | ${badge} | ${suite.durationMs}ms |`
       );
     }
     lines.push("");
@@ -88,7 +89,7 @@ export function toMarkdown(report: ReportV1): string {
     lines.push("| :--- | :--- | :--- | :--- |");
     for (const f of report.findings) {
       lines.push(
-        `| ${formatInlineCode(String(f.severity), true)} | ${formatInlineCode(String(f.ruleId), true)} | ${escapeCell(f.message)} | ${escapeCell(f.remediation)} |`
+        `| ${formatInlineCode(scrubText(String(f.severity)), true)} | ${formatInlineCode(scrubText(String(f.ruleId)), true)} | ${escapeCell(scrubText(f.message))} | ${escapeCell(scrubText(f.remediation))} |`
       );
     }
     lines.push("");

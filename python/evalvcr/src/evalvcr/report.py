@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 from evalvcr._version import __version__
 
-from evalvcr.scrub import scrub_text
+from evalvcr.scrub import sanitize_report_for_persistence, scrub_text
 
 SARIF_SCHEMA_URL = (
     "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json"
@@ -292,17 +292,21 @@ def to_sarif(
     results: list[dict[str, Any]] = []
 
     for finding in report.get("findings", []):
-        rule_id = str(finding.get("ruleId", "evalvcr/finding"))
-        severity = str(finding.get("severity", "warning"))
+        rule_id = scrub_text(str(finding.get("ruleId", "evalvcr/finding")))
+        severity = scrub_text(str(finding.get("severity", "warning")))
         level = _map_sarif_level(severity)
+        clean_remediation = (
+            scrub_text(str(finding["remediation"])).strip()
+            if finding.get("remediation")
+            else ""
+        )
 
         if rule_id not in rules_by_id:
-            rem = str(finding.get("remediation") or "").strip()
             rules_by_id[rule_id] = {
                 "id": rule_id,
                 "name": rule_id,
                 "shortDescription": {"text": _stable_rule_text(rule_id)},
-                "help": {"text": rem if rem else _stable_rule_text(rule_id)},
+                "help": {"text": clean_remediation if clean_remediation else _stable_rule_text(rule_id)},
                 "defaultConfiguration": {"level": level},
                 "properties": {
                     "tags": ["security"],
@@ -311,19 +315,21 @@ def to_sarif(
             }
 
         elif {"note": 0, "warning": 1, "error": 2}[level] > {"note": 0, "warning": 1, "error": 2}[rules_by_id[rule_id]["defaultConfiguration"]["level"]]:
-            rem = str(finding.get("remediation") or "").strip()
             rules_by_id[rule_id]["defaultConfiguration"]["level"] = level
             rules_by_id[rule_id]["properties"]["security-severity"] = _sarif_security_severity(severity)
-            rules_by_id[rule_id]["help"]["text"] = rem if rem else _stable_rule_text(rule_id)
+            rules_by_id[rule_id]["help"]["text"] = clean_remediation if clean_remediation else _stable_rule_text(rule_id)
 
-        raw_file = finding.get("file")
+        raw_file = scrub_text(finding["file"]) if isinstance(finding.get("file"), str) else finding.get("file")
         uri = _sarif_artifact_uri(raw_file)
-        raw_message = str(finding.get("message") or "Finding detected")
+        raw_message = scrub_text(str(finding.get("message") or "Finding detected"))
+        clean_evidence = scrub_text(str(finding["evidence"])) if finding.get("evidence") else ""
+        clean_suite = scrub_text(str(finding.get("suite") or ""))
+        clean_case = scrub_text(str(finding.get("caseName") or ""))
         text_parts = [raw_message]
-        if finding.get("evidence"):
-            text_parts.append(f"Evidence: {finding['evidence']}")
-        if finding.get("remediation"):
-            text_parts.append(f"Remediation: {finding['remediation']}")
+        if clean_evidence:
+            text_parts.append(f"Evidence: {clean_evidence}")
+        if clean_remediation:
+            text_parts.append(f"Remediation: {clean_remediation}")
         msg_text = " | ".join(text_parts)
 
         results.append(
@@ -343,18 +349,18 @@ def to_sarif(
                     "primaryLocationLineHash": _primary_location_line_hash(
                         rule_id,
                         uri,
-                        str(finding.get("suite") or ""),
-                        str(finding.get("caseName") or ""),
+                        clean_suite,
+                        clean_case,
                         raw_message,
                     )
                 },
             }
         )
         props: dict[str, str] = {}
-        if finding.get("suite"):
-            props["suite"] = str(finding["suite"])
-        if finding.get("caseName"):
-            props["caseName"] = str(finding["caseName"])
+        if clean_suite:
+            props["suite"] = clean_suite
+        if clean_case:
+            props["caseName"] = clean_case
         if props:
             results[-1]["properties"] = props
 
@@ -569,7 +575,7 @@ def to_markdown(report: dict[str, Any]) -> str:
     for suite in report.get("suites", []):
         passed_mark = "PASS" if suite.get("passed") else "FAIL"
         lines.append(
-            f"| {_escape_md_cell(suite.get('name', ''))} | {passed_mark} | "
+            f"| {_escape_md_cell(scrub_text(str(suite.get('name', ''))))} | {passed_mark} | "
             f"{suite.get('averageScore', 0)} | {len(suite.get('cases', []))} | "
             f"{suite.get('durationMs', 0)} |"
         )
@@ -579,8 +585,8 @@ def to_markdown(report: dict[str, Any]) -> str:
         lines.extend(["", "### Findings", ""])
         for f in findings:
             lines.append(
-                f"- **[{_escape_md_cell(str(f.get('severity', 'info')).upper())}] `{_escape_md_cell(f.get('ruleId', ''))}`**: "
-                f"{_escape_md_cell(f.get('message', ''))} — _{_escape_md_cell(f.get('remediation', ''))}_"
+                f"- **[{_escape_md_cell(scrub_text(str(f.get('severity', 'info'))).upper())}] `{_escape_md_cell(scrub_text(str(f.get('ruleId', ''))))}`**: "
+                f"{_escape_md_cell(scrub_text(str(f.get('message', ''))))} — _{_escape_md_cell(scrub_text(str(f.get('remediation', ''))))}_"
             )
 
     return "\n".join(lines) + "\n"
@@ -683,8 +689,13 @@ def format_pretty(report_or_cassette: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def to_json_pretty(data: dict[str, Any]) -> str:
-    return json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+def to_json_pretty(data: dict[str, Any], *, sanitize: bool = True) -> str:
+    payload = (
+        sanitize_report_for_persistence(data)
+        if sanitize and isinstance(data, dict) and data.get("schemaVersion") == "evalvcr.report.v1"
+        else data
+    )
+    return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 # --- JUnit XML ---------------------------------------------------------------

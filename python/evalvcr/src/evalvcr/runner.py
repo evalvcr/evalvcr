@@ -34,7 +34,7 @@ from evalvcr.faults import (
 from evalvcr.normalizers import RequestNormalizer
 from evalvcr.report import build_report
 from evalvcr.scorers import Scorer, ScorerInput
-from evalvcr.scrub import scrub_text
+from evalvcr.scrub import sanitize_report_for_persistence, scrub_text
 
 _active_traces_var: contextvars.ContextVar[list[dict[str, Any]] | None] = (
     contextvars.ContextVar("evalvcr_active_traces", default=None)
@@ -625,6 +625,7 @@ def run_evals(
     profile: str = "standard",
     require_all_scorers: bool = False,
     allow_empty: bool | None = None,
+    sanitize_report: bool = True,
 ) -> dict[str, Any]:
     if profile not in ("standard", "strict"):
         raise ValueError(f'Invalid eval profile "{profile}". Expected standard|strict.')
@@ -880,7 +881,7 @@ def run_evals(
     elif has_not_evaluated_failure:
         not_evaluated_reason = f"NOT_EVALUATED: one or more suites/trials ran with 0 cases or 0 scorers {policy_label}"
 
-    return build_report(
+    report = build_report(
         suites=report_suites,
         mode=mode,
         threshold=effective_global_threshold,
@@ -897,3 +898,4 @@ def run_evals(
         extra_findings=extra_findings or None,
         has_not_evaluated_failure=has_not_evaluated_failure,
     )
+    return sanitize_report_for_persistence(report) if sanitize_report else report

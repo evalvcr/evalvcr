@@ -21,7 +21,7 @@ import {
   validateFaultRules,
   type FaultEvent,
 } from "./faults.js";
-import { scrubText } from "./scrub.js";
+import { sanitizeReportForPersistence, scrubText } from "./scrub.js";
 import { createLocalStorage } from "./storage/index.js";
 import type {
   CassetteInteractionUsageV1,
@@ -534,6 +534,7 @@ export interface RunEvalsOptions {
   storageDir?: string;
   persist?: boolean;
   noPersist?: boolean;
+  sanitizeReport?: boolean;
   filter?: string;
   signal?: AbortSignal;
 }
@@ -1304,16 +1305,19 @@ export async function runEvals(
     findings: allFindings,
   };
 
+  const sanitize = options.sanitizeReport !== false;
+  const sanitizedReport =
+    persist || sanitize ? sanitizeReportForPersistence(report) : report;
   if (persist) {
     const storage = await createLocalStorage(options.storageDir ?? ".evalvcr");
     try {
-      await storage.saveRun(report);
+      await storage.saveRun(sanitizedReport);
     } finally {
       await storage.close();
     }
   }
 
-  return report;
+  return sanitize ? sanitizedReport : report;
 }
 
 export interface WatchHandle {

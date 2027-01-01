@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from evalvcr._version import __version__
-from evalvcr.scrub import scrub_text
+from evalvcr.scrub import scrub_text, scrub_value
 
 _SPAN_KIND_INTERNAL = 1
 _SPAN_KIND_CLIENT = 3
@@ -228,9 +228,9 @@ def _interaction_to_span(
 
     if include_content:
         if req.get("body") is not None:
-            attrs.append(_str_attr("evalvcr.request.body", _json_compact(req["body"])))
+            attrs.append(_str_attr("evalvcr.request.body", _json_compact(scrub_value(req["body"]))))
         if resp.get("body") is not None:
-            attrs.append(_str_attr("evalvcr.response.body", _json_compact(resp["body"])))
+            attrs.append(_str_attr("evalvcr.response.body", _json_compact(scrub_value(resp["body"]))))
         elif isinstance((resp.get("sdk") or {}).get("text"), str):
             attrs.append(_str_attr("evalvcr.response.text", resp["sdk"]["text"]))
 
@@ -449,7 +449,7 @@ def report_to_otlp(
             if case.get("cassettePath"):
                 case_attrs.append(_str_attr("evalvcr.cassette_path", str(case["cassettePath"])))
             if include_content and case.get("input") is not None:
-                case_attrs.append(_str_attr("evalvcr.case.input", _json_compact(case["input"])))
+                case_attrs.append(_str_attr("evalvcr.case.input", _json_compact(scrub_value(case["input"]))))
 
             spans.append({
                 "traceId": trace_id,
@@ -489,7 +489,7 @@ def report_to_otlp(
                     if drift.get("firstDiffPath"):
                         trial_attrs.append(_str_attr("evalvcr.drift.first_diff_path", str(drift["firstDiffPath"])))
                 if include_content and trial.get("output") is not None:
-                    trial_attrs.append(_str_attr("evalvcr.trial.output", _json_compact(trial["output"])))
+                    trial_attrs.append(_str_attr("evalvcr.trial.output", _json_compact(scrub_value(trial["output"]))))
 
                 t_status: dict[str, Any]
                 if trial.get("error"):
@@ -533,10 +533,12 @@ def report_to_otlp(
                         c_end_ns_str = "0"
 
                     child_attrs = [_str_attr("evalvcr.trace.kind", str(t_span.get("kind", "")))]
-                    for k, v in (t_span.get("attributes") or {}).items():
-                        converted = _attr_from_unknown(str(k), v)
-                        if converted is not None:
-                            child_attrs.append(converted)
+                    scrubbed_attrs = scrub_value(t_span.get("attributes") or {})
+                    if isinstance(scrubbed_attrs, dict):
+                        for k, v in scrubbed_attrs.items():
+                            converted = _attr_from_unknown(str(k), v)
+                            if converted is not None:
+                                child_attrs.append(converted)
 
                     spans.append({
                         "traceId": trace_id,
