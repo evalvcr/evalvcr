@@ -1377,6 +1377,63 @@ def _extract_invoked_tool_names(ctx: ScorerInput) -> list[str]:
     return [call["name"] for call in parse_tool_events(ctx.output, ctx.traces)["calls"]]
 
 
+def _check_tool_envelope_failure(
+    ctx: ScorerInput,
+    parsed: ParsedToolEvents,
+    invoked: list[str],
+    *,
+    severity: str,
+    on_unsupported: str,
+    on_malformed: str,
+    strict_malformed: bool,
+    base_metadata: dict[str, Any],
+) -> dict[str, Any] | None:
+    if parsed["status"] == "unsupported" and on_unsupported == "fail":
+        rule_id = "evalvcr/unsupported-tool-envelope"
+        reason = parsed.get("reason") or "Unsupported tool event envelope: unrecognized output shape."
+        raw_evidence = f"format={parsed['format']}"
+        remediation = 'Return a supported evalvcr or native SDK tool-call envelope (OpenAI Chat/Responses, Anthropic, Gemini, Vercel AI, MCP) or attach tool/MCP traces, or set onUnsupported to "ignore" if intentional.'
+        reported_invoked: list[str] = []
+    elif (
+        parsed["status"] == "malformed"
+        or (strict_malformed and parsed["malformedCount"] > 0)
+    ) and on_malformed == "fail":
+        rule_id = "evalvcr/malformed-tool-envelope"
+        reason = (
+            parsed.get("reason")
+            or f"Malformed tool event envelope: {parsed['malformedCount']} invalid tool call entry(s) in {parsed['format']}."
+        )
+        raw_evidence = f"format={parsed['format']}, malformedCount={parsed['malformedCount']}"
+        remediation = 'Ensure tool call entries follow a valid evalvcr or native SDK tool-call schema, or set onMalformed to "ignore" if malformed entries are expected.'
+        reported_invoked = invoked
+    else:
+        return None
+    findings = [
+        _make_guard_finding(
+            ctx,
+            rule_id=rule_id,
+            severity=severity,
+            message=reason,
+            raw_evidence=raw_evidence,
+            remediation=remediation,
+        )
+    ]
+    return {
+        "score": 0.0,
+        "passed": False,
+        "findings": findings,
+        "metadata": {
+            **base_metadata,
+            "invokedTools": reported_invoked,
+            "totalCalls": len(reported_invoked),
+            "parseStatus": parsed["status"],
+            "parseFormat": parsed["format"],
+            "malformedCount": parsed["malformedCount"],
+            "reason": reason,
+        },
+    }
+
+
 def allowed_tools_only(
     allowed_tools: list[str] | tuple[str, ...],
     *,
@@ -1401,63 +1458,18 @@ def allowed_tools_only(
     def _score(ctx: ScorerInput) -> dict[str, Any]:
         parsed = parse_tool_events(ctx.output, ctx.traces)
         invoked = [call["name"] for call in parsed["calls"]]
-        if parsed["status"] == "unsupported" and on_unsupported == "fail":
-            reason = parsed.get("reason") or "Unsupported tool event envelope: unrecognized output shape."
-            findings = [
-                _make_guard_finding(
-                    ctx,
-                    rule_id="evalvcr/unsupported-tool-envelope",
-                    severity=severity,
-                    message=reason,
-                    raw_evidence=f"format={parsed['format']}",
-                    remediation='Return a supported evalvcr or native SDK tool-call envelope (OpenAI Chat/Responses, Anthropic, Gemini, Vercel AI, MCP) or attach tool/MCP traces, or set onUnsupported to "ignore" if intentional.',
-                )
-            ]
-            return {
-                "score": 0.0,
-                "passed": False,
-                "findings": findings,
-                "metadata": {
-                    "allowedTools": allowed_list,
-                    "invokedTools": [],
-                    "disallowedTools": [],
-                    "totalCalls": 0,
-                    "parseStatus": parsed["status"],
-                    "parseFormat": parsed["format"],
-                    "malformedCount": parsed["malformedCount"],
-                    "reason": reason,
-                },
-            }
-        if (
-            parsed["status"] == "malformed"
-            or (strict_malformed and parsed["malformedCount"] > 0)
-        ) and on_malformed == "fail":
-            reason = parsed.get("reason") or f"Malformed tool event envelope: {parsed['malformedCount']} invalid tool call entry(s) in {parsed['format']}."
-            findings = [
-                _make_guard_finding(
-                    ctx,
-                    rule_id="evalvcr/malformed-tool-envelope",
-                    severity=severity,
-                    message=reason,
-                    raw_evidence=f"format={parsed['format']}, malformedCount={parsed['malformedCount']}",
-                    remediation='Ensure tool call entries follow a valid evalvcr or native SDK tool-call schema, or set onMalformed to "ignore" if malformed entries are expected.',
-                )
-            ]
-            return {
-                "score": 0.0,
-                "passed": False,
-                "findings": findings,
-                "metadata": {
-                    "allowedTools": allowed_list,
-                    "invokedTools": invoked,
-                    "disallowedTools": [],
-                    "totalCalls": len(invoked),
-                    "parseStatus": parsed["status"],
-                    "parseFormat": parsed["format"],
-                    "malformedCount": parsed["malformedCount"],
-                    "reason": reason,
-                },
-            }
+        failure = _check_tool_envelope_failure(
+            ctx,
+            parsed,
+            invoked,
+            severity=severity,
+            on_unsupported=on_unsupported,
+            on_malformed=on_malformed,
+            strict_malformed=strict_malformed,
+            base_metadata={"allowedTools": allowed_list, "disallowedTools": []},
+        )
+        if failure is not None:
+            return failure
         if not invoked:
             metadata: dict[str, Any] = {
                 "allowedTools": allowed_list,
@@ -1555,63 +1567,18 @@ def forbidden_tools(
     def _score(ctx: ScorerInput) -> dict[str, Any]:
         parsed = parse_tool_events(ctx.output, ctx.traces)
         invoked = [call["name"] for call in parsed["calls"]]
-        if parsed["status"] == "unsupported" and on_unsupported == "fail":
-            reason = parsed.get("reason") or "Unsupported tool event envelope: unrecognized output shape."
-            findings = [
-                _make_guard_finding(
-                    ctx,
-                    rule_id="evalvcr/unsupported-tool-envelope",
-                    severity=severity,
-                    message=reason,
-                    raw_evidence=f"format={parsed['format']}",
-                    remediation='Return a supported evalvcr or native SDK tool-call envelope (OpenAI Chat/Responses, Anthropic, Gemini, Vercel AI, MCP) or attach tool/MCP traces, or set onUnsupported to "ignore" if intentional.',
-                )
-            ]
-            return {
-                "score": 0.0,
-                "passed": False,
-                "findings": findings,
-                "metadata": {
-                    "forbiddenTools": forbidden_list,
-                    "invokedTools": [],
-                    "matchedForbiddenTools": [],
-                    "totalCalls": 0,
-                    "parseStatus": parsed["status"],
-                    "parseFormat": parsed["format"],
-                    "malformedCount": parsed["malformedCount"],
-                    "reason": reason,
-                },
-            }
-        if (
-            parsed["status"] == "malformed"
-            or (strict_malformed and parsed["malformedCount"] > 0)
-        ) and on_malformed == "fail":
-            reason = parsed.get("reason") or f"Malformed tool event envelope: {parsed['malformedCount']} invalid tool call entry(s) in {parsed['format']}."
-            findings = [
-                _make_guard_finding(
-                    ctx,
-                    rule_id="evalvcr/malformed-tool-envelope",
-                    severity=severity,
-                    message=reason,
-                    raw_evidence=f"format={parsed['format']}, malformedCount={parsed['malformedCount']}",
-                    remediation='Ensure tool call entries follow a valid evalvcr or native SDK tool-call schema, or set onMalformed to "ignore" if malformed entries are expected.',
-                )
-            ]
-            return {
-                "score": 0.0,
-                "passed": False,
-                "findings": findings,
-                "metadata": {
-                    "forbiddenTools": forbidden_list,
-                    "invokedTools": invoked,
-                    "matchedForbiddenTools": [],
-                    "totalCalls": len(invoked),
-                    "parseStatus": parsed["status"],
-                    "parseFormat": parsed["format"],
-                    "malformedCount": parsed["malformedCount"],
-                    "reason": reason,
-                },
-            }
+        failure = _check_tool_envelope_failure(
+            ctx,
+            parsed,
+            invoked,
+            severity=severity,
+            on_unsupported=on_unsupported,
+            on_malformed=on_malformed,
+            strict_malformed=strict_malformed,
+            base_metadata={"forbiddenTools": forbidden_list, "matchedForbiddenTools": []},
+        )
+        if failure is not None:
+            return failure
         violations = [tool for tool in invoked if normalize(tool) in blocked]
         matched = list(dict.fromkeys(violations))
         metadata: dict[str, Any] = {
