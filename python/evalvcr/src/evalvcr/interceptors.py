@@ -61,17 +61,16 @@ def _validate_positive_int(value: Any, name: str) -> int:
 
 _RAW_RESPONSE_BYTES_KEY = "_evalvcr_raw_byte_length"
 
-_ASYNC_RETURN_ANNOTATION_RE = re.compile(
+_AWAITABLE_RETURN_ANNOTATION_RE = re.compile(
     r"^(?:(?:typing|collections\.abc|typing_extensions)\.)?"
-    r"(?:Coroutine|Awaitable|AsyncIterator|AsyncIterable|AsyncGenerator)(?:\[|$)"
+    r"(?:Coroutine|Awaitable)(?:\[|$)"
 )
-_ASYNC_RETURN_ORIGINS = (
-    Coroutine,
-    Awaitable,
-    AsyncIterator,
-    AsyncIterable,
-    AsyncGenerator,
+_ASYNC_ITERABLE_RETURN_ANNOTATION_RE = re.compile(
+    r"^(?:(?:typing|collections\.abc|typing_extensions)\.)?"
+    r"(?:AsyncIterator|AsyncIterable|AsyncGenerator)(?:\[|$)"
 )
+_AWAITABLE_RETURN_ORIGINS = (Coroutine, Awaitable)
+_ASYNC_ITERABLE_RETURN_ORIGINS = (AsyncIterator, AsyncIterable, AsyncGenerator)
 
 
 def _estimate_chunk_bytes(chunk: Any) -> int:
@@ -232,24 +231,27 @@ def _default_http_transport(
                 _RAW_RESPONSE_BYTES_KEY: len(raw_bytes),
             }
     except urllib.error.HTTPError as err:
-        resp_headers = {k.lower(): v for k, v in err.headers.items()} if err.headers else {}
-        raw_bytes = (
-            _read_bounded_stream(
-                err.fp,
-                err.headers,
-                max_response_bytes,
-                method=method,
-                status=err.code,
+        try:
+            resp_headers = {k.lower(): v for k, v in err.headers.items()} if err.headers else {}
+            raw_bytes = (
+                _read_bounded_stream(
+                    err.fp,
+                    err.headers,
+                    max_response_bytes,
+                    method=method,
+                    status=err.code,
+                )
+                if err.fp
+                else b""
             )
-            if err.fp
-            else b""
-        )
-        return {
-            "status": err.code,
-            "headers": resp_headers,
-            "body": _decode_transport_bytes(raw_bytes, resp_headers.get("content-type")),
-            _RAW_RESPONSE_BYTES_KEY: len(raw_bytes),
-        }
+            return {
+                "status": err.code,
+                "headers": resp_headers,
+                "body": _decode_transport_bytes(raw_bytes, resp_headers.get("content-type")),
+                _RAW_RESPONSE_BYTES_KEY: len(raw_bytes),
+            }
+        finally:
+            err.close()
 
 
 def _build_http_response_record(
@@ -695,15 +697,39 @@ def _unwrap_non_stream_interaction(interaction: dict[str, Any]) -> Any:
     return copied
 
 
-def _has_async_return_annotation(target: Any) -> bool:
+def _match_return_annotation(
+    target: Any,
+    pattern: re.Pattern[str],
+    origins: tuple[Any, ...],
+) -> bool:
     annotations = getattr(target, "__annotations__", None)
     if not isinstance(annotations, dict) or "return" not in annotations:
         return False
     ret = annotations["return"]
     if isinstance(ret, str):
-        return bool(_ASYNC_RETURN_ANNOTATION_RE.match(ret.strip()))
+        return bool(pattern.match(ret.strip()))
     origin = typing.get_origin(ret) or ret
-    return origin in _ASYNC_RETURN_ORIGINS
+    return origin in origins
+
+
+def _has_awaitable_return_annotation(target: Any) -> bool:
+    return _match_return_annotation(
+        target,
+        _AWAITABLE_RETURN_ANNOTATION_RE,
+        _AWAITABLE_RETURN_ORIGINS,
+    )
+
+
+def _has_async_iterable_return_annotation(target: Any) -> bool:
+    return _match_return_annotation(
+        target,
+        _ASYNC_ITERABLE_RETURN_ANNOTATION_RE,
+        _ASYNC_ITERABLE_RETURN_ORIGINS,
+    )
+
+
+def _has_async_return_annotation(target: Any) -> bool:
+    return _has_awaitable_return_annotation(target) or _has_async_iterable_return_annotation(target)
 
 
 def _unwrap_callable_target(fn: Any, seen: set[int]) -> Any:
@@ -764,14 +790,35 @@ def _is_async_callable(fn: Any, _seen: set[int] | None = None, _depth: int = 0) 
     return False
 
 
-def _is_async_gen_callable(fn: Any) -> bool:
-    if fn is None:
+def _is_direct_async_stream_factory(fn: Any, _seen: set[int] | None = None, _depth: int = 0) -> bool:
+    """Return True for async generators and sync factories annotated to return AsyncIterator/Iterable/Generator."""
+    if fn is None or _depth > 8:
         return False
+    seen = set() if _seen is None else _seen
+    if id(fn) in seen:
+        return False
+    seen.add(id(fn))
+
     if inspect.isasyncgenfunction(fn):
         return True
-    unwrapped = _unwrap_callable_target(fn, set())
-    if inspect.isasyncgenfunction(unwrapped):
+    if (
+        not inspect.iscoroutinefunction(fn)
+        and getattr(fn, "_is_coroutine", None) is None
+        and _has_async_iterable_return_annotation(fn)
+    ):
         return True
+
+    unwrapped = _unwrap_callable_target(fn, seen)
+    if unwrapped is not fn:
+        if inspect.isasyncgenfunction(unwrapped):
+            return True
+        if (
+            not inspect.iscoroutinefunction(unwrapped)
+            and getattr(unwrapped, "_is_coroutine", None) is None
+            and _has_async_iterable_return_annotation(unwrapped)
+        ):
+            return True
+
     if (
         not inspect.isroutine(unwrapped)
         and not isinstance(unwrapped, type)
@@ -779,7 +826,7 @@ def _is_async_gen_callable(fn: Any) -> bool:
     ):
         call_attr = getattr(unwrapped, "__call__", None)
         if call_attr is not None and call_attr is not unwrapped:
-            return inspect.isasyncgenfunction(_unwrap_callable_target(call_attr, set()))
+            return _is_direct_async_stream_factory(call_attr, seen, _depth + 1)
     return False
 
 
@@ -791,6 +838,7 @@ class _BaseReplayStream:
         chunks: list[Any],
         final_text: str = "",
         truncation_error: Exception | None = None,
+        wrap_chunk: Callable[[Any], Any] | None = None,
     ) -> None:
         self._chunks = [_safe_deepcopy(c) for c in chunks]
         self._iter = iter(self._chunks)
@@ -798,10 +846,11 @@ class _BaseReplayStream:
         self._truncation_error = truncation_error
         self._truncation_raised = False
         self._closed = False
+        self._wrap_chunk = wrap_chunk or _as_replay_object
 
     def _next_item(self) -> Any:
         try:
-            return _as_replay_object(next(self._iter))
+            return self._wrap_chunk(next(self._iter))
         except StopIteration:
             if self._truncation_error is not None and not self._truncation_raised:
                 self._truncation_raised = True
@@ -1678,7 +1727,12 @@ def _can_stream_record(vcr: Any) -> bool:
     )
 
 
-def _build_replay_stream(interaction: dict[str, Any], *, is_async: bool = False) -> Any:
+def _build_replay_stream(
+    interaction: dict[str, Any],
+    *,
+    is_async: bool = False,
+    wrap_chunk: Callable[[Any], Any] | None = None,
+) -> Any:
     trunc_err = _get_stream_fault_error(interaction)
     recorded = _get_recorded_stream_chunks(interaction)
     sdk_block = interaction["response"].get("sdk")
@@ -1688,6 +1742,7 @@ def _build_replay_stream(interaction: dict[str, Any], *, is_async: bool = False)
         recorded,
         final_text=final_text if isinstance(final_text, str) else "",
         truncation_error=trunc_err,
+        wrap_chunk=wrap_chunk,
     )
 
 
@@ -1713,12 +1768,13 @@ def wrap_client(
         default_adapter: str,
         default_model: str | None,
         force_stream: bool,
+        direct_async_stream: bool = False,
     ) -> tuple[str, bool, dict[str, Any], dict[str, Any]]:
         eff_adapter = default_adapter if adapter == "custom" else adapter
         eff_provider = provider or eff_adapter
         raw_model = kwargs.get("model")
         model = raw_model if isinstance(raw_model, str) else default_model
-        is_stream = force_stream or bool(kwargs.get("stream") is True)
+        is_stream = force_stream or direct_async_stream or bool(kwargs.get("stream") is True)
         clean_kwargs = {k: v for k, v in kwargs.items() if k not in _TRANSPORT_ONLY_KWARGS}
         forward_kwargs = dict(kwargs)
         if force_stream and forward_kwargs.get("stream") is False:
@@ -1795,6 +1851,7 @@ def wrap_client(
         default_adapter: str,
         default_model: str | None,
         force_stream: bool = False,
+        direct_async_stream: bool = False,
     ) -> Any:
         eff_provider, is_stream, forward_kwargs, req_record = _prepare_call(
             operation=operation,
@@ -1803,6 +1860,7 @@ def wrap_client(
             default_adapter=default_adapter,
             default_model=default_model,
             force_stream=force_stream,
+            direct_async_stream=direct_async_stream,
         )
         if is_stream:
             if _can_stream_record(vcr):
@@ -1850,7 +1908,7 @@ def wrap_client(
         async_mode: bool = False,
     ) -> Any:
         if async_mode:
-            is_stream_call = force_stream or bool(kwargs.get("stream") is True)
+            direct_stream = _is_direct_async_stream_factory(fn)
             open_coro = lambda: _invoke_async_coro(
                 fn,
                 kind=kind,
@@ -1860,8 +1918,9 @@ def wrap_client(
                 default_adapter=default_adapter,
                 default_model=default_model,
                 force_stream=force_stream,
+                direct_async_stream=direct_stream,
             )
-            if force_stream or (is_stream_call and _is_async_gen_callable(fn)):
+            if force_stream or direct_stream:
                 return _AsyncStreamManager(open_coro)
             return open_coro()
 
@@ -2037,6 +2096,7 @@ def wrap_client(
         gemini_wrapped = wrap_google_genai(
             vcr,
             client,
+            is_async=is_async,
             max_stream_chunks=resolved_max_chunks,
             max_capture_bytes=resolved_max_bytes,
         )
@@ -2292,11 +2352,36 @@ def _finalize_gemini_stream_chunks(chunks: list[Any]) -> dict[str, Any]:
     }
 
 
+def _build_gemini_non_stream_payload(raw: Any) -> dict[str, Any]:
+    serialized = _serialize_gemini_response(raw)
+    sdk_info = _extract_gemini_sdk_info(serialized)
+    usage = _extract_gemini_usage(serialized)
+    return {
+        "response": {
+            "body": serialized,
+            **({"sdk": sdk_info} if sdk_info else {}),
+        },
+        **({"usage": usage} if usage is not None else {}),
+    }
+
+
+def _unwrap_gemini_non_stream(
+    interaction: dict[str, Any],
+    model: str,
+) -> GeminiReplayResponse:
+    _assert_no_non_stream_sdk_fault(interaction)
+    body = interaction["response"].get("body")
+    if isinstance(body, dict):
+        return GeminiReplayResponse(_safe_deepcopy(body))
+    return _build_gemini_fallback(model, interaction["response"].get("sdk"))
+
+
 def wrap_google_genai(
     vcr: CassetteVCR,
     client: Any,
     *,
     passthrough: bool | None = None,
+    is_async: bool | None = None,
     max_stream_chunks: int = DEFAULT_MAX_STREAM_CHUNKS,
     max_capture_bytes: int = DEFAULT_MAX_CAPTURE_BYTES,
 ) -> Any:
@@ -2307,14 +2392,44 @@ def wrap_google_genai(
     if models_obj is None:
         raise TypeError("Expected a google-genai client with a .models attribute")
 
+    def _resolve_gemini_async(fn: Any) -> bool:
+        if is_async is not None:
+            return bool(is_async)
+        return _is_async_callable(fn)
+
+    def _make_gemini_record_stream(
+        stream_cls: type[_BaseRecordingStream],
+        pending: tuple[int, Any, str, float],
+        req_record: dict[str, Any],
+        raw_stream: Any,
+    ) -> Any:
+        slot, scrubbed_req, fingerprint, start_ts = pending
+        return stream_cls(
+            vcr=vcr,
+            slot=slot,
+            kind="llm.chat",
+            provider="google",
+            req_record=req_record,
+            scrubbed_req=scrubbed_req,
+            fingerprint=fingerprint,
+            start_ts=start_ts,
+            raw_stream=raw_stream,
+            max_stream_chunks=resolved_max_chunks,
+            max_capture_bytes=resolved_max_bytes,
+            serialize_chunk=_serialize_gemini_response,
+            wrap_chunk=_wrap_gemini_chunk,
+            finalize_fn=_finalize_gemini_stream_chunks,
+        )
+
     model_attrs: dict[str, Any] = {}
 
     if hasattr(models_obj, "generate_content"):
         orig_generate = models_obj.generate_content
+        gen_async = _resolve_gemini_async(orig_generate)
 
-        def _generate_content(**kwargs: Any) -> GeminiReplayResponse:
+        def _gemini_generate_req(kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             model = _normalize_gemini_model(kwargs.get("model"))
-            req_record: dict[str, Any] = {
+            return model, {
                 "method": "POST",
                 "target": f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                 "body": kwargs,
@@ -2325,34 +2440,49 @@ def wrap_google_genai(
                 },
             }
 
-            def _execute() -> dict[str, Any]:
-                raw = orig_generate(**kwargs)
-                serialized = _serialize_gemini_response(raw)
-                sdk_info = _extract_gemini_sdk_info(serialized)
-                usage = _extract_gemini_usage(serialized)
-                return {
-                    "response": {
-                        "body": serialized,
-                        **({"sdk": sdk_info} if sdk_info else {}),
-                    },
-                    **({"usage": usage} if usage is not None else {}),
-                }
+        if gen_async:
+            async def _generate_content_async(**kwargs: Any) -> GeminiReplayResponse:
+                model, req_record = _gemini_generate_req(kwargs)
 
-            interaction = vcr.interact("llm.chat", "google", req_record, _execute)
-            _assert_no_non_stream_sdk_fault(interaction)
-            body = interaction["response"].get("body")
-            if isinstance(body, dict):
-                return GeminiReplayResponse(_safe_deepcopy(body))
-            return _build_gemini_fallback(model, interaction["response"].get("sdk"))
+                async def _execute_async() -> dict[str, Any]:
+                    raw = orig_generate(**kwargs)
+                    if inspect.isawaitable(raw):
+                        raw = await raw
+                    return _build_gemini_non_stream_payload(raw)
 
-        model_attrs["generate_content"] = _generate_content
+                interaction = await vcr.ainteract("llm.chat", "google", req_record, _execute_async)
+                return _unwrap_gemini_non_stream(interaction, model)
+
+            model_attrs["generate_content"] = _generate_content_async
+        else:
+            def _generate_content(**kwargs: Any) -> GeminiReplayResponse:
+                model, req_record = _gemini_generate_req(kwargs)
+
+                def _execute() -> dict[str, Any]:
+                    raw = orig_generate(**kwargs)
+                    if inspect.isawaitable(raw):
+                        close_coro = getattr(raw, "close", None)
+                        if callable(close_coro):
+                            close_coro()
+                        raise TypeError(
+                            "evalvcr wrap_google_genai: synchronous callable returned an awaitable; "
+                            "use 'async def' or pass is_async=True so record and replay share the same async contract"
+                        )
+                    return _build_gemini_non_stream_payload(raw)
+
+                interaction = vcr.interact("llm.chat", "google", req_record, _execute)
+                return _unwrap_gemini_non_stream(interaction, model)
+
+            model_attrs["generate_content"] = _generate_content
 
     if hasattr(models_obj, "generate_content_stream"):
         orig_stream = models_obj.generate_content_stream
+        stream_async = _resolve_gemini_async(orig_stream)
+        direct_async_stream = _is_direct_async_stream_factory(orig_stream)
 
-        def _generate_content_stream(**kwargs: Any) -> Any:
+        def _gemini_stream_req(kwargs: dict[str, Any]) -> dict[str, Any]:
             model = _normalize_gemini_model(kwargs.get("model"))
-            req_record: dict[str, Any] = {
+            return {
                 "method": "POST",
                 "target": f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent",
                 "body": kwargs,
@@ -2363,48 +2493,70 @@ def wrap_google_genai(
                 },
             }
 
-            if _can_stream_record(vcr):
-                slot, scrubbed_req, fingerprint, start_ts = vcr._begin_recording(
-                    "llm.chat", "google", req_record
+        if stream_async:
+            async def _open_gemini_stream_async(kwargs: dict[str, Any]) -> Any:
+                req_record = _gemini_stream_req(kwargs)
+                if _can_stream_record(vcr):
+                    pending = vcr._begin_recording("llm.chat", "google", req_record)
+                    try:
+                        raw_stream = orig_stream(**kwargs)
+                        if inspect.isawaitable(raw_stream):
+                            raw_stream = await raw_stream
+                    except BaseException:
+                        vcr._discard_pending_recording(pending[0])
+                        raise
+                    return _make_gemini_record_stream(
+                        _AsyncRecordingStream, pending, req_record, raw_stream
+                    )
+
+                async def _unreachable_async() -> dict[str, Any]:
+                    raise RuntimeError("Live Gemini stream must not run during replay")
+
+                interaction = await vcr.ainteract(
+                    "llm.chat", "google", req_record, _unreachable_async
                 )
-                try:
-                    raw_stream = orig_stream(**kwargs)
-                except BaseException:
-                    vcr._discard_pending_recording(slot)
-                    raise
-                return _RecordingStream(
-                    vcr=vcr,
-                    slot=slot,
-                    kind="llm.chat",
-                    provider="google",
-                    req_record=req_record,
-                    scrubbed_req=scrubbed_req,
-                    fingerprint=fingerprint,
-                    start_ts=start_ts,
-                    raw_stream=raw_stream,
-                    max_stream_chunks=resolved_max_chunks,
-                    max_capture_bytes=resolved_max_bytes,
-                    serialize_chunk=_serialize_gemini_response,
-                    wrap_chunk=_wrap_gemini_chunk,
-                    finalize_fn=_finalize_gemini_stream_chunks,
+                return _build_replay_stream(
+                    interaction, is_async=True, wrap_chunk=_wrap_gemini_chunk
                 )
 
-            def _unreachable() -> dict[str, Any]:
-                raise RuntimeError("Live Gemini stream must not run during replay")
+            def _generate_content_stream_async(**kwargs: Any) -> Any:
+                if direct_async_stream:
+                    return _AsyncStreamManager(lambda: _open_gemini_stream_async(kwargs))
+                return _open_gemini_stream_async(kwargs)
 
-            interaction = vcr.interact("llm.chat", "google", req_record, _unreachable)
-            trunc_err = _get_stream_fault_error(interaction)
-            recorded = _get_recorded_stream_chunks(interaction)
+            model_attrs["generate_content_stream"] = _generate_content_stream_async
+        else:
+            def _generate_content_stream(**kwargs: Any) -> Any:
+                req_record = _gemini_stream_req(kwargs)
+                if _can_stream_record(vcr):
+                    pending = vcr._begin_recording("llm.chat", "google", req_record)
+                    try:
+                        raw_stream = orig_stream(**kwargs)
+                    except BaseException:
+                        vcr._discard_pending_recording(pending[0])
+                        raise
+                    if inspect.isawaitable(raw_stream):
+                        close_coro = getattr(raw_stream, "close", None)
+                        if callable(close_coro):
+                            close_coro()
+                        vcr._discard_pending_recording(pending[0])
+                        raise TypeError(
+                            "evalvcr wrap_google_genai: synchronous callable returned an awaitable; "
+                            "use 'async def' or pass is_async=True so record and replay share the same async contract"
+                        )
+                    return _make_gemini_record_stream(
+                        _RecordingStream, pending, req_record, raw_stream
+                    )
 
-            def _replay_iter() -> Any:
-                for item in recorded:
-                    yield _wrap_gemini_chunk(item)
-                if trunc_err is not None:
-                    raise trunc_err
+                def _unreachable() -> dict[str, Any]:
+                    raise RuntimeError("Live Gemini stream must not run during replay")
 
-            return _replay_iter()
+                interaction = vcr.interact("llm.chat", "google", req_record, _unreachable)
+                return _build_replay_stream(
+                    interaction, is_async=False, wrap_chunk=_wrap_gemini_chunk
+                )
 
-        model_attrs["generate_content_stream"] = _generate_content_stream
+            model_attrs["generate_content_stream"] = _generate_content_stream
 
     allow_passthrough = (
         vcr.is_recording_effective_mode() if passthrough is None else bool(passthrough)

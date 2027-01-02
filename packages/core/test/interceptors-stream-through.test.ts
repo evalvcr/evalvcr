@@ -1550,5 +1550,129 @@ describe("Interceptors real-time stream-through and bounded capture (EV-09)", ()
         })
       ).rejects.toThrow(/maxCaptureBytes \(64\)/);
     });
+
+    it("Round-2 #3/#4/#5: serializes overlapping next(), aborts on throwing transformChunk, and avoids tee() overflow deadlock", async () => {
+      const rec = new VCREngine({
+        name: "round2-stream-utils",
+        cassetteDir: tmpDir,
+        mode: "record",
+      });
+
+      // NEW #3: overlapping next() calls on an out-of-order custom iterator are serialized cleanly.
+      const firstGate = createDeferred<void>();
+      let upstreamInFlight = 0;
+      let maxConcurrentUpstream = 0;
+      let nextCalls = 0;
+      const hOverlap = rec.beginRecordInteraction({
+        kind: "llm.chat",
+        provider: "demo",
+        request: { target: "demo://overlap" },
+      });
+      const overlapStream = createRecordingAsyncStream<string>({
+        upstream: {
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                nextCalls += 1;
+                upstreamInFlight += 1;
+                maxConcurrentUpstream = Math.max(
+                  maxConcurrentUpstream,
+                  upstreamInFlight
+                );
+                try {
+                  if (nextCalls === 1) {
+                    await firstGate.promise;
+                    return { value: "first", done: false };
+                  }
+                  if (nextCalls === 2) {
+                    return { value: "second", done: false };
+                  }
+                  return { value: undefined, done: true };
+                } finally {
+                  upstreamInFlight -= 1;
+                }
+              },
+            };
+          },
+        },
+        handle: hOverlap,
+        finalize: (chunks) => ({ response: { body: chunks, sdk: { chunks } } }),
+      });
+      const itOverlap = overlapStream[Symbol.asyncIterator]();
+      const p1 = itOverlap.next();
+      const p2 = itOverlap.next();
+      const p3 = itOverlap.next();
+      firstGate.resolve();
+      const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+      expect([r1.value, r2.value, r3.done]).toEqual(["first", "second", true]);
+      expect(maxConcurrentUpstream).toBe(1);
+      expect(rec.getCassette().interactions[0]!.response.sdk?.chunks).toEqual([
+        "first",
+        "second",
+      ]);
+
+      // NEW #4: throwing transformChunk marks cancelled, aborts handle, closes upstream, and rethrows.
+      let transformClosed = false;
+      const hTransform = rec.beginRecordInteraction({
+        kind: "llm.chat",
+        provider: "demo",
+        request: { target: "demo://transform-throw" },
+      });
+      const badTransformStream = createRecordingAsyncStream<{ v: number }>({
+        upstream: {
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                return { value: { v: 1 }, done: false };
+              },
+              async return() {
+                transformClosed = true;
+                return { value: undefined, done: true };
+              },
+            };
+          },
+        },
+        handle: hTransform,
+        finalize: (chunks) => ({ response: { body: chunks } }),
+        transformChunk: () => {
+          throw new Error("transform-boom");
+        },
+      });
+      const itBad = badTransformStream[Symbol.asyncIterator]();
+      await expect(itBad.next()).rejects.toThrow("transform-boom");
+      expect(transformClosed).toBe(true);
+      expect(() => hTransform.commit({ response: { body: [] } })).toThrow(
+        /already been settled/
+      );
+      expect(rec.getCassette().interactions).toHaveLength(1);
+
+      // NEW #5: tee() branch overflow rejects promptly without waiting for unconsumed sibling branch.
+      const source = new ReadableStream<{ n: number }>({
+        start(controller) {
+          controller.enqueue({ n: 1 });
+          controller.enqueue({ n: 2 });
+          controller.close();
+        },
+      });
+      const [branchA, _idleSibling] = source.tee();
+      const hTee = rec.beginRecordInteraction({
+        kind: "llm.chat",
+        provider: "demo",
+        request: { target: "demo://tee-overflow" },
+      });
+      const teeWrapped = createRecordingReadableStream<{ n: number }>({
+        upstream: branchA,
+        handle: hTee,
+        finalize: (chunks) => ({ response: { body: chunks } }),
+        options: { maxStreamChunks: 1 },
+      });
+      const teeReader = teeWrapped.getReader();
+      expect(await teeReader.read()).toEqual({ done: false, value: { n: 1 } });
+      await expect(teeReader.read()).rejects.toThrow(/maxStreamChunks \(1\)/);
+      expect(() => hTee.commit({ response: { body: [] } })).toThrow(
+        /already been settled/
+      );
+      expect(rec.getCassette().interactions).toHaveLength(1);
+    });
   });
 });

@@ -349,13 +349,21 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
                   const recorded = cloneReplayValue(value);
                   const chunkBytes = estimateChunkBytes(recorded);
                   if (chunks.length + 1 > captureBounds.maxStreamChunks) {
-                    await reader.cancel().catch(() => {});
+                    try {
+                      void reader.cancel().catch(() => {});
+                    } catch {
+                      // ignore cancel errors
+                    }
                     throw new Error(
                       `evalvcr stream capture exceeded maxStreamChunks (${captureBounds.maxStreamChunks})`
                     );
                   }
                   if (capturedBytes + chunkBytes > captureBounds.maxCaptureBytes) {
-                    await reader.cancel().catch(() => {});
+                    try {
+                      void reader.cancel().catch(() => {});
+                    } catch {
+                      // ignore cancel errors
+                    }
                     throw new Error(
                       `evalvcr stream capture exceeded maxCaptureBytes (${captureBounds.maxCaptureBytes})`
                     );
@@ -364,7 +372,11 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
                   capturedBytes += chunkBytes;
                 }
               } finally {
-                reader?.releaseLock();
+                try {
+                  reader?.releaseLock();
+                } catch {
+                  // Lock may already be released.
+                }
               }
               const restMeta: Record<string, unknown> = { ...res };
               delete restMeta.stream;
@@ -392,7 +404,7 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
       }
 
       if (typeof prop === "string" && AI_SDK_METADATA_PROPS.has(prop)) {
-        const value = Reflect.get(targetObj, prop, receiver);
+        const value = Reflect.get(targetObj, prop, targetObj);
         if (typeof value !== "function") {
           return value;
         }

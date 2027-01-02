@@ -321,24 +321,19 @@ export function createRecordingAsyncStream<T, TRecorded = T>(
         await closeUpstreamIterator(upstreamIter);
       };
 
-      return {
-        async next(): Promise<IteratorResult<T, void>> {
-          if (cancelled || settled) {
-            return { value: undefined, done: true };
-          }
-          let step: IteratorResult<T, unknown>;
-          try {
-            step = await upstreamIter.next();
-          } catch (err) {
-            cancelled = true;
-            abortOnce(err);
-            await closeOnce();
-            throw err;
-          }
+      let nextQueue: Promise<unknown> = Promise.resolve();
+
+      const stepNext = async (): Promise<IteratorResult<T, void>> => {
+        if (cancelled || settled) {
+          return { value: undefined, done: true };
+        }
+        try {
+          const step = await upstreamIter.next();
           if (cancelled || settled) {
             return { value: undefined, done: true };
           }
           if (step.done) {
+            closedUpstream = true;
             commitOnce();
             return { value: undefined, done: true };
           }
@@ -351,14 +346,27 @@ export function createRecordingAsyncStream<T, TRecorded = T>(
             bounds
           );
           if (limitErr) {
-            cancelled = true;
-            abortOnce(limitErr);
-            await closeOnce();
             throw limitErr;
           }
           recordedChunks.push(recorded);
           capturedBytes += chunkBytes;
           return { value: rawChunk, done: false };
+        } catch (err) {
+          cancelled = true;
+          abortOnce(err);
+          await closeOnce();
+          throw err;
+        }
+      };
+
+      return {
+        next(): Promise<IteratorResult<T, void>> {
+          const op = nextQueue.then(stepNext);
+          nextQueue = op.then(
+            () => undefined,
+            () => undefined
+          );
+          return op;
         },
         async return(value?: unknown): Promise<IteratorResult<T, void>> {
           cancelled = true;
@@ -459,6 +467,27 @@ export function createRecordingReadableStream<T, TRecorded = T>(
     }
   };
 
+  const fireCancelAndReleaseReader = (reason?: unknown): void => {
+    if (!reader) return;
+    const current = reader;
+    reader = undefined;
+    void current
+      .cancel(reason)
+      .catch(() => {})
+      .finally(() => {
+        try {
+          current.releaseLock();
+        } catch {
+          // Lock may already be released.
+        }
+      });
+    try {
+      current.releaseLock();
+    } catch {
+      // Lock may already be released.
+    }
+  };
+
   const abortOnce = (): void => {
     if (settled) return;
     settled = true;
@@ -498,7 +527,7 @@ export function createRecordingReadableStream<T, TRecorded = T>(
           if (limitErr) {
             cancelled = true;
             abortOnce();
-            await cancelAndReleaseReader(limitErr);
+            fireCancelAndReleaseReader(limitErr);
             controller.error(limitErr);
             return;
           }
@@ -508,7 +537,7 @@ export function createRecordingReadableStream<T, TRecorded = T>(
         } catch (err) {
           cancelled = true;
           abortOnce();
-          await cancelAndReleaseReader(err);
+          fireCancelAndReleaseReader(err);
           controller.error(err);
         }
       },

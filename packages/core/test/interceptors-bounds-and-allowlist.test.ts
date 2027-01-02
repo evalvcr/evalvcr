@@ -101,6 +101,32 @@ describe("RUN-D02 (EV-12): wrapAISDKModel metadata allowlist and fail-closed wra
     expect(() => wrappedFnMeta.supportedUrls()).toThrow(
       /wrapAISDKModel: model\.supportedUrls is not intercepted in strict mode/
     );
+
+    // Allowlisted getter accessing internal `this.config.supportedUrls()` must work in replay/strict/auto-replay
+    // while direct access to `wrapped.config.supportedUrls()` stays fail-closed
+    const getterModel = {
+      provider: "getter-ai",
+      modelId: "getter-model",
+      config: {
+        supportedUrls() {
+          return supportedUrls;
+        },
+      },
+      get supportedUrls() {
+        return this.config.supportedUrls();
+      },
+      async doGenerate() {
+        return { text: "ok" };
+      },
+    };
+    for (const mode of ["replay", "strict", "auto"] as const) {
+      const vcr = new VCREngine({ name: "ai-allowlist", cassetteDir: dir, mode });
+      const wrappedGetter = wrapAISDKModel(getterModel, vcr);
+      expect(wrappedGetter.supportedUrls).toBe(supportedUrls);
+      expect(() => wrappedGetter.config.supportedUrls()).toThrow(
+        /wrapAISDKModel: model\.config\.supportedUrls is not intercepted/
+      );
+    }
   });
 
   it("blocks unwrapped methods and nested transports on wrapMCPClient in replay, strict, and auto-replay", async () => {
@@ -514,6 +540,38 @@ describe("RUN-D03 (EV-09): wrapAISDKModel doStream real-time stream-through, can
       /maxCaptureBytes \(1\)/
     );
     expect(fbByteCancelled).toBe(true);
+
+    // 4c. Buffered fallback overflow on a ReadableStream.tee() branch with an idle sibling rejects promptly
+    let idleTeeSibling: ReadableStream<unknown> | undefined;
+    const fbTeeModel = wrapAISDKModel(
+      {
+        async doGenerate() {
+          return {};
+        },
+        async doStream() {
+          const source = new ReadableStream(
+            {
+              start(controller) {
+                controller.enqueue({ type: "text-delta", textDelta: "one" });
+                controller.enqueue({ type: "text-delta", textDelta: "two" });
+                controller.close();
+              },
+            },
+            { highWaterMark: 0 }
+          );
+          const [branchA, branchB] = source.tee();
+          idleTeeSibling = branchB;
+          return { stream: branchA };
+        },
+      },
+      minimalVcr,
+      { maxStreamChunks: 1 }
+    );
+    await expect(fbTeeModel.doStream!({ prompt: "fb-tee" })).rejects.toThrow(
+      /maxStreamChunks \(1\)/
+    );
+    expect(idleTeeSibling).toBeDefined();
+    await idleTeeSibling!.cancel();
   });
 });
 
@@ -709,6 +767,39 @@ describe("RUN-D06 (EV-27) & EV-14: createVCRFetch maxResponseBytes, binary polic
       ).status
     ).toBe(304);
     bodylessRepVcr.verifyComplete();
+
+    // 6. Cloned Response (teed body) with an unconsumed sibling rejects promptly on Content-Length & streaming overflow
+    const clonedClOrig = new Response("x".repeat(200), {
+      status: 200,
+      headers: { "content-type": "text/plain", "content-length": "200" },
+    });
+    const clonedClSibling = clonedClOrig.clone();
+    const clonedClFetch = createVCRFetch(vcr, async () => clonedClOrig, {
+      maxResponseBytes: 50,
+    });
+    await expect(clonedClFetch("https://example.test/cloned-cl")).rejects.toThrow(
+      /Content-Length \(200 bytes\) exceeds maxResponseBytes \(50\)/
+    );
+    await clonedClSibling.body?.cancel();
+
+    const clonedStreamOrig = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(40).fill(0x63));
+          controller.enqueue(new Uint8Array(40).fill(0x64));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { "content-type": "text/plain" } }
+    );
+    const clonedStreamSibling = clonedStreamOrig.clone();
+    const clonedStreamFetch = createVCRFetch(vcr, async () => clonedStreamOrig, {
+      maxResponseBytes: 50,
+    });
+    await expect(clonedStreamFetch("https://example.test/cloned-stream")).rejects.toThrow(
+      /exceeded maxResponseBytes \(50 bytes\)/
+    );
+    await clonedStreamSibling.body?.cancel();
   });
 
   it("blocks binary capture in strict profile or allowBinaryCapture=false, allows when enabled with opaqueBinary marker, and emits doctor info finding", async () => {

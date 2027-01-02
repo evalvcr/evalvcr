@@ -8,15 +8,19 @@ from __future__ import annotations
 from array import array
 import asyncio
 import base64
+from collections.abc import AsyncIterator
 import functools
 import http.server
+import io
 import json
 import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
+import urllib.error
 import warnings
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,6 +34,7 @@ from evalvcr import (  # noqa: E402
     DEFAULT_MAX_HTTP_RESPONSE_BYTES,
     DEFAULT_MAX_STREAM_CHUNKS,
     CassetteVCR,
+    GeminiReplayResponse,
     doctor_cassette,
     doctor_summary_to_sarif,
     verify_artifact_file,
@@ -991,6 +996,180 @@ class TestInterceptorsPrF(unittest.TestCase):
                         _ = gem.secret_helper
                     with self.assertRaises(AttributeError):
                         _ = gem.models.unwrapped
+
+    # Round-2 CodeRabbit fixes #6, #7, #8, #9
+    def test_round2_http_error_close_direct_async_iterator_and_gemini_async_and_ctx_replay(self) -> None:
+        # #6: oversized urllib.error.HTTPError always closes its underlying connection
+        closed = {"flag": False}
+
+        class _TrackedHTTPError(urllib.error.HTTPError):
+            def close(self) -> None:
+                closed["flag"] = True
+                super().close()
+
+        hdrs = Message()
+        hdrs["Content-Length"] = "500"
+        hdrs["Content-Type"] = "text/plain"
+        fake_err = _TrackedHTTPError(
+            "https://api.example.test/err",
+            502,
+            "Bad Gateway",
+            hdrs,
+            io.BytesIO(b"X" * 500),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with CassetteVCR("r2-httperr", cassette_dir=tmp, mode="record") as vcr:
+                http_call = wrap_http_call(vcr, max_response_bytes=32)
+                with patch("urllib.request.urlopen", side_effect=fake_err):
+                    with self.assertRaisesRegex(ValueError, "Content-Length"):
+                        http_call("https://api.example.test/err")
+                self.assertTrue(closed["flag"])
+
+        # #9: sync Gemini generate_content_stream replay supports `with` and `close()` and yields GeminiReplayResponse
+        with tempfile.TemporaryDirectory() as tmp:
+            gpath = Path(tmp) / "r2-gem-sync.evalvcr.json"
+            sync_gem = SimpleNamespace(
+                models=SimpleNamespace(
+                    generate_content_stream=lambda **_kw: iter(
+                        [
+                            {"candidates": [{"content": {"parts": [{"text": "g-a-"}]}}]},
+                            {"candidates": [{"content": {"parts": [{"text": "g-b"}]}, "finishReason": "STOP"}]},
+                        ]
+                    )
+                )
+            )
+            with CassetteVCR("r2-gem-sync", cassette_path=gpath, mode="record") as vcr:
+                g = wrap_google_genai(vcr, sync_gem)
+                with g.models.generate_content_stream(model="gemini-2.5-flash", contents="hi") as s_rec:
+                    self.assertEqual([c.text for c in s_rec], ["g-a-", "g-b"])
+
+            dead_gem = SimpleNamespace(
+                models=SimpleNamespace(generate_content_stream=lambda **_kw: self.fail("no live"))
+            )
+            with CassetteVCR("r2-gem-sync", cassette_path=gpath, mode="strict") as rvcr:
+                gr = wrap_google_genai(rvcr, dead_gem)
+                with gr.models.generate_content_stream(model="gemini-2.5-flash", contents="hi") as s_rep:
+                    first = next(s_rep)
+                    self.assertIsInstance(first, GeminiReplayResponse)
+                    self.assertEqual(first.text, "g-a-")
+                    rest = list(s_rep)
+                    self.assertEqual([c.text for c in rest], ["g-b"])
+                    s_rep.close()
+                    self.assertEqual(list(s_rep), [])
+
+        # #7 & #8: direct `-> AsyncIterator[...]` factory + async google-genai (is_async=None & is_async=True)
+        async def _async_r2() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                # #7: sync factory annotated `-> AsyncIterator[...]` works directly with `async for` in record & replay
+                apath = Path(tmp) / "r2-direct-aiter.evalvcr.json"
+
+                def direct_stream_factory(**_kw: Any) -> AsyncIterator[dict[str, Any]]:
+                    async def _gen() -> AsyncIterator[dict[str, Any]]:
+                        yield {"choices": [{"delta": {"content": "dir-1-"}}]}
+                        yield {"choices": [{"delta": {"content": "dir-2"}, "finish_reason": "stop"}]}
+
+                    return _gen()
+
+                def dead_direct_factory(**_kw: Any) -> AsyncIterator[dict[str, Any]]:
+                    raise AssertionError("live direct async iterator factory must not run in replay")
+
+                async with CassetteVCR("r2-direct-aiter", cassette_path=apath, mode="record") as vcr:
+                    wf = wrap_client(vcr, direct_stream_factory, provider="direct-aiter")
+                    chunks = [c async for c in wf(prompt="hi")]
+                    self.assertEqual(
+                        [c.choices[0].delta.content for c in chunks],
+                        ["dir-1-", "dir-2"],
+                    )
+                async with CassetteVCR("r2-direct-aiter", cassette_path=apath, mode="strict") as rvcr:
+                    wfr = wrap_client(rvcr, dead_direct_factory, provider="direct-aiter")
+                    rchunks = [c async for c in wfr(prompt="hi")]
+                    self.assertEqual(
+                        [c.choices[0].delta.content for c in rchunks],
+                        ["dir-1-", "dir-2"],
+                    )
+
+                # #8: async google-genai via wrap_client (is_async=None and is_async=True)
+                gem_apath = Path(tmp) / "r2-gem-async.evalvcr.json"
+
+                async def async_gem_gen(**_kw: Any) -> dict[str, Any]:
+                    return {"candidates": [{"content": {"parts": [{"text": "agem-ns"}]}, "finishReason": "STOP"}]}
+
+                async def async_gem_stream(**_kw: Any) -> Any:
+                    async def _gen() -> Any:
+                        yield {"candidates": [{"content": {"parts": [{"text": "agem-1-"}]}}]}
+                        yield {"candidates": [{"content": {"parts": [{"text": "agem-2"}]}, "finishReason": "STOP"}]}
+
+                    return _gen()
+
+                async_gem_client = SimpleNamespace(
+                    models=SimpleNamespace(
+                        generate_content=async_gem_gen,
+                        generate_content_stream=async_gem_stream,
+                    )
+                )
+                lambda_gem_client = SimpleNamespace(
+                    models=SimpleNamespace(
+                        generate_content=lambda **kw: async_gem_gen(**kw),
+                        generate_content_stream=lambda **kw: async_gem_stream(**kw),
+                    )
+                )
+
+                async with CassetteVCR("r2-gem-async", cassette_path=gem_apath, mode="record", profile="strict") as gvcr:
+                    gc_auto = wrap_client(gvcr, async_gem_client)
+                    res_ns = await gc_auto.models.generate_content(model="gemini-2.5-flash", contents="auto-ns")
+                    self.assertIsInstance(res_ns, GeminiReplayResponse)
+                    self.assertEqual(res_ns.text, "agem-ns")
+
+                    st_auto = await gc_auto.models.generate_content_stream(model="gemini-2.5-flash", contents="auto-st")
+                    auto_chunks = [c async for c in st_auto]
+                    self.assertTrue(all(isinstance(c, GeminiReplayResponse) for c in auto_chunks))
+                    self.assertEqual([c.text for c in auto_chunks], ["agem-1-", "agem-2"])
+
+                    gc_explicit = wrap_client(gvcr, lambda_gem_client, is_async=True)
+                    res_exp = await gc_explicit.models.generate_content(model="gemini-2.5-flash", contents="exp-ns")
+                    self.assertEqual(res_exp.text, "agem-ns")
+                    st_exp = await gc_explicit.models.generate_content_stream(model="gemini-2.5-flash", contents="exp-st")
+                    self.assertEqual([c.text async for c in st_exp], ["agem-1-", "agem-2"])
+
+                async def _dead_gem_async(**_kw: Any) -> Any:
+                    raise AssertionError("live async gemini must not run in replay")
+
+                def _dead_gem_sync(**_kw: Any) -> Any:
+                    raise AssertionError("live sync gemini must not run in replay")
+
+                dead_auto_gem = SimpleNamespace(
+                    models=SimpleNamespace(
+                        generate_content=_dead_gem_async,
+                        generate_content_stream=_dead_gem_async,
+                    )
+                )
+                dead_exp_gem = SimpleNamespace(
+                    models=SimpleNamespace(
+                        generate_content=_dead_gem_sync,
+                        generate_content_stream=_dead_gem_sync,
+                    )
+                )
+                async with CassetteVCR("r2-gem-async", cassette_path=gem_apath, mode="strict", profile="strict") as grvcr:
+                    gr_auto = wrap_client(grvcr, dead_auto_gem)
+                    self.assertEqual(
+                        (await gr_auto.models.generate_content(model="gemini-2.5-flash", contents="auto-ns")).text,
+                        "agem-ns",
+                    )
+                    rst_auto = await gr_auto.models.generate_content_stream(model="gemini-2.5-flash", contents="auto-st")
+                    async with rst_auto as rs:
+                        r_auto_chunks = [c async for c in rs]
+                    self.assertTrue(all(isinstance(c, GeminiReplayResponse) for c in r_auto_chunks))
+                    self.assertEqual([c.text for c in r_auto_chunks], ["agem-1-", "agem-2"])
+
+                    gr_exp = wrap_client(grvcr, dead_exp_gem, is_async=True)
+                    self.assertEqual(
+                        (await gr_exp.models.generate_content(model="gemini-2.5-flash", contents="exp-ns")).text,
+                        "agem-ns",
+                    )
+                    rst_exp = await gr_exp.models.generate_content_stream(model="gemini-2.5-flash", contents="exp-st")
+                    self.assertEqual([c.text async for c in rst_exp], ["agem-1-", "agem-2"])
+
+        asyncio.run(_async_r2())
 
 
 if __name__ == "__main__":

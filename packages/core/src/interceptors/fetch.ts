@@ -54,7 +54,7 @@ async function readBoundedResponseBuffer(
     const declaredLength = parseContentLength(resp.headers.get("content-length"));
     if (declaredLength !== undefined && declaredLength > maxResponseBytes) {
       try {
-        await resp.body?.cancel();
+        void resp.body?.cancel().catch(() => {});
       } catch {
         // ignore cancel errors
       }
@@ -85,7 +85,7 @@ async function readBoundedResponseBuffer(
       if (totalBytes > maxResponseBytes) {
         cancelled = true;
         try {
-          await reader.cancel();
+          void reader.cancel().catch(() => {});
         } catch {
           // ignore cancel errors
         }
@@ -98,14 +98,18 @@ async function readBoundedResponseBuffer(
   } catch (err) {
     if (!cancelled) {
       try {
-        await reader.cancel();
+        void reader.cancel().catch(() => {});
       } catch {
         // ignore secondary cancel error
       }
     }
     throw err;
   } finally {
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      // Lock may already be released.
+    }
   }
   return parts.length === 0 ? Buffer.alloc(0) : Buffer.concat(parts, totalBytes);
 }
