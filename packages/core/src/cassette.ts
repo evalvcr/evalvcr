@@ -4,8 +4,9 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | deterministic VCR cassette engine
 
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { atomicWriteFile, withFileLock } from "./file-lock.js";
 import {
   buildFingerprintEnvelope,
   buildFingerprintEnvelopeFromScrubbed,
@@ -30,6 +31,7 @@ import type {
   CassetteInteractionRequestV1,
   CassetteInteractionV1,
   CassetteV1,
+  ConcurrentWritePolicy,
   DriftDiffItem,
   FallbackMatchEvent,
   InteractionKind,
@@ -44,7 +46,7 @@ import type {
 } from "./types.js";
 import { EVALVCR_VERSION } from "./version.js";
 
-export type { FallbackMatchEvent, ScrubCollisionEvent };
+export type { ConcurrentWritePolicy, FallbackMatchEvent, ScrubCollisionEvent };
 
 export interface VCREngineOptions {
   name: string;
@@ -58,6 +60,8 @@ export interface VCREngineOptions {
   allowFallbackMatch?: boolean;
   /** Policy when distinct pre-scrub requests collapse to the same post-scrub fingerprint during recording. Default: "error" in strict profile, "warn" in standard profile. */
   onScrubCollision?: "warn" | "error" | "ignore";
+  /** Policy when the cassette file on disk changes concurrently between load and save(). Default: "error" (fail-closed CAS). */
+  onConcurrentWrite?: ConcurrentWritePolicy;
   /** Opt-in non-sensitive header names included in request fingerprint envelopes. Sensitive auth/cookie/secret headers are rejected. */
   semanticHeaderAllowlist?: readonly string[];
   /** Integrity digest verification mode when loading cassettes from disk. Default: "strict" in strict profile, "if-present" in standard profile. */
@@ -262,6 +266,21 @@ export class InvalidCassetteError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "InvalidCassetteError";
+  }
+}
+
+export class CassetteConcurrentWriteError extends Error {
+  readonly cassetteName: string;
+  readonly cassettePath: string;
+
+  constructor(cassetteName: string, cassettePath: string, message?: string) {
+    super(
+      message ??
+        `Concurrent write detected for cassette "${scrubText(cassetteName)}" at "${scrubText(cassettePath)}". Re-run with onConcurrentWrite: "merge" or "overwrite" if shared-cassette recording is intentional.`
+    );
+    this.name = "CassetteConcurrentWriteError";
+    this.cassetteName = cassetteName;
+    this.cassettePath = cassettePath;
   }
 }
 
@@ -470,6 +489,7 @@ export class VCREngine implements VCRController {
   private readonly saveOnError: boolean;
   private readonly allowFallbackMatch: boolean;
   private readonly onScrubCollision: "warn" | "error" | "ignore";
+  private readonly onConcurrentWrite: ConcurrentWritePolicy;
   private readonly verifyIntegrity: VerifyIntegrityMode;
   private readonly hasExplicitAllowlist: boolean;
   private semanticHeaderAllowlist: string[];
@@ -480,9 +500,12 @@ export class VCREngine implements VCRController {
 
   private fileExistedOnLoad = false;
   private hadExistingFileOnDisk = false;
+  private loadedDiskDigest: string | null = null;
   private loadedCassette: CassetteV1 | null = null;
   private recorded: CassetteInteractionV1[] = [];
   private captured: CassetteInteractionV1[] = [];
+  private savedCapturedCount = 0;
+  private savedRedactedCount = 0;
   private consumedIndices = new Set<number>();
   private firstStrictDrift: CassetteDriftError | null = null;
   private cursor = 0;
@@ -522,6 +545,17 @@ export class VCREngine implements VCRController {
       );
     }
     this.onScrubCollision = onScrubCollision;
+    const onConcurrentWrite = options.onConcurrentWrite ?? "error";
+    if (
+      onConcurrentWrite !== "error" &&
+      onConcurrentWrite !== "merge" &&
+      onConcurrentWrite !== "overwrite"
+    ) {
+      throw new RangeError(
+        `Invalid onConcurrentWrite policy: ${String(onConcurrentWrite)} (expected "error", "merge", or "overwrite")`
+      );
+    }
+    this.onConcurrentWrite = onConcurrentWrite;
     const verifyIntegrity =
       options.verifyIntegrity ??
       (profile === "strict" ? "strict" : "if-present");
@@ -574,23 +608,40 @@ export class VCREngine implements VCRController {
       : undefined;
   }
 
-  private loadFromDisk(): void {
+  private static computeRawBytesDigest(bytes: Uint8Array): string {
+    return createHash("sha256").update(bytes).digest("hex");
+  }
+
+  private static attachCassetteIntegrity(baseCassette: CassetteV1): CassetteV1 {
+    let digestSource: CassetteV1 = baseCassette;
+    try {
+      digestSource = JSON.parse(JSON.stringify(baseCassette)) as CassetteV1;
+    } catch {
+      digestSource = baseCassette;
+    }
+    return {
+      ...baseCassette,
+      integrity: {
+        algorithm: "sha256",
+        digest: computeCassetteIntegrityDigest(digestSource),
+      },
+    };
+  }
+
+  private readRawFileFromDisk(): { bytes: Buffer; digest: string } | null {
     if (!existsSync(this.cassettePath)) {
-      this.fileExistedOnLoad = false;
-      this.recorded = [];
-      return;
+      return null;
     }
+    const bytes = readFileSync(this.cassettePath);
+    return { bytes, digest: VCREngine.computeRawBytesDigest(bytes) };
+  }
 
-    if (this.mode === "record") {
-      // record mode overwrites existing cassette cleanly, but only after a successful run
-      this.fileExistedOnLoad = false;
-      this.hadExistingFileOnDisk = true;
-      this.recorded = [];
-      return;
-    }
-
+  private parseAndVerifyCassetteBytes(
+    rawBytes: Uint8Array,
+    checkIntegrity: boolean
+  ): CassetteV1 {
     const rawText = new TextDecoder("utf-8", { fatal: true })
-      .decode(readFileSync(this.cassettePath))
+      .decode(rawBytes)
       .replace(/^\uFEFF/, "");
     const parsed: unknown = JSON.parse(rawText);
     const validated = validateCassetteV1(parsed);
@@ -600,23 +651,7 @@ export class VCREngine implements VCRController {
       );
     }
 
-    const rawMatchingAllowlist = validated.data.matching?.semanticHeaderAllowlist;
-    if (rawMatchingAllowlist !== undefined) {
-      let loadedAllowlist: string[];
-      try {
-        loadedAllowlist = normalizeSemanticHeaderAllowlist(rawMatchingAllowlist);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new InvalidCassetteError(
-          `Invalid cassette file "${scrubText(this.cassettePath)}": ${scrubText(msg)}`
-        );
-      }
-      if (!this.hasExplicitAllowlist && loadedAllowlist.length > 0) {
-        this.semanticHeaderAllowlist = loadedAllowlist;
-      }
-    }
-
-    if (this.verifyIntegrity !== "off") {
+    if (checkIntegrity && this.verifyIntegrity !== "off") {
       const rawIntegrity = (parsed as Record<string, unknown>).integrity;
       if (rawIntegrity !== undefined) {
         const intObj =
@@ -650,9 +685,49 @@ export class VCREngine implements VCRController {
       }
     }
 
+    return validated.data;
+  }
+
+  private loadFromDisk(): void {
+    const disk = this.readRawFileFromDisk();
+    if (!disk) {
+      this.fileExistedOnLoad = false;
+      this.loadedDiskDigest = null;
+      this.recorded = [];
+      return;
+    }
+
+    if (this.mode === "record") {
+      // record mode overwrites existing cassette cleanly, but only after a successful run
+      this.fileExistedOnLoad = false;
+      this.hadExistingFileOnDisk = true;
+      this.loadedDiskDigest = disk.digest;
+      this.recorded = [];
+      return;
+    }
+
+    const validatedData = this.parseAndVerifyCassetteBytes(disk.bytes, true);
+
+    const rawMatchingAllowlist = validatedData.matching?.semanticHeaderAllowlist;
+    if (rawMatchingAllowlist !== undefined) {
+      let loadedAllowlist: string[];
+      try {
+        loadedAllowlist = normalizeSemanticHeaderAllowlist(rawMatchingAllowlist);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new InvalidCassetteError(
+          `Invalid cassette file "${scrubText(this.cassettePath)}": ${scrubText(msg)}`
+        );
+      }
+      if (!this.hasExplicitAllowlist && loadedAllowlist.length > 0) {
+        this.semanticHeaderAllowlist = loadedAllowlist;
+      }
+    }
+
     this.fileExistedOnLoad = true;
-    this.loadedCassette = validated.data;
-    this.recorded = validated.data.interactions;
+    this.loadedDiskDigest = disk.digest;
+    this.loadedCassette = validatedData;
+    this.recorded = validatedData.interactions;
   }
 
   private isRecordingEffectiveMode(): boolean {
@@ -1553,19 +1628,69 @@ export class VCREngine implements VCRController {
       ...(cassetteMetadata !== undefined ? { metadata: cassetteMetadata } : {}),
       interactions,
     };
-    let digestSource: CassetteV1 = baseCassette;
-    try {
-      digestSource = JSON.parse(JSON.stringify(baseCassette)) as CassetteV1;
-    } catch {
-      digestSource = baseCassette;
-    }
-    return {
-      ...baseCassette,
-      integrity: {
-        algorithm: "sha256",
-        digest: computeCassetteIntegrityDigest(digestSource),
+    return VCREngine.attachCassetteIntegrity(baseCassette);
+  }
+
+  private mergeWithOnDiskCassette(
+    existing: CassetteV1,
+    local: CassetteV1
+  ): CassetteV1 {
+    const newlyCaptured = this.captured
+      .slice(this.savedCapturedCount)
+      .filter((item): item is CassetteInteractionV1 => item !== undefined);
+    const mergedInteractions = [...existing.interactions, ...newlyCaptured].map(
+      (item, index) => ({ ...item, seq: index })
+    );
+
+    const existingTs = Date.parse(existing.createdAt);
+    const localTs = Date.parse(local.createdAt);
+    const earliestCreatedAt =
+      Number.isFinite(existingTs) && Number.isFinite(localTs)
+        ? existingTs <= localTs
+          ? existing.createdAt
+          : local.createdAt
+        : existing.createdAt;
+
+    const mergedRules = Array.from(
+      new Set([
+        ...existing.scrubbing.rulesApplied,
+        ...local.scrubbing.rulesApplied,
+      ])
+    );
+    const deltaRedacted = Math.max(
+      0,
+      local.scrubbing.redactedCount - this.savedRedactedCount
+    );
+
+    const mergedAllowlist = normalizeSemanticHeaderAllowlist([
+      ...(existing.matching?.semanticHeaderAllowlist ?? []),
+      ...(local.matching?.semanticHeaderAllowlist ?? []),
+    ]);
+
+    const mergedMetadata =
+      existing.metadata !== undefined || local.metadata !== undefined
+        ? { ...(existing.metadata ?? {}), ...(local.metadata ?? {}) }
+        : undefined;
+
+    const baseMerged: CassetteV1 = {
+      schemaVersion: "evalvcr.cassette.v1",
+      id: existing.id,
+      name: local.name,
+      createdAt: earliestCreatedAt,
+      updatedAt: local.updatedAt,
+      runtime: local.runtime,
+      scrubbing: {
+        enabled: existing.scrubbing.enabled && local.scrubbing.enabled,
+        redactedCount: existing.scrubbing.redactedCount + deltaRedacted,
+        rulesApplied: mergedRules,
       },
+      ...(mergedAllowlist.length > 0
+        ? { matching: { semanticHeaderAllowlist: mergedAllowlist } }
+        : {}),
+      ...(mergedMetadata !== undefined ? { metadata: mergedMetadata } : {}),
+      interactions: mergedInteractions,
     };
+    return VCREngine.attachCassetteIntegrity(baseMerged);
   }
 
   getStats(): {
@@ -1590,26 +1715,39 @@ export class VCREngine implements VCRController {
   }
 
   async save(): Promise<string> {
-    const cassette = this.getCassette();
-    mkdirSync(dirname(this.cassettePath), { recursive: true });
-    const tmpPath = `${this.cassettePath}.tmp-${process.pid}-${Date.now()}`;
-    try {
-      writeFileSync(tmpPath, `${JSON.stringify(cassette, null, 2)}\n`, "utf8");
-      renameSync(tmpPath, this.cassettePath);
-    } catch (err) {
-      try {
-        unlinkSync(tmpPath);
-      } catch {
-        // Temp file may not exist if the write itself failed.
+    return withFileLock(this.cassettePath, async () => {
+      const localCassette = this.getCassette();
+      const disk = this.readRawFileFromDisk();
+      const diskDigest = disk?.digest ?? null;
+
+      let cassetteToWrite = localCassette;
+      if (this.onConcurrentWrite === "merge" && disk !== null) {
+        const existing = this.parseAndVerifyCassetteBytes(disk.bytes, true);
+        cassetteToWrite = this.mergeWithOnDiskCassette(
+          existing,
+          localCassette
+        );
+      } else if (diskDigest !== this.loadedDiskDigest) {
+        if (this.onConcurrentWrite === "error") {
+          throw new CassetteConcurrentWriteError(this.name, this.cassettePath);
+        }
       }
-      throw err;
-    }
-    this.loadedCassette = cassette;
-    this.recorded = cassette.interactions;
-    this.fileExistedOnLoad = true;
-    this.hadExistingFileOnDisk = true;
-    this.dirty = false;
-    return this.cassettePath;
+
+      const serialized = `${JSON.stringify(cassetteToWrite, null, 2)}\n`;
+      await atomicWriteFile(this.cassettePath, serialized);
+
+      this.loadedDiskDigest = createHash("sha256")
+        .update(serialized, "utf8")
+        .digest("hex");
+      this.loadedCassette = cassetteToWrite;
+      this.recorded = cassetteToWrite.interactions;
+      this.savedCapturedCount = this.captured.length;
+      this.savedRedactedCount = localCassette.scrubbing.redactedCount;
+      this.fileExistedOnLoad = true;
+      this.hadExistingFileOnDisk = true;
+      this.dirty = false;
+      return this.cassettePath;
+    });
   }
 
   async saveIfDirty(): Promise<void> {

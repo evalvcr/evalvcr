@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import contextmanager
 import copy
 import hashlib
 import inspect
@@ -14,6 +15,7 @@ import json
 import math
 import os
 import platform
+import secrets
 import re
 import tempfile
 import time
@@ -22,7 +24,7 @@ import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from evalvcr._version import __version__
 from evalvcr.faults import (
@@ -62,6 +64,10 @@ VALID_VERIFY_INTEGRITY_MODES: frozenset[str] = frozenset(
     {"if-present", "strict", "off"}
 )
 
+VALID_CONCURRENT_WRITE_POLICIES: frozenset[str] = frozenset(
+    {"error", "merge", "overwrite"}
+)
+
 VALID_REPORT_STATUSES: frozenset[str] = frozenset({"passed", "failed", "error"})
 
 _HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z", re.ASCII)
@@ -78,6 +84,302 @@ _MISSING = object()
 
 class InvalidCassetteError(ValueError):
     """Raised when a cassette file fails JSON or schema validation."""
+
+
+class CassetteConcurrentWriteError(RuntimeError):
+    """Raised when a cassette on disk was modified concurrently before save()."""
+
+    def __init__(self, cassette_name: str, cassette_path: str | Path) -> None:
+        self.cassette_name = scrub_text(str(cassette_name))
+        self.cassette_path = scrub_text(str(cassette_path))
+        super().__init__(
+            f'Concurrent write conflict for cassette "{self.cassette_name}" at '
+            f'"{self.cassette_path}": file on disk changed since it was loaded. '
+            "Pass on_concurrent_write='merge' or 'overwrite' to override fail-closed CAS."
+        )
+
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
+_WIN32_KERNEL32: Any = None
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        global _WIN32_KERNEL32
+        import ctypes
+        from ctypes import wintypes
+
+        if _WIN32_KERNEL32 is None:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.GetExitCodeProcess.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            k32.GetExitCodeProcess.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            _WIN32_KERNEL32 = k32
+        handle = _WIN32_KERNEL32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == 5
+        try:
+            exit_code = wintypes.DWORD(0)
+            if not _WIN32_KERNEL32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == _STILL_ACTIVE
+        finally:
+            _WIN32_KERNEL32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _is_transient_windows_fs_error(exc: OSError) -> bool:
+    return (
+        isinstance(exc, PermissionError)
+        or getattr(exc, "winerror", None) in (5, 32, 33)
+        or exc.errno in (13, 16)
+    )
+
+
+def _unlink_with_retry(path: Path) -> None:
+    for attempt in range(8):
+        try:
+            path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if _is_transient_windows_fs_error(exc) and attempt < 7:
+                time.sleep(0.005 + attempt * 0.003)
+                continue
+            return
+
+
+def _try_break_stale_lock(lock_path: Path, stale_s: float) -> bool:
+    try:
+        st = lock_path.stat()
+    except OSError:
+        return False
+    if (time.time() - st.st_mtime) <= stale_s:
+        return False
+    try:
+        raw = lock_path.read_text(encoding="utf-8")
+        meta = json.loads(raw) if raw.strip() else {}
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        meta = {}
+    pid = meta.get("pid") if isinstance(meta, dict) else None
+    if isinstance(pid, int) and not isinstance(pid, bool) and _is_pid_alive(pid):
+        return False
+    expected_token = meta.get("token") if isinstance(meta, dict) else None
+    if expected_token is not None:
+        try:
+            cur_meta = json.loads(lock_path.read_text(encoding="utf-8"))
+            if isinstance(cur_meta, dict) and cur_meta.get("token") != expected_token:
+                return False
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            return False
+    try:
+        lock_path.unlink()
+        return True
+    except OSError:
+        return False
+
+
+@contextmanager
+def _file_lock(
+    target_path: Path,
+    *,
+    timeout_s: float = 10.0,
+    stale_s: float = 30.0,
+) -> Iterator[None]:
+    """Cross-process advisory lock using O_CREAT|O_EXCL, stale recovery, and token-checked release."""
+    lock_path = Path(f"{target_path}.lock")
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex
+    lock_payload = json.dumps(
+        {"pid": os.getpid(), "token": token, "createdAt": _utc_now_iso()},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    deadline = time.monotonic() + timeout_s
+    delay_s = 0.01
+    acquired = False
+
+    while True:
+        try:
+            fd = os.open(
+                str(lock_path),
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o600,
+            )
+            try:
+                os.write(fd, lock_payload)
+            finally:
+                os.close(fd)
+            acquired = True
+            break
+        except FileExistsError:
+            if _try_break_stale_lock(lock_path, stale_s):
+                continue
+        except OSError as exc:
+            if not _is_transient_windows_fs_error(exc):
+                raise
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f'Timed out after {timeout_s:.1f}s waiting for cassette lock "{scrub_text(str(lock_path))}"'
+            ) from None
+        time.sleep(delay_s * (0.5 + secrets.randbelow(500) / 1000.0))
+        delay_s = min(0.1, delay_s * 1.5)
+
+    try:
+        yield
+    finally:
+        if acquired:
+            try:
+                raw = lock_path.read_text(encoding="utf-8")
+                meta = json.loads(raw)
+                if isinstance(meta, dict) and meta.get("token") == token:
+                    _unlink_with_retry(lock_path)
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                pass
+
+
+def _read_disk_bytes_and_digest(path: Path) -> tuple[bytes | None, str | None]:
+    for attempt in range(8):
+        try:
+            raw = path.read_bytes()
+            return raw, hashlib.sha256(raw).hexdigest()
+        except FileNotFoundError:
+            return None, None
+        except OSError as exc:
+            if _is_transient_windows_fs_error(exc) and attempt < 7:
+                time.sleep(0.005 + attempt * 0.003)
+                continue
+            raise
+    return None, None
+
+
+def _atomic_write_bytes(target_path: Path, raw_bytes: bytes) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target_path.name}.",
+        suffix=".tmp",
+        dir=str(target_path.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        last_err: OSError | None = None
+        for attempt in range(10):
+            try:
+                os.replace(tmp_path, target_path)
+                last_err = None
+                break
+            except OSError as exc:
+                if _is_transient_windows_fs_error(exc) and attempt < 9:
+                    last_err = exc
+                    time.sleep(0.01 + attempt * 0.002)
+                    continue
+                raise
+        if last_err is not None:
+            raise last_err
+    except Exception:
+        _unlink_with_retry(tmp_path)
+        raise
+
+
+def _merge_cassettes(
+    existing_disk: dict[str, Any],
+    incoming: dict[str, Any],
+    new_interactions: list[dict[str, Any]],
+    new_redacted_count: int,
+) -> dict[str, Any]:
+    merged_interactions = [
+        copy.deepcopy(item) for item in existing_disk.get("interactions", [])
+    ] + [copy.deepcopy(item) for item in new_interactions]
+    for seq, item in enumerate(merged_interactions):
+        item["seq"] = seq
+
+    existing_scrub = existing_disk.get("scrubbing") or {}
+    incoming_scrub = incoming.get("scrubbing") or {}
+    rules_applied: list[str] = []
+    for rule in [
+        *(existing_scrub.get("rulesApplied") or []),
+        *(incoming_scrub.get("rulesApplied") or []),
+    ]:
+        if isinstance(rule, str) and rule not in rules_applied:
+            rules_applied.append(rule)
+
+    existing_matching = existing_disk.get("matching")
+    incoming_matching = incoming.get("matching")
+    raw_allowlist: list[str] = []
+    if isinstance(existing_matching, dict) and isinstance(
+        existing_matching.get("semanticHeaderAllowlist"), list
+    ):
+        raw_allowlist.extend(existing_matching["semanticHeaderAllowlist"])
+    if isinstance(incoming_matching, dict) and isinstance(
+        incoming_matching.get("semanticHeaderAllowlist"), list
+    ):
+        raw_allowlist.extend(incoming_matching["semanticHeaderAllowlist"])
+    merged_allowlist = normalize_semantic_header_allowlist(raw_allowlist)
+
+    existing_created = existing_disk.get("createdAt")
+    incoming_created = incoming.get("createdAt")
+    if isinstance(existing_created, str) and isinstance(incoming_created, str):
+        created_at = min(existing_created, incoming_created)
+    elif isinstance(existing_created, str):
+        created_at = existing_created
+    else:
+        created_at = incoming_created
+
+    merged_metadata: dict[str, Any] | None = None
+    if isinstance(existing_disk.get("metadata"), dict):
+        merged_metadata = copy.deepcopy(existing_disk["metadata"])
+    if isinstance(incoming.get("metadata"), dict):
+        if merged_metadata is None:
+            merged_metadata = copy.deepcopy(incoming["metadata"])
+        else:
+            merged_metadata.update(copy.deepcopy(incoming["metadata"]))
+
+    merged: dict[str, Any] = {
+        "schemaVersion": "evalvcr.cassette.v1",
+        "id": existing_disk["id"],
+        "name": incoming["name"],
+        "createdAt": created_at,
+        "updatedAt": incoming["updatedAt"],
+        "runtime": copy.deepcopy(incoming["runtime"]),
+        "scrubbing": {
+            "enabled": bool(existing_scrub.get("enabled", True))
+            and bool(incoming_scrub.get("enabled", True)),
+            "redactedCount": int(existing_scrub.get("redactedCount", 0))
+            + max(0, int(new_redacted_count)),
+            "rulesApplied": rules_applied,
+        },
+        "interactions": merged_interactions,
+    }
+    if merged_allowlist:
+        merged["matching"] = {"semanticHeaderAllowlist": merged_allowlist}
+    if merged_metadata is not None:
+        merged["metadata"] = merged_metadata
+    merged["integrity"] = {
+        "algorithm": "sha256",
+        "digest": compute_cassette_integrity_digest(merged),
+    }
+    return merged
 
 
 def _walk_non_finite(value: Any, path: str, errors: list[str]) -> None:
@@ -973,6 +1275,7 @@ class CassetteVCR:
         on_scrub_collision: str | None = None,
         semantic_header_allowlist: Sequence[str] | None = None,
         verify_integrity: str | None = None,
+        on_concurrent_write: str = "error",
         save_on_error: bool = False,
         request_normalizers: Sequence[RequestNormalizer] | None = None,
         faults: Sequence[dict[str, Any]] | None = None,
@@ -1007,6 +1310,11 @@ class CassetteVCR:
                 f"Invalid verify_integrity mode: {resolved_verify_integrity!r} "
                 "(expected 'if-present', 'strict', or 'off')"
             )
+        if on_concurrent_write not in VALID_CONCURRENT_WRITE_POLICIES:
+            raise ValueError(
+                f"Invalid on_concurrent_write policy: {on_concurrent_write!r} "
+                "(expected 'error', 'merge', or 'overwrite')"
+            )
         self.name = name
         self.mode = mode
         self.profile = profile
@@ -1014,6 +1322,7 @@ class CassetteVCR:
         self.allow_fallback_match = allow_fallback_match
         self.on_scrub_collision = resolved_collision
         self.verify_integrity = resolved_verify_integrity
+        self.on_concurrent_write = on_concurrent_write
         self._explicit_semantic_header_allowlist = semantic_header_allowlist is not None
         self.semantic_header_allowlist: list[str] = normalize_semantic_header_allowlist(
             semantic_header_allowlist
@@ -1050,9 +1359,12 @@ class CassetteVCR:
 
         self._file_existed_on_load = False
         self.had_existing_file = False
+        self._loaded_disk_digest: str | None = None
         self._loaded_cassette: dict[str, Any] | None = None
         self._recorded: list[dict[str, Any]] = []
         self._captured: list[dict[str, Any]] = []
+        self._saved_captured_count = 0
+        self._saved_redacted_count = 0
         self._consumed_indices: set[int] = set()
         self._fault_consumed_indices: set[int] = set()
         self._trace_events: list[tuple[str, dict[str, Any]]] = []
@@ -1102,12 +1414,15 @@ class CassetteVCR:
             )
 
     def _load_from_disk(self) -> None:
-        self.had_existing_file = self.cassette_path.is_file()
-        if not self.had_existing_file:
+        raw_bytes, disk_digest = _read_disk_bytes_and_digest(self.cassette_path)
+        self.had_existing_file = raw_bytes is not None
+        if raw_bytes is None:
             self._file_existed_on_load = False
+            self._loaded_disk_digest = None
             self._recorded = []
             return
 
+        self._loaded_disk_digest = disk_digest
         if self.mode == "record":
             # Record mode starts a fresh capture, but still remembers the file
             # existed so an aborted interact() cannot wipe it via save_if_dirty().
@@ -1115,10 +1430,10 @@ class CassetteVCR:
             self._recorded = []
             return
 
-        raw_text = self.cassette_path.read_text(encoding="utf-8-sig")
         try:
+            raw_text = raw_bytes.decode("utf-8-sig")
             parsed = json.loads(raw_text)
-        except json.JSONDecodeError as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise InvalidCassetteError(
                 f'Invalid JSON in cassette file "{self.cassette_path}": {exc}'
             ) from exc
@@ -2115,29 +2430,55 @@ class CassetteVCR:
         }
 
     def save(self) -> str:
-        cassette = self.get_cassette()
+        incoming = self.get_cassette()
+        newly_captured = [
+            copy.deepcopy(item)
+            for item in self._captured[self._saved_captured_count :]
+            if isinstance(item, dict)
+        ]
+        incoming_redacted = int(incoming.get("scrubbing", {}).get("redactedCount", 0))
+        new_redacted_delta = max(0, incoming_redacted - self._saved_redacted_count)
         self.cassette_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(cassette, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{self.cassette_path.name}.",
-            suffix=".tmp",
-            dir=str(self.cassette_path.parent),
-        )
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp_path, self.cassette_path)
-        except Exception:
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
-            raise
-        self._loaded_cassette = cassette
-        self._recorded = list(cassette["interactions"])
+        with _file_lock(self.cassette_path):
+            disk_bytes, disk_digest = _read_disk_bytes_and_digest(self.cassette_path)
+            cassette_to_write = incoming
+            if disk_digest != self._loaded_disk_digest and self.on_concurrent_write == "error":
+                raise CassetteConcurrentWriteError(self.name, self.cassette_path)
+            if self.on_concurrent_write == "merge" and disk_bytes is not None:
+                try:
+                    parsed_disk = json.loads(disk_bytes.decode("utf-8-sig"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise InvalidCassetteError(
+                        f'Invalid JSON in cassette file "{scrub_text(str(self.cassette_path))}": {exc}'
+                    ) from exc
+                validated_disk = validate_cassette_v1(parsed_disk)
+                if not validated_disk.valid or validated_disk.data is None:
+                    raise InvalidCassetteError(
+                        f'Invalid cassette file "{scrub_text(str(self.cassette_path))}": '
+                        f'{"; ".join(validated_disk.errors)}'
+                    )
+                cassette_to_write = _merge_cassettes(
+                    validated_disk.data,
+                    incoming,
+                    newly_captured,
+                    new_redacted_delta,
+                )
+
+            payload = (
+                json.dumps(
+                    cassette_to_write, indent=2, ensure_ascii=False, allow_nan=False
+                )
+                + "\n"
+            )
+            written_bytes = payload.encode("utf-8")
+            _atomic_write_bytes(self.cassette_path, written_bytes)
+            new_digest = hashlib.sha256(written_bytes).hexdigest()
+
+        self._loaded_disk_digest = new_digest
+        self._loaded_cassette = cassette_to_write
+        self._recorded = list(cassette_to_write["interactions"])
+        self._saved_captured_count = len(self._captured)
+        self._saved_redacted_count = incoming_redacted
         self._file_existed_on_load = True
         self.had_existing_file = True
         self._dirty = False
@@ -2190,6 +2531,7 @@ def with_vcr(
     profile: str = "standard",
     semantic_header_allowlist: Sequence[str] | None = None,
     verify_integrity: str | None = None,
+    on_concurrent_write: str = "error",
     **options: Any,
 ) -> Any:
     with CassetteVCR(
@@ -2197,6 +2539,7 @@ def with_vcr(
         profile=profile,
         semantic_header_allowlist=semantic_header_allowlist,
         verify_integrity=verify_integrity,
+        on_concurrent_write=on_concurrent_write,
         **options,
     ) as vcr:
         return fn(vcr)

@@ -28,6 +28,14 @@ await storage.saveRun(report);
 const recentRuns = await storage.listRuns({ limit: 20 });
 ```
 
+## Branch Scoping vs. Security Isolation
+
+`scopeToBranch` defaults to `false` and acts as a **convenience query filter** for PR-branch run history, **not** a multi-tenant authorization or data-isolation boundary:
+
+- When `scopeToBranch` is `false` (default), `getRun()` and `listRuns()` query across all branches in `evalvcr_runs` unless `listRuns({ branch })` specifies a branch filter.
+- When `scopeToBranch` is `true`, `getRun()` scopes queries to `branchContext.branch` (`WHERE run_id = $1 AND branch = $2`) and `listRuns()` defaults to `branchContext.branch`. Passing `listRuns({ branch: "other" })` still intentionally queries `"other"`, and `saveRun()` persists into the shared `evalvcr_runs` table (using scrubbed `report.runtime.branch` when set, falling back to `branchContext.branch`).
+- For strict tenant or environment isolation, use separate Neon branches or databases, dedicated Postgres roles, or Postgres Row-Level Security (RLS) policies on `evalvcr_runs`.
+
 ## Links
 
 - [Neon Postgres Self-Hosting Guide](https://evalvcr.mintlify.site/ci-and-action#optional-neon-pr-branch-storage)
