@@ -5,10 +5,15 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | zero-dependency read-only MCP stdio server
 
 import {
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  fstatSync,
   lstatSync,
+  openSync,
   readdirSync,
-  readFileSync,
+  readlinkSync,
+  readSync,
   realpathSync,
   statSync,
 } from "node:fs";
@@ -57,6 +62,8 @@ const JSONRPC_INTERNAL_ERROR = -32603;
 const DEFAULT_MAX_FILE_BYTES = 50 * 1024 * 1024;
 const DEFAULT_MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const MAX_PATH_LENGTH = 4096;
+const READ_CHUNK_BYTES = 64 * 1024;
+const MAX_SYMLINK_HOPS = 40;
 
 const PRUNE_DIRS = new Set([
   ".git",
@@ -410,6 +417,92 @@ function displayRelativePath(rootReal: string, absPath: string): string {
   return scrubText(absPath.replace(/\\/g, "/"));
 }
 
+function normalizeWinExtendedPrefix(targetPath: string): string {
+  if (process.platform === "win32") {
+    const winExtended = /^\\\\\?\\([a-zA-Z]:\\.*)/.exec(targetPath);
+    if (winExtended?.[1]) {
+      return winExtended[1];
+    }
+  }
+  return targetPath;
+}
+
+function assertNoEscapingSymlinks(
+  resolvedPath: string,
+  rootReal: string,
+  fieldName: string
+): void {
+  const initialRel = relative(rootReal, resolvedPath);
+  const remaining =
+    initialRel === "" ? [] : initialRel.split(/[\\/]/).filter(Boolean);
+  let current = rootReal;
+  let hops = 0;
+
+  while (remaining.length > 0) {
+    const seg = remaining.shift()!;
+    current = resolve(current, seg);
+    if (!isWithinRoot(rootReal, current)) {
+      throw new McpRpcError(
+        JSONRPC_INVALID_PARAMS,
+        `Invalid parameter "${fieldName}": resolved symlink target escapes workspace root.`
+      );
+    }
+    let lst;
+    try {
+      lst = lstatSync(current);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        const finalCandidate = resolve(current, ...remaining);
+        if (!isWithinRoot(rootReal, finalCandidate)) {
+          throw new McpRpcError(
+            JSONRPC_INVALID_PARAMS,
+            `Invalid parameter "${fieldName}": resolved symlink target escapes workspace root.`
+          );
+        }
+        return;
+      }
+      throw new McpRpcError(
+        JSONRPC_INVALID_PARAMS,
+        `Invalid parameter "${fieldName}": unable to inspect path component.`
+      );
+    }
+    if (lst.isSymbolicLink()) {
+      hops += 1;
+      if (hops > MAX_SYMLINK_HOPS) {
+        throw new McpRpcError(
+          JSONRPC_INVALID_PARAMS,
+          `Invalid parameter "${fieldName}": symlink loop detected.`
+        );
+      }
+      let rawTarget: string;
+      try {
+        rawTarget = readlinkSync(current);
+      } catch {
+        throw new McpRpcError(
+          JSONRPC_INVALID_PARAMS,
+          `Invalid parameter "${fieldName}": unable to inspect symbolic link target.`
+        );
+      }
+      const cleanTarget = normalizeWinExtendedPrefix(rawTarget);
+      const resolvedTarget = isAbsolute(cleanTarget)
+        ? resolve(cleanTarget)
+        : resolve(dirname(current), cleanTarget);
+      if (!isWithinRoot(rootReal, resolvedTarget)) {
+        throw new McpRpcError(
+          JSONRPC_INVALID_PARAMS,
+          `Invalid parameter "${fieldName}": resolved symlink target escapes workspace root.`
+        );
+      }
+      const targetRel = relative(rootReal, resolvedTarget);
+      const targetSegs =
+        targetRel === "" ? [] : targetRel.split(/[\\/]/).filter(Boolean);
+      current = rootReal;
+      remaining.unshift(...targetSegs);
+    }
+  }
+}
+
 function validateAndResolvePath(
   rawValue: unknown,
   fieldName: string,
@@ -523,6 +616,8 @@ function validateAndResolvePath(
     );
   }
 
+  assertNoEscapingSymlinks(resolved, rootReal, fieldName);
+
   const realTarget = existsSync(resolved)
     ? safeRealpath(resolved)
     : nearestExistingRealpath(resolved);
@@ -550,41 +645,121 @@ function assertAllowedKeys(
   }
 }
 
-function readLocalTextFile(
+export function readLocalTextFile(
   absPath: string,
   displayPath: string,
-  maxFileBytes: number
+  maxFileBytes: number,
+  rootReal: string
 ): string {
-  if (!existsSync(absPath)) {
-    throw new McpToolExecutionError(`File not found: ${displayPath}`);
-  }
-  let st;
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd: number;
   try {
-    st = statSync(absPath);
+    fd = openSync(absPath, openFlags);
   } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      throw new McpToolExecutionError(`File not found: ${displayPath}`);
+    }
+    if (code === "ELOOP" || code === "EMLINK" || code === "EFTYPE") {
+      throw new McpToolExecutionError(
+        `Refusing to read symbolic link: ${displayPath}`
+      );
+    }
+    if (code === "EISDIR") {
+      throw new McpToolExecutionError(
+        `Expected a file but got directory: ${displayPath}`
+      );
+    }
+    if (process.platform === "win32" && (code === "EACCES" || code === "EPERM")) {
+      try {
+        const probe = lstatSync(absPath);
+        if (probe.isSymbolicLink()) {
+          throw new McpToolExecutionError(
+            `Refusing to read symbolic link: ${displayPath}`
+          );
+        }
+        if (probe.isDirectory()) {
+          throw new McpToolExecutionError(
+            `Expected a file but got directory: ${displayPath}`
+          );
+        }
+      } catch (probeErr) {
+        if (probeErr instanceof McpToolExecutionError) {
+          throw probeErr;
+        }
+      }
+    }
     const msg = err instanceof Error ? err.message : String(err);
-    throw new McpToolExecutionError(`Cannot stat file "${displayPath}": ${msg}`);
-  }
-  if (st.isDirectory()) {
     throw new McpToolExecutionError(
-      `Expected a file but got directory: ${displayPath}`
+      `Unable to read file "${displayPath}": ${msg}`
     );
   }
-  if (!st.isFile()) {
-    throw new McpToolExecutionError(`Unsupported path type: ${displayPath}`);
-  }
-  if (st.size > maxFileBytes) {
-    throw new McpToolExecutionError(
-      `File "${displayPath}" exceeds maximum allowed size (${maxFileBytes} bytes).`
-    );
-  }
+
   try {
-    const rawBuf = readFileSync(absPath);
-    if (rawBuf.byteLength > maxFileBytes) {
+    const st = fstatSync(fd);
+    if (st.isDirectory()) {
+      throw new McpToolExecutionError(
+        `Expected a file but got directory: ${displayPath}`
+      );
+    }
+    if (!st.isFile()) {
+      throw new McpToolExecutionError(`Unsupported path type: ${displayPath}`);
+    }
+    if (st.size > maxFileBytes) {
       throw new McpToolExecutionError(
         `File "${displayPath}" exceeds maximum allowed size (${maxFileBytes} bytes).`
       );
     }
+
+    let lst;
+    try {
+      lst = lstatSync(absPath);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new McpToolExecutionError(
+        `Unable to verify file path "${displayPath}": ${msg}`
+      );
+    }
+    if (lst.isSymbolicLink()) {
+      throw new McpToolExecutionError(
+        `Refusing to read symbolic link: ${displayPath}`
+      );
+    }
+    if (
+      st.ino !== 0 &&
+      lst.ino !== 0 &&
+      (st.dev !== lst.dev || st.ino !== lst.ino)
+    ) {
+      throw new McpToolExecutionError(
+        `File path changed while opening: ${displayPath}`
+      );
+    }
+    if (!isWithinRoot(rootReal, safeRealpath(absPath))) {
+      throw new McpToolExecutionError(
+        `Resolved path escapes workspace root: ${displayPath}`
+      );
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const remainingBudget = maxFileBytes + 1 - totalBytes;
+      const toRead = Math.min(READ_CHUNK_BYTES, remainingBudget);
+      const chunk = Buffer.allocUnsafe(toRead);
+      const bytesRead = readSync(fd, chunk, 0, toRead, null);
+      if (bytesRead === 0) {
+        break;
+      }
+      totalBytes += bytesRead;
+      if (totalBytes > maxFileBytes) {
+        throw new McpToolExecutionError(
+          `File "${displayPath}" exceeds maximum allowed size (${maxFileBytes} bytes).`
+        );
+      }
+      chunks.push(bytesRead === toRead ? chunk : chunk.subarray(0, bytesRead));
+    }
+    const rawBuf =
+      chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, totalBytes);
     const decoded = new TextDecoder("utf-8", { fatal: true }).decode(rawBuf);
     return decoded.replace(/^\uFEFF/, "");
   } catch (err) {
@@ -592,16 +767,21 @@ function readLocalTextFile(
       throw err;
     }
     const msg = err instanceof Error ? err.message : String(err);
-    throw new McpToolExecutionError(`Unable to read file "${displayPath}": ${msg}`);
+    throw new McpToolExecutionError(
+      `Unable to read file "${displayPath}": ${msg}`
+    );
+  } finally {
+    closeSync(fd);
   }
 }
 
 function readLocalJsonFile(
   absPath: string,
   displayPath: string,
-  maxFileBytes: number
+  maxFileBytes: number,
+  rootReal: string
 ): unknown {
-  const raw = readLocalTextFile(absPath, displayPath, maxFileBytes);
+  const raw = readLocalTextFile(absPath, displayPath, maxFileBytes, rootReal);
   try {
     return JSON.parse(raw) as unknown;
   } catch (err) {
@@ -632,10 +812,11 @@ function collectScrubTargets(
 
   const walk = (dir: string): void => {
     const realDir = safeRealpath(dir);
-    if (!isWithinRoot(rootReal, realDir) || visitedDirs.has(realDir)) {
+    const dirKey = process.platform === "win32" ? realDir.toLowerCase() : realDir;
+    if (!isWithinRoot(rootReal, realDir) || visitedDirs.has(dirKey)) {
       return;
     }
-    visitedDirs.add(realDir);
+    visitedDirs.add(dirKey);
 
     let entries;
     try {
@@ -662,7 +843,12 @@ function collectScrubTargets(
       } catch {
         continue;
       }
-      const realFull = safeRealpath(full);
+      let realFull: string;
+      try {
+        realFull = realpathSync(full);
+      } catch {
+        continue;
+      }
       if (!isWithinRoot(rootReal, realFull)) {
         continue;
       }
@@ -675,8 +861,10 @@ function collectScrubTargets(
       if (targetStat.isDirectory()) {
         walk(realFull);
       } else if (targetStat.isFile() && entry.name.endsWith(".evalvcr.json")) {
-        if (!seenFiles.has(realFull)) {
-          seenFiles.add(realFull);
+        const fileKey =
+          process.platform === "win32" ? realFull.toLowerCase() : realFull;
+        if (!seenFiles.has(fileKey)) {
+          seenFiles.add(fileKey);
           out.push(realFull);
         }
       }
@@ -694,7 +882,7 @@ function inspectCassetteFile(
   maxFileBytes: number
 ): InspectCassetteResult {
   const display = displayRelativePath(rootReal, absPath);
-  const parsed = readLocalJsonFile(absPath, display, maxFileBytes);
+  const parsed = readLocalJsonFile(absPath, display, maxFileBytes, rootReal);
   const validated = validateCassetteV1(parsed);
   if (!validated.valid) {
     throw new McpToolExecutionError(
@@ -774,7 +962,7 @@ function verifyCassetteFile(
   const display = displayRelativePath(rootReal, absPath);
   let rawText: string;
   try {
-    rawText = readLocalTextFile(absPath, display, maxFileBytes);
+    rawText = readLocalTextFile(absPath, display, maxFileBytes, rootReal);
   } catch (err) {
     if (
       err instanceof McpToolExecutionError &&
@@ -937,7 +1125,7 @@ function runScrubCheck(
     const rel = displayRelativePath(rootReal, filePath);
     let parsed: unknown;
     try {
-      parsed = readLocalJsonFile(filePath, rel, maxFileBytes);
+      parsed = readLocalJsonFile(filePath, rel, maxFileBytes, rootReal);
     } catch (err) {
       if (!isDirectoryTarget) {
         throw err;
@@ -1018,7 +1206,8 @@ function diffReportFiles(
   const baselineParsed = readLocalJsonFile(
     baselineAbsPath,
     baselineDisplay,
-    maxFileBytes
+    maxFileBytes,
+    rootReal
   );
   const baselineChecked = validateReportV1(baselineParsed);
   if (!baselineChecked.valid) {
@@ -1030,7 +1219,8 @@ function diffReportFiles(
   const currentParsed = readLocalJsonFile(
     currentAbsPath,
     currentDisplay,
-    maxFileBytes
+    maxFileBytes,
+    rootReal
   );
   const currentChecked = validateReportV1(currentParsed);
   if (!currentChecked.valid) {

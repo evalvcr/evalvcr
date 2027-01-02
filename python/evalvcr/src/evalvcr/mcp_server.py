@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import codecs
 import copy
+import errno
 import io
 import json
 import math
@@ -301,7 +302,7 @@ def _is_within_root(root_real: str, target_real: str) -> bool:
 def _nearest_existing_realpath(abs_path: str) -> str:
     cursor = abs_path
     while True:
-        if os.path.exists(cursor):
+        if os.path.exists(cursor) or os.path.lexists(cursor):
             return _safe_realpath(cursor)
         parent = os.path.dirname(cursor)
         if parent == cursor:
@@ -450,30 +451,108 @@ def _assert_allowed_keys(args: dict[str, Any], allowed: Sequence[str]) -> None:
         )
 
 
-def _read_local_text_file(
+def _open_local_file_fd(abs_path: str, display_path: str) -> int:
+    open_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        return os.open(abs_path, open_flags)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if os.path.islink(abs_path):
+            raise McpToolExecutionError(
+                f'Refusing to follow symlink "{display_path}".'
+            ) from exc
+        raise McpToolExecutionError(f"File not found: {display_path}") from exc
+    except IsADirectoryError as exc:
+        raise McpToolExecutionError(
+            f"Expected a file but got directory: {display_path}"
+        ) from exc
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise McpToolExecutionError(
+                f'Refusing to follow symlink "{display_path}".'
+            ) from exc
+        if exc.errno == errno.EACCES and os.path.isdir(abs_path):
+            raise McpToolExecutionError(
+                f"Expected a file but got directory: {display_path}"
+            ) from exc
+        raise McpToolExecutionError(
+            f'Unable to read file "{display_path}": {exc}'
+        ) from exc
+
+
+def _validate_open_file_fd(
+    fd: int,
     abs_path: str,
     display_path: str,
     max_file_bytes: int,
-) -> str:
-    if not os.path.exists(abs_path):
-        raise McpToolExecutionError(f"File not found: {display_path}")
+    root_real: str | None,
+) -> None:
     try:
-        st = os.stat(abs_path)
+        st = os.fstat(fd)
+        lstat_info = os.lstat(abs_path)
     except OSError as exc:
-        raise McpToolExecutionError(f'Cannot stat file "{display_path}": {exc}') from exc
+        raise McpToolExecutionError(
+            f'Cannot stat file "{display_path}": {exc}'
+        ) from exc
     if stat.S_ISDIR(st.st_mode):
-        raise McpToolExecutionError(f"Expected a file but got directory: {display_path}")
+        raise McpToolExecutionError(
+            f"Expected a file but got directory: {display_path}"
+        )
     if not stat.S_ISREG(st.st_mode):
         raise McpToolExecutionError(f"Unsupported path type: {display_path}")
     if st.st_size > max_file_bytes:
         raise McpToolExecutionError(
             f'File "{display_path}" exceeds maximum allowed size ({max_file_bytes} bytes).'
         )
+    if stat.S_ISLNK(lstat_info.st_mode):
+        raise McpToolExecutionError(
+            f'Refusing to follow symlink "{display_path}".'
+        )
+    same_inode = (
+        st.st_ino == 0
+        or lstat_info.st_ino == 0
+        or (st.st_dev == lstat_info.st_dev and st.st_ino == lstat_info.st_ino)
+    )
+    if not same_inode:
+        raise McpToolExecutionError(
+            f'Path "{display_path}" changed during open.'
+        )
+    if root_real is not None and not _is_within_root(root_real, _safe_realpath(abs_path)):
+        raise McpToolExecutionError(
+            f'Path "{display_path}" escapes workspace root.'
+        )
+
+
+def _read_local_text_file(
+    abs_path: str,
+    display_path: str,
+    max_file_bytes: int,
+    root_real: str | None = None,
+) -> str:
+    fd = _open_local_file_fd(abs_path, display_path)
+    handle: io.BufferedReader | None = None
     try:
-        with open(abs_path, "rb") as handle:
+        _validate_open_file_fd(fd, abs_path, display_path, max_file_bytes, root_real)
+        handle = os.fdopen(fd, "rb")
+    except BaseException:
+        if handle is None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+
+    try:
+        with handle:
             raw_bytes = handle.read(max_file_bytes + 1)
     except OSError as exc:
-        raise McpToolExecutionError(f'Unable to read file "{display_path}": {exc}') from exc
+        raise McpToolExecutionError(
+            f'Unable to read file "{display_path}": {exc}'
+        ) from exc
     if len(raw_bytes) > max_file_bytes:
         raise McpToolExecutionError(
             f'File "{display_path}" exceeds maximum allowed size ({max_file_bytes} bytes).'
@@ -481,15 +560,18 @@ def _read_local_text_file(
     try:
         return raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise McpToolExecutionError(f'Unable to read file "{display_path}": {exc}') from exc
+        raise McpToolExecutionError(
+            f'Unable to read file "{display_path}": {exc}'
+        ) from exc
 
 
 def _read_local_json_file(
     abs_path: str,
     display_path: str,
     max_file_bytes: int,
+    root_real: str | None = None,
 ) -> Any:
-    raw = _read_local_text_file(abs_path, display_path, max_file_bytes)
+    raw = _read_local_text_file(abs_path, display_path, max_file_bytes, root_real)
     try:
         return json.loads(raw, parse_constant=_reject_json_constant)
     except (json.JSONDecodeError, ValueError, RecursionError) as exc:
@@ -508,7 +590,12 @@ def _collect_scrub_targets(
     except OSError as exc:
         raise McpToolExecutionError(f'Cannot stat path "{display_path}": {exc}') from exc
     if stat.S_ISREG(st.st_mode):
-        return [target_path]
+        real_file = _safe_realpath(target_path)
+        if not _is_within_root(root_real, real_file):
+            raise McpToolExecutionError(
+                f'Path "{display_path}" escapes workspace root.'
+            )
+        return [real_file]
     if not stat.S_ISDIR(st.st_mode):
         raise McpToolExecutionError(f"Unsupported path type: {display_path}")
 
@@ -569,7 +656,7 @@ def _inspect_cassette_file(
     max_file_bytes: int,
 ) -> dict[str, Any]:
     display = _display_relative_path(root_real, abs_path)
-    parsed = _read_local_json_file(abs_path, display, max_file_bytes)
+    parsed = _read_local_json_file(abs_path, display, max_file_bytes, root_real)
     validated = validate_cassette_v1(parsed)
     if not validated.valid or validated.data is None:
         raise McpToolExecutionError(
@@ -647,7 +734,7 @@ def _verify_cassette_file(
 ) -> dict[str, Any]:
     display = _display_relative_path(root_real, abs_path)
     try:
-        raw_text = _read_local_text_file(abs_path, display, max_file_bytes)
+        raw_text = _read_local_text_file(abs_path, display, max_file_bytes, root_real)
     except McpToolExecutionError as exc:
         if str(exc).startswith(f'Unable to read file "{display}":'):
             return {
@@ -797,7 +884,7 @@ def _run_scrub_check(
     for file_path in targets:
         rel = _display_relative_path(root_real, file_path)
         try:
-            parsed = _read_local_json_file(file_path, rel, max_file_bytes)
+            parsed = _read_local_json_file(file_path, rel, max_file_bytes, root_real)
         except McpToolExecutionError as exc:
             if not is_directory_target:
                 raise
@@ -872,14 +959,18 @@ def _diff_report_files(
     baseline_display = _display_relative_path(root_real, baseline_abs_path)
     current_display = _display_relative_path(root_real, current_abs_path)
 
-    baseline_parsed = _read_local_json_file(baseline_abs_path, baseline_display, max_file_bytes)
+    baseline_parsed = _read_local_json_file(
+        baseline_abs_path, baseline_display, max_file_bytes, root_real
+    )
     baseline_checked = validate_report_v1(baseline_parsed)
     if not baseline_checked.valid or baseline_checked.data is None:
         raise McpToolExecutionError(
             f'Invalid baseline Report v1 "{baseline_display}": {"; ".join(baseline_checked.errors)}'
         )
 
-    current_parsed = _read_local_json_file(current_abs_path, current_display, max_file_bytes)
+    current_parsed = _read_local_json_file(
+        current_abs_path, current_display, max_file_bytes, root_real
+    )
     current_checked = validate_report_v1(current_parsed)
     if not current_checked.valid or current_checked.data is None:
         raise McpToolExecutionError(

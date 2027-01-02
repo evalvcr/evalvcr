@@ -114,11 +114,13 @@ evalvcr migrate-evalite [dir] [--dry-run|--write] [--native] [--format json|--js
 
 ## `evalvcr serve`
 
-Start the built-in zero-dependency local Web UI and JSON API (binds to `127.0.0.1`, enforces loopback `Host` validation, CSP, and displays runs, trace spans, security findings, and cassettes).
+Start the built-in zero-dependency local Web UI and JSON API (binds to `127.0.0.1`, validates `Host` and same-origin `Origin` headers, enforces CSP, and displays runs, trace spans, security findings, and cassettes).
 
 ```bash
-evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--storage-dir <dir>] [--cassette-dir <dir>]
+evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--storage-dir <dir>] [--cassette-dir <dir>] [--allow-remote] [--auth-token <token>]
 ```
+
+Binding to a non-loopback `--host` (such as `0.0.0.0`) is rejected unless you pass `--allow-remote` together with an auth token of at least 16 characters via `--auth-token` or `EVALVCR_SERVE_TOKEN`. When an auth token is configured, all `/api/*` endpoints require `Authorization: Bearer <token>` or `X-EvalVCR-Token: <token>` (query-string tokens are rejected with `401 Unauthorized`).
 
 Exposes `GET /`, `GET /app.js`, `GET /api/health`, `GET /api/runs` (supports `?limit=<1..200>&branch=<name>`), `GET /api/runs/:id`, `GET /api/runs/:id/sarif`, `GET /api/runs/:id/otlp`, `GET /api/report-diff?baseline=<id>&current=<id>`, `GET /api/cassettes`, `GET /api/cassettes/:name`, `GET /api/cassettes/:name/doctor`, `GET /api/cassettes/:name/otlp`, and `GET /api/diff?left=<name>&right=<name>` (also accepts `baseline`/`actual` and `ignore-response=true`).
 

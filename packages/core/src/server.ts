@@ -3,6 +3,7 @@
 // packages/core/src/server.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | hardened local zero-dependency Web UI & JSON API server
 
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -15,16 +16,45 @@ import {
 import { doctorCassette } from "./doctor.js";
 import { cassetteToOtlp, reportToOtlp } from "./reporters/otlp.js";
 import { toSarif } from "./reporters/sarif.js";
+import { EvalVCRInputError } from "./runner.js";
 import { validateCassetteV1 } from "./schemas.js";
 import { createLocalStorage } from "./storage/index.js";
 import type { CassetteV1, EvalStorage } from "./types.js";
 import { EVALVCR_VERSION } from "./version.js";
+
+const MIN_AUTH_TOKEN_LENGTH = 16;
 
 export interface StartServerOptions {
   host?: string;
   port?: number;
   storageDir?: string;
   cassetteDir?: string;
+  allowRemote?: boolean;
+  authToken?: string;
+  allowedHosts?: readonly string[];
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const clean = host.trim().toLowerCase();
+  if (
+    clean === "localhost" ||
+    clean === "127.0.0.1" ||
+    clean === "::1" ||
+    clean === "[::1]"
+  ) {
+    return true;
+  }
+  const ipv4Match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(clean);
+  if (!ipv4Match) {
+    return false;
+  }
+  return ipv4Match.slice(1).every((octet) => {
+    if (octet.length > 1 && octet.startsWith("0")) {
+      return false;
+    }
+    const n = Number(octet);
+    return Number.isInteger(n) && n >= 0 && n <= 255;
+  });
 }
 
 export interface EvalServerHandle {
@@ -349,16 +379,43 @@ const DASHBOARD_SCRIPT = `
     }
 
     async function fetchJson(url) {
-      const res = await fetch(url);
+      let token = "";
+      try { token = sessionStorage.getItem("evalvcr-auth-token") || ""; } catch {}
+      const opts = token ? { headers: { "X-EvalVCR-Token": token } } : undefined;
+      const res = await fetch(url, opts);
       if (!res.ok) {
         let msg = "HTTP " + res.status;
         try {
           const body = await res.json();
           if (body && body.error) msg = body.error;
         } catch {}
-        throw new Error(msg);
+        const err = new Error(msg);
+        err.status = res.status;
+        throw err;
       }
       return res.json();
+    }
+
+    function renderAuthPrompt(message) {
+      detailPane.innerHTML =
+        '<div class="card-row">'
+        + '<h3 style="margin:0 0 8px">Authentication Required</h3>'
+        + '<p class="meta">' + esc(message || "Enter the evalvcr serve auth token to load API data.") + '</p>'
+        + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'
+        + '<input type="password" id="evalvcrAuthTokenInput" autocomplete="off" placeholder="Auth token" style="flex:1;min-width:220px;padding:6px 10px;border-radius:6px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--text);font-family:var(--mono);font-size:12.5px" />'
+        + '<button type="button" class="btn" id="evalvcrAuthSubmitBtn">Unlock</button>'
+        + '</div>'
+        + '</div>';
+      const input = document.getElementById("evalvcrAuthTokenInput");
+      const btn = document.getElementById("evalvcrAuthSubmitBtn");
+      if (btn && input) {
+        btn.onclick = () => {
+          const nextToken = String(input.value || "").trim();
+          if (!nextToken) return;
+          try { sessionStorage.setItem("evalvcr-auth-token", nextToken); } catch {}
+          boot();
+        };
+      }
     }
 
     function trunc(value, limit) {
@@ -533,6 +590,12 @@ const DASHBOARD_SCRIPT = `
         }
         if (activeKey) markActive(activeKey);
       } catch (err) {
+        if (err && err.status === 401) {
+          runsList.innerHTML = '<li class="meta">Authentication required.</li>';
+          cassettesList.innerHTML = '<li class="meta">Authentication required.</li>';
+          renderAuthPrompt("API returned 401 Unauthorized. Provide your auth token to continue.");
+          return;
+        }
         detailPane.innerHTML = '<div class="error-msg">Failed to refresh local data: ' + esc(err.message) + '</div>';
       }
     }
@@ -558,10 +621,16 @@ const DASHBOARD_SCRIPT = `
     boot();
 `;
 
-function sendJson(res: ServerResponse, status: number, data: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  data: unknown,
+  extraHeaders?: Record<string, string>
+): void {
   const body = JSON.stringify(data, null, 2);
   res.writeHead(status, {
     ...SECURITY_HEADERS,
+    ...(extraHeaders ?? {}),
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
   });
@@ -585,25 +654,138 @@ function safeDecodeParam(raw: string): string | null {
   }
 }
 
+function parseHostHeaderHostname(hostHeader: string | undefined): string | null {
+  if (typeof hostHeader !== "string") {
+    return null;
+  }
+  const trimmed = hostHeader.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (/[\s\x00-\x1f\x7f/\\@?#]/.test(trimmed)) {
+    return null;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("[")) {
+    const m = /^(\[[0-9a-f:.]+\])(?::(\d{1,5}))?$/.exec(lower);
+    if (!m) {
+      return null;
+    }
+    if (m[2] !== undefined) {
+      const portNum = Number(m[2]);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        return null;
+      }
+    }
+    return m[1]!;
+  }
+  const parts = lower.split(":");
+  if (parts.length > 2) {
+    return null;
+  }
+  const hostPart = parts[0] ?? "";
+  if (
+    hostPart.length === 0 ||
+    !/^[a-z0-9.-]+$/.test(hostPart) ||
+    hostPart.startsWith(".") ||
+    hostPart.endsWith(".") ||
+    hostPart.includes("..")
+  ) {
+    return null;
+  }
+  if (parts.length === 2) {
+    const portStr = parts[1] ?? "";
+    if (!/^\d{1,5}$/.test(portStr)) {
+      return null;
+    }
+    const portNum = Number(portStr);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      return null;
+    }
+  }
+  return hostPart;
+}
+
 function isAllowedHostHeader(
   hostHeader: string | undefined,
-  boundHost: string
+  boundHost: string,
+  allowRemote: boolean,
+  allowedHosts?: ReadonlySet<string>
 ): boolean {
-  if (!hostHeader || hostHeader.trim().length === 0) {
+  const hostname = parseHostHeaderHostname(hostHeader);
+  if (hostname === null) {
     return false;
   }
-  const normalized = hostHeader.trim().toLowerCase();
-  const hostname = normalized.startsWith("[")
-    ? normalized.slice(0, normalized.indexOf("]") + 1)
-    : normalized.split(":")[0];
+  if (!allowRemote) {
+    if (isLoopbackHost(hostname)) {
+      return true;
+    }
+    const cleanBound = boundHost.trim().toLowerCase();
+    return hostname === cleanBound || hostname === `[${cleanBound}]`;
+  }
+  if (allowedHosts && allowedHosts.size > 0) {
+    return isLoopbackHost(hostname) || allowedHosts.has(hostname);
+  }
+  return true;
+}
 
-  const allowed = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
-  const cleanBound = boundHost.trim().toLowerCase();
-  allowed.add(cleanBound);
-  if (cleanBound === "0.0.0.0" || cleanBound === "::") {
+function isAllowedOriginHeader(
+  originHeader: string | undefined,
+  hostHeader: string | undefined
+): boolean {
+  if (originHeader === undefined) {
     return true;
   }
-  return allowed.has(hostname);
+  if (typeof originHeader !== "string" || typeof hostHeader !== "string") {
+    return false;
+  }
+  const trimmedHost = hostHeader.trim().toLowerCase();
+  if (trimmedHost.length === 0) {
+    return false;
+  }
+  const trimmedOrigin = originHeader.trim();
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(trimmedOrigin);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") {
+    return false;
+  }
+  if (parsedOrigin.origin.toLowerCase() !== trimmedOrigin.toLowerCase()) {
+    return false;
+  }
+  return parsedOrigin.host.toLowerCase() === trimmedHost;
+}
+
+function extractAuthToken(req: IncomingMessage): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === "string") {
+    const match = /^Bearer[ \t]+(\S+)$/i.exec(authHeader.trim());
+    if (match?.[1]) {
+      return match[1];
+    }
+  }
+  const customHeader = req.headers["x-evalvcr-token"];
+  if (typeof customHeader === "string") {
+    const trimmed = customHeader.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+function verifyAuthToken(
+  candidate: string | null,
+  expectedDigest: Buffer
+): boolean {
+  if (!candidate) {
+    return false;
+  }
+  const actualDigest = createHash("sha256").update(candidate, "utf8").digest();
+  return timingSafeEqual(actualDigest, expectedDigest);
 }
 
 interface CassetteSummary {
@@ -743,10 +925,57 @@ function readCassetteByName(
 export async function startServer(
   options: StartServerOptions = {}
 ): Promise<EvalServerHandle> {
-  const host = options.host ?? "127.0.0.1";
+  const host = (options.host ?? "127.0.0.1").trim();
+  if (host.length === 0) {
+    throw new EvalVCRInputError(
+      "Invalid host: expected a non-empty hostname or IP address."
+    );
+  }
   const port = options.port ?? 4310;
   const storageDir = options.storageDir ?? ".evalvcr";
   const cassetteDir = options.cassetteDir ?? join(storageDir, "cassettes");
+  const allowRemote = options.allowRemote === true;
+  const loopback = isLoopbackHost(host);
+  const trimmedToken =
+    typeof options.authToken === "string" ? options.authToken.trim() : "";
+
+  if (!loopback) {
+    if (!allowRemote) {
+      throw new EvalVCRInputError(
+        `Refusing to bind evalvcr serve to non-loopback host "${host}" without --allow-remote (allowRemote: true) and an auth token (--auth-token or EVALVCR_SERVE_TOKEN).`
+      );
+    }
+    if (trimmedToken.length < MIN_AUTH_TOKEN_LENGTH) {
+      throw new EvalVCRInputError(
+        `Refusing to bind evalvcr serve to non-loopback host "${host}": an auth token of at least ${MIN_AUTH_TOKEN_LENGTH} characters (--auth-token or EVALVCR_SERVE_TOKEN) is required.`
+      );
+    }
+  } else if (
+    options.authToken !== undefined &&
+    trimmedToken.length < MIN_AUTH_TOKEN_LENGTH
+  ) {
+    throw new EvalVCRInputError(
+      `Invalid auth token: expected at least ${MIN_AUTH_TOKEN_LENGTH} non-whitespace characters.`
+    );
+  }
+
+  const expectedTokenDigest =
+    trimmedToken.length >= MIN_AUTH_TOKEN_LENGTH
+      ? createHash("sha256").update(trimmedToken, "utf8").digest()
+      : undefined;
+
+  const normalizedAllowedHosts = new Set<string>();
+  if (options.allowedHosts) {
+    for (const entry of options.allowedHosts) {
+      const parsedHost = parseHostHeaderHostname(entry);
+      if (parsedHost === null) {
+        throw new EvalVCRInputError(
+          `Invalid allowedHosts entry "${String(entry)}": expected a valid hostname or IP address.`
+        );
+      }
+      normalizedAllowedHosts.add(parsedHost);
+    }
+  }
 
   const storage: EvalStorage = await createLocalStorage(storageDir);
   let storageClosed = false;
@@ -761,8 +990,24 @@ export async function startServer(
   const server = createServer(
     async (req: IncomingMessage, res: ServerResponse) => {
       try {
-        if (!isAllowedHostHeader(req.headers.host, host)) {
+        if (
+          !isAllowedHostHeader(
+            req.headers.host,
+            host,
+            allowRemote,
+            normalizedAllowedHosts.size > 0 ? normalizedAllowedHosts : undefined
+          )
+        ) {
           sendJson(res, 403, { error: "Forbidden Host header" });
+          return;
+        }
+        if (
+          !isAllowedOriginHeader(
+            typeof req.headers.origin === "string" ? req.headers.origin : undefined,
+            req.headers.host
+          )
+        ) {
+          sendJson(res, 403, { error: "Forbidden Origin header" });
           return;
         }
 
@@ -776,6 +1021,20 @@ export async function startServer(
           return;
         }
         const pathname = urlObj.pathname;
+
+        if (
+          expectedTokenDigest !== undefined &&
+          pathname.startsWith("/api/") &&
+          !verifyAuthToken(extractAuthToken(req), expectedTokenDigest)
+        ) {
+          sendJson(
+            res,
+            401,
+            { error: "Unauthorized" },
+            { "www-authenticate": 'Bearer realm="evalvcr"' }
+          );
+          return;
+        }
 
         if (method === "GET" && pathname === "/") {
           sendHtml(res, 200, DASHBOARD_HTML);

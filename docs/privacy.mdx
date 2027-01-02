@@ -92,7 +92,7 @@ Pattern- and key-name-based scrubbing reduces accidental leaks but cannot guaran
 ## Browser Playground and Local Web UI
 
 - **Interactive Playground (`https://evalvcr.vercel.app`):** Runs 100% client-side in your browser and enforces a strict Content Security Policy with `connect-src 'none'`, `frame-ancestors 'none'`, and `form-action 'none'`. Files opened or pasted into the Playground never leave your browser and are scrubbed client-side before display and export.
-- **Local Web UI (`evalvcr serve`):** Binds to `127.0.0.1` by default, validates loopback `Host` headers, enforces CSP and `X-Frame-Options: DENY`, and serves only local run history and cassettes from your machine.
+- **Local Web UI (`evalvcr serve`):** Binds to `127.0.0.1` by default, validates `Host` and same-origin `Origin` headers, enforces CSP and `X-Frame-Options: DENY`, and serves only local run history and cassettes from your machine. Binding to a non-loopback host fails closed unless you explicitly pass `--allow-remote` and an auth token (`--auth-token` or `EVALVCR_SERVE_TOKEN`, minimum 16 characters), verified in constant time via `Authorization: Bearer` or `X-EvalVCR-Token` on all `/api/*` routes.
 
 ## Optional User-Configured Integrations
 

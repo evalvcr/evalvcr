@@ -55,7 +55,7 @@ Usage:
   evalvcr init [dir] [--ci] [--force] [--format pretty|json] [--json]
   evalvcr run [paths...] [options]
   evalvcr migrate-evalite [dir] [--dry-run | --write] [--native]
-  evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr]
+  evalvcr serve [--host 127.0.0.1] [--port 4310] [--dir .evalvcr] [--allow-remote] [--auth-token <token>]
   evalvcr mcp [--root <dir>]
   evalvcr inspect <file.json> [--format pretty|json] [--json] [--output <file>]
   evalvcr diff <baseline.json> <actual.json> [--format pretty|json|markdown] [--json] [--compact] [--ignore-response] [--max-score-drop <0..1>] [--max-latency-increase-pct <num>] [--max-token-increase-pct <num>] [--max-cost-increase-usd <num>] [--fail-on-new-finding <error|warning|info|off>] [--output <file>]
@@ -95,6 +95,8 @@ Options:
   --write               Apply modifications in-place (migrate-evalite, scrub)
   --dry-run             Preview migration changes without writing (default)
   --root <dir>          Workspace root directory for MCP stdio server (default: cwd)
+  --allow-remote        Allow evalvcr serve to bind non-loopback hosts (requires auth token)
+  --auth-token <token>  Auth token for evalvcr serve API (or EVALVCR_SERVE_TOKEN, min 16 chars)
   -h, --help            Show help
   -v, --version         Show version
 
@@ -125,6 +127,7 @@ const ALL_BOOLEAN_FLAGS = new Set([
   "require-all-scorers",
   "check",
   "include-content",
+  "allow-remote",
 ]);
 
 const ALL_VALUE_FLAGS = new Set([
@@ -141,6 +144,7 @@ const ALL_VALUE_FLAGS = new Set([
   "dir",
   "filter",
   "root",
+  "auth-token",
   "max-score-drop",
   "max-latency-increase-pct",
   "max-token-increase-pct",
@@ -185,6 +189,8 @@ const COMMAND_ALLOWED_FLAGS: Record<string, ReadonlySet<string>> = {
     "dir",
     "cassette-dir",
     "storage-dir",
+    "allow-remote",
+    "auth-token",
   ]),
   mcp: new Set(["help", "version", "root"]),
   inspect: new Set(["help", "version", "format", "output"]),
@@ -649,11 +655,16 @@ async function handleServe(flags: Map<string, string | boolean>): Promise<number
     getStringFlag(flags, "storage-dir") ??
     process.env.EVALVCR_STORAGE_DIR ??
     dir;
+  const allowRemote = flags.get("allow-remote") === true;
+  const authToken =
+    getStringFlag(flags, "auth-token") ?? process.env.EVALVCR_SERVE_TOKEN;
   const handle = await startServer({
     host,
     port,
     storageDir,
     cassetteDir: getStringFlag(flags, "cassette-dir") ?? join(dir, "cassettes"),
+    allowRemote,
+    ...(authToken !== undefined ? { authToken } : {}),
   });
   process.stdout.write(`evalvcr web UI listening at ${handle.url}\n`);
 
