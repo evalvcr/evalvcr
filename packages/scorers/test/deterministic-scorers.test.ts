@@ -716,9 +716,9 @@ describe("latencyBudget, tokenCostBudget, levenshteinSimilarity, and llmJudge ed
     expect(nullOut.passed).toBe(false);
   });
 
-  it("llmJudge supports custom buildPrompt, shared cache, score clamping, and undefined input/output", async () => {
+  it("llmJudge supports custom buildPrompt, shared cache, out-of-range fail-closed rejection, and undefined input/output", async () => {
     const sharedCache: LlmJudgeCache = new Map();
-    const judgeFn = vi.fn(async () => 1.5);
+    const judgeFn = vi.fn(async () => 0.9);
     const scorer = llmJudge({
       name: "customJudge",
       threshold: 0.8,
@@ -729,7 +729,7 @@ describe("latencyBudget, tokenCostBudget, levenshteinSimilarity, and llmJudge ed
     expect(scorer.name).toBe("customJudge");
 
     const res = await scorer.score({ input: undefined, output: undefined });
-    expect(res.score).toBe(1);
+    expect(res.score).toBe(0.9);
     expect(res.passed).toBe(true);
     expect(res.metadata?.cached).toBe(false);
     expect(judgeFn).toHaveBeenCalledWith("CUSTOM:none", { input: undefined, output: undefined });
@@ -738,9 +738,26 @@ describe("latencyBudget, tokenCostBudget, levenshteinSimilarity, and llmJudge ed
     expect(cached.metadata?.cached).toBe(true);
     expect(judgeFn).toHaveBeenCalledTimes(1);
 
-    const clampedLow = llmJudge({ judgeFn: () => -0.4 });
-    const lowRes = await clampedLow.score({ input: "q", output: "bad" });
+    const highCache: LlmJudgeCache = new Map();
+    const highJudge = vi.fn(() => 1.5);
+    const highScorer = llmJudge({ cache: highCache, judgeFn: highJudge });
+    const highRes = await highScorer.score({ input: "q", output: "high" });
+    expect(highRes.score).toBe(0);
+    expect(highRes.passed).toBe(false);
+    expect(highRes.metadata?.error).toBe("invalid-score-range");
+    expect(highRes.metadata?.rawScore).toBe(1.5);
+    expect(highRes.metadata?.cached).toBe(false);
+    expect(highCache.size).toBe(0);
+
+    const lowCache: LlmJudgeCache = new Map();
+    const lowJudge = vi.fn(() => -0.4);
+    const lowScorer = llmJudge({ cache: lowCache, judgeFn: lowJudge });
+    const lowRes = await lowScorer.score({ input: "q", output: "bad" });
     expect(lowRes.score).toBe(0);
     expect(lowRes.passed).toBe(false);
+    expect(lowRes.metadata?.error).toBe("invalid-score-range");
+    expect(lowRes.metadata?.rawScore).toBe(-0.4);
+    expect(lowRes.metadata?.cached).toBe(false);
+    expect(lowCache.size).toBe(0);
   });
 });

@@ -507,6 +507,12 @@ function wrapVcrWithUsage(
     getFallbackMatches() {
       return vcr.getFallbackMatches();
     },
+    withUnorderedGroup<T>(
+      fn: () => Promise<T> | T,
+      options?: { size?: number }
+    ): Promise<T> {
+      return vcr.withUnorderedGroup(fn, options);
+    },
     async interact(input: VCRInteractionInput) {
       const spanStart = performance.now();
       let interaction;

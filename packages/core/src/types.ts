@@ -412,6 +412,10 @@ export interface VCRController {
   readonly mode: VCRMode;
   readonly cassettePath: string;
   interact(input: VCRInteractionInput): Promise<CassetteInteractionV1>;
+  withUnorderedGroup<T>(
+    fn: () => Promise<T> | T,
+    options?: { size?: number }
+  ): Promise<T>;
   isRecordingMode?(): boolean;
   beginRecordInteraction?(
     input: Omit<VCRInteractionInput, "execute">

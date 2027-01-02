@@ -15,6 +15,10 @@ inputs:
     description: "VCR cassette mode: replay, strict, auto, or record."
     required: false
     default: "replay"
+  profile:
+    description: "Optional evaluation profile: standard or strict. Leave empty to use CLI default (standard) and preserve v0.7.0 compatibility."
+    required: false
+    default: ""
   threshold:
     description: "Minimum average score threshold (0..1). Leave empty to preserve the suite scoreThreshold."
     required: false
@@ -133,6 +137,7 @@ runs:
       env:
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_MODE: ${{ inputs.mode }}
+        INPUT_PROFILE: ${{ inputs.profile }}
         INPUT_THRESHOLD: ${{ inputs.threshold }}
         INPUT_VERIFY_CASSETTES: ${{ inputs.verify-cassettes }}
         INPUT_VERIFY_SARIF_FILE: ${{ inputs.verify-sarif-file }}
@@ -151,6 +156,18 @@ runs:
           fi
           cp "$INPUT_REPORT_FILE" "$REPORT_JSON"
         else
+          PROFILE_ARGS=()
+          if [ -n "${INPUT_PROFILE:-}" ]; then
+            case "$INPUT_PROFILE" in
+              standard|strict)
+                PROFILE_ARGS=(--profile "$INPUT_PROFILE")
+                ;;
+              *)
+                echo "evalvcr action: invalid profile (expected standard or strict)" >&2
+                exit 2
+                ;;
+            esac
+          fi
           CLI_CMD=()
           if [ -f "./packages/core/dist/cli.js" ] && [ -f "./packages/core/package.json" ] && \
              [ "$(node -e "try{console.log(JSON.parse(require('fs').readFileSync('./packages/core/package.json','utf8')).name)}catch{}")" = "evalvcr" ]; then
@@ -200,6 +217,7 @@ runs:
           set +e
           "${CLI_CMD[@]}" run \
             --mode "$INPUT_MODE" \
+            ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
             ${THRESHOLD_ARGS[@]+"${THRESHOLD_ARGS[@]}"} \
             --cassette-dir "$INPUT_CASSETTE_DIR" \
             --storage-dir "$STORAGE_DIR" \

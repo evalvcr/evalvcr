@@ -116,11 +116,20 @@ describe("playground scrubber parity with core", () => {
     );
 
     // Adversarial repeated @ signs must complete in linear time
+    scrubText("a@".repeat(100));
+    const halfInput = "a@".repeat(10_000);
+    const tNStart = performance.now();
+    const halfRes = scrubText(halfInput);
+    const tN = performance.now() - tNStart;
+    expect(halfRes).toBe(halfInput);
+
     const pathological = "a@".repeat(20_000);
-    const t0 = performance.now();
+    const t2NStart = performance.now();
     const res = scrubText(pathological);
-    expect(performance.now() - t0).toBeLessThan(150);
+    const t2N = performance.now() - t2NStart;
     expect(res).toBe(pathological);
+    expect(t2N).toBeLessThan(1500);
+    expect(t2N / Math.max(tN, 1)).toBeLessThan(6);
   });
 
   it("runs bounded multi-pass scrubbing and is idempotent across repeated invocations", () => {

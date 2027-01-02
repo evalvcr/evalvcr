@@ -44,11 +44,29 @@ jobs:
 
 ### Action Inputs & Outputs
 
-- **Inputs:** `paths`, `mode`, `threshold` (validated in `0..1` and enforced consistently for both live runs and `report-file`), `cassette-dir`, `verify-cassettes`, `verify-sarif-file`, `report-file`, `sarif-file`, `fail-on` (`error` | `warning` | `off`, default `off`), `comment` (`true` | `false`), `github-token`, `node-version`, `evalvcr-version`.
-- **Optional verification:** Set `verify-cassettes: "true"` (default `"false"`) to run `evalvcr verify` on `cassette-dir` before evaluation. Unscrubbed secrets, stale fingerprints or malformed recordings stop the action before it generates a report, even with `fail-on: off`. Set `verify-sarif-file` (for example `evalvcr-verify.sarif`) to emit a SARIF 2.1.0 file for cassette verification failures even when the verification step exits non-zero. Supplying `report-file` skips both verification and evaluation.
+- **Inputs:** `paths`, `mode`, `profile` (`standard` | `strict`; leave empty to use the CLI default `standard` and preserve `v0.7.0` compatibility), `threshold` (validated in `0..1` and enforced consistently for both live runs and `report-file`), `cassette-dir`, `verify-cassettes`, `verify-sarif-file`, `report-file`, `sarif-file`, `fail-on` (`error` | `warning` | `off`, default `off`), `comment` (`true` | `false`), `github-token`, `node-version`, `evalvcr-version`.
+- **Optional verification:** Set `verify-cassettes: "true"` (default `"false"` in `action.yml` for `v0.x` compatibility) to run `evalvcr verify` on `cassette-dir` before evaluation. Unscrubbed secrets, stale fingerprints or malformed recordings stop the action before it generates a report, even with `fail-on: off`. Set `verify-sarif-file` (for example `evalvcr-verify.sarif`) to emit a SARIF 2.1.0 file for cassette verification failures even when the verification step exits non-zero. Supplying `report-file` skips both verification and evaluation.
 - **Outputs:** `passed`, `score`, `findings-count`, `sarif-file`, `verify-sarif-file`, `status` (`passed` | `failed` | `error` after `fail-on` and `threshold`), `report-file`.
 
-The composite Action is published on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval) (`evalvcr/evalvcr@v0.7.0`).
+The composite Action is published on the [GitHub Actions Marketplace](https://github.com/marketplace/actions/evalvcr-agent-mcp-eval) (`evalvcr/evalvcr@v0.7.0`). Hardening features such as `profile: strict` and the reusable workflow default `verify-cassettes: "true"` target the next release after `v0.7.0`.
+
+### Strict CI Recipe
+
+For high-assurance pull request gates (once targeting the release after `v0.7.0` or a pinned commit SHA), combine `mode: strict`, `profile: strict`, `verify-cassettes: "true"`, and `fail-on: error`:
+
+```yaml
+- name: Run hardened strict evals
+  uses: evalvcr/evalvcr@<release-tag-or-sha>
+  with:
+    paths: ./evals
+    cassette-dir: .evalvcr/cassettes
+    mode: strict
+    profile: strict
+    verify-cassettes: "true"
+    fail-on: error
+```
+
+Under `profile: strict`, empty suites or zero-scorer trials fail closed as `NOT_EVALUATED`, cassette integrity digests are required, and pre-scrub collisions fail recording. Leave `profile` unset to preserve `v0.7.0` standard defaults.
 
 ### Compare with a baseline report
 
@@ -72,7 +90,7 @@ Leave `baseline-report` and all comparison inputs empty to skip the comparison a
 
 ### Reusable Workflow
 
-For zero-boilerplate strict replay in pull requests with read-only permissions (`contents: read` only, safe on fork PRs), call the reusable workflow directly. By default (`package-manager: auto`), it detects `pnpm-lock.yaml`, `package-lock.json`, or `yarn.lock` and installs your repository's dependencies before running `evalvcr` (set `package-manager: none` to skip installation or when passing `report-file`):
+For zero-boilerplate strict replay in pull requests with read-only permissions (`contents: read` only, safe on fork PRs), call the reusable workflow directly. It defaults to `mode: strict`, `verify-cassettes: "true"`, and `fail-on: error` (the `verify-cassettes: "true"` default targets the next release after `v0.7.0`). By default (`package-manager: auto`), it detects `pnpm-lock.yaml`, `package-lock.json`, or `yarn.lock` and installs your repository's dependencies before running `evalvcr` (set `package-manager: none` to skip installation or when passing `report-file`):
 
 ```yaml
 name: AI Evals

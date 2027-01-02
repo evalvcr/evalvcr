@@ -3,7 +3,7 @@
 // apps/playground/test/playground-v3-dom.test.ts
 // @vitest-environment happy-dom
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SAMPLE_CASSETTE_MCP_LLM, SAMPLE_REPORT_PASSING } from "../src/samples";
 import { mountPlayground } from "../src/viewer";
 
@@ -103,9 +103,13 @@ describe("Playground v3/v4 DOM workflows", () => {
     const f1 = new File([JSON.stringify(SAMPLE_REPORT_PASSING)], "base-report.json", { type: "application/json" });
     const f2 = new File([JSON.stringify(SAMPLE_REPORT_PASSING)], "cand-report.json", { type: "application/json" });
     dropFiles(window, [f1, f2]);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(app.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-tab")).toBe("diff");
-    expect(app.textContent).toContain("WITHIN BUDGET");
+    await vi.waitFor(
+      () => {
+        expect(app.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-tab")).toBe("diff");
+        expect(app.textContent).toContain("WITHIN BUDGET");
+      },
+      { timeout: 2000 }
+    );
 
     // Also test pasting a candidate ReportV1 on the default Passing Run
     click(app, '[data-sample-id="report-passing"]');
