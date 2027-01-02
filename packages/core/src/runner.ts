@@ -25,6 +25,7 @@ import { sanitizeReportForPersistence, scrubText } from "./scrub.js";
 import { createLocalStorage } from "./storage/index.js";
 import type {
   CassetteInteractionUsageV1,
+  CassetteInteractionV1,
   EvalCaseData,
   EvalContext,
   EvalOptions,
@@ -379,6 +380,78 @@ function faultSpanAttributes(event: FaultEvent): Record<string, unknown> {
   };
 }
 
+function recordInteractionUsageAndTrace(
+  interaction: CassetteInteractionV1,
+  totals: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    costUsd: number;
+    hasUsage: boolean;
+  },
+  activeTrace: ActiveTraceContext | undefined,
+  spanStart: number
+): void {
+  const faultMeta = getAppliedFaultMeta(interaction);
+  const u: CassetteInteractionUsageV1 | undefined = interaction.usage;
+  if (u) {
+    totals.hasUsage = true;
+    totals.inputTokens += u.inputTokens ?? 0;
+    totals.outputTokens += u.outputTokens ?? 0;
+    totals.totalTokens +=
+      u.totalTokens ?? (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
+    totals.costUsd += u.costUsd ?? 0;
+  }
+  if (!activeTrace) {
+    return;
+  }
+  const mcpParams =
+    interaction.request.mcp?.params &&
+    typeof interaction.request.mcp.params === "object" &&
+    !Array.isArray(interaction.request.mcp.params)
+      ? (interaction.request.mcp.params as Record<string, unknown>)
+      : undefined;
+  const isToolCall = interaction.request.mcp?.method === "tools/call";
+  const attributes = definedAttributes({
+    provider: interaction.provider,
+    target: interaction.request.target,
+    vcrSeq: interaction.seq,
+    model: interaction.request.sdk?.model,
+    finishReason: interaction.response.sdk?.finishReason,
+    ...(isToolCall
+      ? {
+          toolName:
+            typeof mcpParams?.name === "string" ? mcpParams.name : undefined,
+          arguments: mcpParams?.arguments,
+        }
+      : {}),
+    mcpMethod: interaction.request.mcp?.method,
+    totalTokens: u?.totalTokens,
+    costUsd: u?.costUsd,
+    streamChunkCount: Array.isArray(interaction.response.sdk?.chunks)
+      ? interaction.response.sdk.chunks.length
+      : undefined,
+    ...(faultMeta ? faultSpanAttributes(faultMeta.event) : {}),
+  });
+  const httpStatus = interaction.response.status;
+  const spanStatus =
+    faultMeta ||
+    interaction.response.error ||
+    interaction.response.mcp?.error ||
+    (typeof httpStatus === "number" && httpStatus >= 400)
+      ? "error"
+      : "ok";
+  activeTrace.spans.push({
+    spanId: randomUUID(),
+    name: `${interaction.kind} ${interaction.provider}`,
+    kind: spanKindForInteraction(interaction.kind),
+    startMs: Math.max(0, spanStart - activeTrace.startMs),
+    durationMs: interaction.durationMs,
+    status: spanStatus,
+    ...(attributes ? { attributes } : {}),
+  });
+}
+
 function wrapVcrWithUsage(
   vcr: VCREngine,
   totals: {
@@ -398,6 +471,32 @@ function wrapVcrWithUsage(
     },
     get cassettePath() {
       return vcr.cassettePath;
+    },
+    getProfile() {
+      return vcr.getProfile();
+    },
+    isRecordingMode() {
+      return vcr.isRecordingMode();
+    },
+    beginRecordInteraction(input: Omit<VCRInteractionInput, "execute">) {
+      const spanStart = performance.now();
+      const capturedTrace = traceStorage.getStore();
+      const inner = vcr.beginRecordInteraction(input);
+      return {
+        commit(result) {
+          const interaction = inner.commit(result);
+          recordInteractionUsageAndTrace(
+            interaction,
+            totals,
+            capturedTrace ?? traceStorage.getStore(),
+            spanStart
+          );
+          return interaction;
+        },
+        abort() {
+          inner.abort();
+        },
+      };
     },
     getFaultHistory() {
       return vcr.getFaultHistory();
@@ -434,64 +533,12 @@ function wrapVcrWithUsage(
         }
         throw err;
       }
-      const faultMeta = getAppliedFaultMeta(interaction);
-      const u: CassetteInteractionUsageV1 | undefined = interaction.usage;
-      if (u) {
-        totals.hasUsage = true;
-        totals.inputTokens += u.inputTokens ?? 0;
-        totals.outputTokens += u.outputTokens ?? 0;
-        totals.totalTokens +=
-          u.totalTokens ?? (u.inputTokens ?? 0) + (u.outputTokens ?? 0);
-        totals.costUsd += u.costUsd ?? 0;
-      }
-      const activeTrace = traceStorage.getStore();
-      if (activeTrace) {
-        const mcpParams =
-          interaction.request.mcp?.params &&
-          typeof interaction.request.mcp.params === "object" &&
-          !Array.isArray(interaction.request.mcp.params)
-            ? (interaction.request.mcp.params as Record<string, unknown>)
-            : undefined;
-        const isToolCall = interaction.request.mcp?.method === "tools/call";
-        const attributes = definedAttributes({
-          provider: interaction.provider,
-          target: interaction.request.target,
-          vcrSeq: interaction.seq,
-          model: interaction.request.sdk?.model,
-          finishReason: interaction.response.sdk?.finishReason,
-          ...(isToolCall
-            ? {
-                toolName:
-                  typeof mcpParams?.name === "string" ? mcpParams.name : undefined,
-                arguments: mcpParams?.arguments,
-              }
-            : {}),
-          mcpMethod: interaction.request.mcp?.method,
-          totalTokens: u?.totalTokens,
-          costUsd: u?.costUsd,
-          streamChunkCount: Array.isArray(interaction.response.sdk?.chunks)
-            ? interaction.response.sdk.chunks.length
-            : undefined,
-          ...(faultMeta ? faultSpanAttributes(faultMeta.event) : {}),
-        });
-        const httpStatus = interaction.response.status;
-        const spanStatus =
-          faultMeta ||
-          interaction.response.error ||
-          interaction.response.mcp?.error ||
-          (typeof httpStatus === "number" && httpStatus >= 400)
-            ? "error"
-            : "ok";
-        activeTrace.spans.push({
-          spanId: randomUUID(),
-          name: `${interaction.kind} ${interaction.provider}`,
-          kind: spanKindForInteraction(interaction.kind),
-          startMs: Math.max(0, spanStart - activeTrace.startMs),
-          durationMs: interaction.durationMs,
-          status: spanStatus,
-          ...(attributes ? { attributes } : {}),
-        });
-      }
+      recordInteractionUsageAndTrace(
+        interaction,
+        totals,
+        traceStorage.getStore(),
+        spanStart
+      );
       return interaction;
     },
     verifyComplete() {

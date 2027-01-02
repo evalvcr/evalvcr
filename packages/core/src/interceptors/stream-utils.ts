@@ -137,26 +137,31 @@ export function isStreamIterable(
   );
 }
 
-export async function collectAsyncChunks(
+export async function collectAsyncChunks<TRecorded = unknown>(
   raw: unknown,
-  options?: StreamCaptureOptions
-): Promise<unknown[]> {
+  options?: StreamCaptureOptions,
+  transformChunk?: (chunk: unknown) => TRecorded
+): Promise<TRecorded[]> {
   const bounds = options ? resolveStreamCaptureBounds(options) : undefined;
-  const chunks: unknown[] = [];
+  const chunks: TRecorded[] = [];
   let capturedBytes = 0;
   const pushBounded = (chunk: unknown): void => {
+    const recorded = transformChunk
+      ? transformChunk(chunk)
+      : (chunk as TRecorded);
     if (bounds) {
+      const chunkBytes = estimateChunkBytes(recorded);
       const limitErr = checkStreamCaptureBounds(
         chunks.length + 1,
-        capturedBytes + estimateChunkBytes(chunk),
+        capturedBytes + chunkBytes,
         bounds
       );
       if (limitErr) {
         throw limitErr;
       }
-      capturedBytes += estimateChunkBytes(chunk);
+      capturedBytes += chunkBytes;
     }
-    chunks.push(chunk);
+    chunks.push(recorded);
   };
   if (isAsyncIterable(raw)) {
     for await (const chunk of raw) {
@@ -238,6 +243,19 @@ function checkStreamCaptureBounds(
   return undefined;
 }
 
+async function closeUpstreamIterator(
+  iter: AsyncIterator<unknown> | Iterator<unknown> | undefined
+): Promise<void> {
+  if (!iter || typeof iter.return !== "function") {
+    return;
+  }
+  try {
+    await iter.return();
+  } catch {
+    // Preserve primary abort/error path.
+  }
+}
+
 export function createRecordingAsyncStream<T, TRecorded = T>(
   params: RecordingAsyncStreamParams<T, TRecorded>
 ): AsyncIterable<T> {
@@ -247,94 +265,114 @@ export function createRecordingAsyncStream<T, TRecorded = T>(
     ((chunk: T) => cloneReplayValue(chunk) as unknown as TRecorded);
   let consumed = false;
 
-  async function* iterate(): AsyncGenerator<T, void, unknown> {
-    if (consumed) {
-      throw new Error("evalvcr: recording stream can only be iterated once");
-    }
-    consumed = true;
-    const recordedChunks: TRecorded[] = [];
-    let capturedBytes = 0;
-    let settled = false;
-
-    const abortOnce = (err?: unknown): void => {
-      if (settled) return;
-      settled = true;
-      params.handle.abort();
-      params.onAborted?.(err);
-    };
-
-    const getIterator = (): AsyncIterator<T> | Iterator<T> => {
-      if (isAsyncIterable(params.upstream)) {
-        return (params.upstream as AsyncIterable<T>)[Symbol.asyncIterator]();
+  return {
+    [Symbol.asyncIterator](): AsyncIterator<T> {
+      if (consumed) {
+        throw new Error("evalvcr: recording stream can only be iterated once");
       }
-      if (isSyncIterable(params.upstream)) {
-        return (params.upstream as Iterable<T>)[Symbol.iterator]();
-      }
-      throw new TypeError("Expected an async iterable or iterable stream");
-    };
+      consumed = true;
+      const recordedChunks: TRecorded[] = [];
+      let capturedBytes = 0;
+      let cancelled = false;
+      let settled = false;
+      let closedUpstream = false;
 
-    let iterator: AsyncIterator<T> | Iterator<T> | undefined;
-    let completedNaturally = false;
-    let thrownError: unknown;
-    let hasThrownError = false;
-    try {
-      iterator = getIterator();
-      while (true) {
-        const step = await iterator.next();
-        if (step.done) {
-          completedNaturally = true;
-          break;
-        }
-        const rawChunk = step.value;
-        const recorded = transform(rawChunk);
-        const chunkBytes = estimateChunkBytes(recorded);
-        const limitErr = checkStreamCaptureBounds(
-          recordedChunks.length + 1,
-          capturedBytes + chunkBytes,
-          bounds
-        );
-        if (limitErr) {
-          throw limitErr;
-        }
-        recordedChunks.push(recorded);
-        capturedBytes += chunkBytes;
-        yield rawChunk;
-      }
-    } catch (err) {
-      hasThrownError = true;
-      thrownError = err;
-      abortOnce(err);
-      throw err;
-    } finally {
-      if (!completedNaturally) {
-        if (iterator && typeof iterator.return === "function") {
-          try {
-            await iterator.return();
-          } catch {
-            // Preserve primary error or early return.
-          }
-        }
-        abortOnce(hasThrownError ? thrownError : undefined);
-      }
-    }
-
-    if (completedNaturally && !settled) {
-      settled = true;
-      try {
-        const interaction = params.handle.commit(
-          params.finalize(recordedChunks)
-        );
-        params.onCommitted?.(interaction);
-      } catch (err) {
+      const abortOnce = (err?: unknown): void => {
+        if (settled) return;
+        settled = true;
+        params.handle.abort();
         params.onAborted?.(err);
+      };
+
+      const commitOnce = (): void => {
+        if (settled) return;
+        settled = true;
+        try {
+          const interaction = params.handle.commit(
+            params.finalize(recordedChunks)
+          );
+          params.onCommitted?.(interaction);
+        } catch (err) {
+          params.onAborted?.(err);
+          throw err;
+        }
+      };
+
+      let upstreamIter: AsyncIterator<T> | Iterator<T>;
+      try {
+        if (isAsyncIterable(params.upstream)) {
+          upstreamIter = (params.upstream as AsyncIterable<T>)[
+            Symbol.asyncIterator
+          ]();
+        } else if (isSyncIterable(params.upstream)) {
+          upstreamIter = (params.upstream as Iterable<T>)[Symbol.iterator]();
+        } else {
+          throw new TypeError("Expected an async iterable or iterable stream");
+        }
+      } catch (err) {
+        cancelled = true;
+        abortOnce(err);
         throw err;
       }
-    }
-  }
 
-  return {
-    [Symbol.asyncIterator]() {
-      return iterate();
+      const closeOnce = async (): Promise<void> => {
+        if (closedUpstream) return;
+        closedUpstream = true;
+        await closeUpstreamIterator(upstreamIter);
+      };
+
+      return {
+        async next(): Promise<IteratorResult<T, void>> {
+          if (cancelled || settled) {
+            return { value: undefined, done: true };
+          }
+          let step: IteratorResult<T, unknown>;
+          try {
+            step = await upstreamIter.next();
+          } catch (err) {
+            cancelled = true;
+            abortOnce(err);
+            await closeOnce();
+            throw err;
+          }
+          if (cancelled || settled) {
+            return { value: undefined, done: true };
+          }
+          if (step.done) {
+            commitOnce();
+            return { value: undefined, done: true };
+          }
+          const rawChunk = step.value;
+          const recorded = transform(rawChunk);
+          const chunkBytes = estimateChunkBytes(recorded);
+          const limitErr = checkStreamCaptureBounds(
+            recordedChunks.length + 1,
+            capturedBytes + chunkBytes,
+            bounds
+          );
+          if (limitErr) {
+            cancelled = true;
+            abortOnce(limitErr);
+            await closeOnce();
+            throw limitErr;
+          }
+          recordedChunks.push(recorded);
+          capturedBytes += chunkBytes;
+          return { value: rawChunk, done: false };
+        },
+        async return(value?: unknown): Promise<IteratorResult<T, void>> {
+          cancelled = true;
+          abortOnce();
+          await closeOnce();
+          return { value: value as void, done: true };
+        },
+        async throw(err?: unknown): Promise<IteratorResult<T, void>> {
+          cancelled = true;
+          abortOnce(err);
+          await closeOnce();
+          throw err;
+        },
+      };
     },
   };
 }
@@ -385,6 +423,7 @@ export function createRecordingReadableStream<T, TRecorded = T>(
   const recordedChunks: TRecorded[] = [];
   let capturedBytes = 0;
   let reader: ReadableStreamDefaultReader<T> | undefined;
+  let cancelled = false;
   let settled = false;
 
   const getReader = (): ReadableStreamDefaultReader<T> => {
@@ -429,9 +468,17 @@ export function createRecordingReadableStream<T, TRecorded = T>(
   return new ReadableStream<T>(
     {
       async pull(controller) {
+        if (cancelled || settled) {
+          releaseReader();
+          return;
+        }
         try {
           const activeReader = getReader();
           const { done, value } = await activeReader.read();
+          if (cancelled || settled) {
+            releaseReader();
+            return;
+          }
           if (done) {
             releaseReader();
             if (!settled) {
@@ -449,8 +496,9 @@ export function createRecordingReadableStream<T, TRecorded = T>(
             bounds
           );
           if (limitErr) {
-            await cancelAndReleaseReader(limitErr);
+            cancelled = true;
             abortOnce();
+            await cancelAndReleaseReader(limitErr);
             controller.error(limitErr);
             return;
           }
@@ -458,13 +506,16 @@ export function createRecordingReadableStream<T, TRecorded = T>(
           capturedBytes += chunkBytes;
           controller.enqueue(value);
         } catch (err) {
-          await cancelAndReleaseReader(err);
+          cancelled = true;
           abortOnce();
+          await cancelAndReleaseReader(err);
           controller.error(err);
         }
       },
       async cancel(reason) {
-        if (!reader && !settled) {
+        cancelled = true;
+        abortOnce();
+        if (!reader) {
           try {
             reader = params.upstream.getReader();
           } catch {
@@ -472,7 +523,6 @@ export function createRecordingReadableStream<T, TRecorded = T>(
           }
         }
         await cancelAndReleaseReader(reason);
-        abortOnce();
       },
     },
     { highWaterMark: 0 }

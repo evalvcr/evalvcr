@@ -16,6 +16,7 @@ import {
 import { wrapGoogleGenAI } from "../src/interceptors/gemini.js";
 import { wrapOpenAI } from "../src/interceptors/openai.js";
 import {
+  createRecordingAsyncStream,
   createRecordingReadableStream,
   DEFAULT_MAX_CAPTURE_BYTES,
   DEFAULT_MAX_STREAM_CHUNKS,
@@ -23,6 +24,7 @@ import {
   resolveEffectiveInterceptorMode,
   resolveStreamCaptureBounds,
 } from "../src/interceptors/stream-utils.js";
+import { clearRegisteredSuites, defineEval, runEvals } from "../src/runner.js";
 import type { CassetteV1, VCRController } from "../src/types.js";
 
 function createDeferred<T = void>(): {
@@ -1126,6 +1128,427 @@ describe("Interceptors real-time stream-through and bounded capture (EV-09)", ()
       }
       expect(interactCalls).toBe(1);
       expect(fbChunks).toHaveLength(1);
+    });
+  });
+
+  describe("CodeRabbit regression fixes (#2, #4, #5, #6, #7)", () => {
+    it("#7: forwards stream-through, usage, traces, and auto-replay fail-closed through runner wrapVcrWithUsage", async () => {
+      const gate = createDeferred<void>();
+      const timeline: string[] = [];
+      const cassetteDir = join(tmpDir, "runner-cassettes");
+
+      const suite = defineEval("stream-through-runner", {
+        data: [{ input: "hello", cassette: "runner-stream-case" }],
+        cassetteDir,
+        async task(_input, ctx) {
+          expect(ctx.vcr.getProfile?.()).toBe("standard");
+          const client = wrapOpenAI(
+            {
+              chat: {
+                completions: {
+                  async create() {
+                    async function* gen() {
+                      timeline.push("emit-1");
+                      yield {
+                        id: "chatcmpl_runner",
+                        choices: [{ index: 0, delta: { content: "Hi " } }],
+                      };
+                      await gate.promise;
+                      timeline.push("emit-2");
+                      yield {
+                        id: "chatcmpl_runner",
+                        choices: [
+                          {
+                            index: 0,
+                            delta: { content: "there" },
+                            finish_reason: "stop",
+                          },
+                        ],
+                        usage: {
+                          prompt_tokens: 10,
+                          completion_tokens: 5,
+                          total_tokens: 15,
+                        },
+                      };
+                    }
+                    return gen();
+                  },
+                  stream() {
+                    throw new Error("should not reach live stream()");
+                  },
+                },
+              },
+            } as unknown as {
+              chat: {
+                completions: {
+                  create: (params: unknown) => Promise<unknown>;
+                  stream: () => unknown;
+                };
+              };
+            },
+            ctx.vcr
+          );
+
+          if (ctx.vcr.mode === "auto" && ctx.vcr.isRecordingMode?.() === false) {
+            expect(() => client.chat.completions.stream()).toThrow(
+              /not intercepted in replay mode/
+            );
+          }
+
+          let text = "";
+          let count = 0;
+          for await (const chunk of (await client.chat.completions.create({
+            model: "gpt-4o-mini",
+            stream: true,
+            messages: [{ role: "user", content: "hello" }],
+          })) as AsyncIterable<{
+            choices?: Array<{ delta?: { content?: string } }>;
+          }>) {
+            count += 1;
+            text += chunk.choices?.[0]?.delta?.content ?? "";
+            if (count === 1 && ctx.vcr.isRecordingMode?.()) {
+              timeline.push("recv-1");
+              gate.resolve();
+            }
+          }
+          return text;
+        },
+      });
+
+      try {
+        const recordReport = await runEvals({
+          suites: [suite],
+          mode: "auto",
+          cassetteDir,
+          noPersist: true,
+        });
+        expect(recordReport.status).toBe("passed");
+        expect(timeline).toEqual(["emit-1", "recv-1", "emit-2"]);
+        const recTrial = recordReport.suites[0]!.cases[0]!.trials[0]!;
+        expect(recTrial.output).toBe("Hi there");
+        expect(recTrial.usage).toMatchObject({
+          inputTokens: 10,
+          outputTokens: 5,
+          totalTokens: 15,
+        });
+        expect(recTrial.traces).toHaveLength(1);
+        expect(recTrial.traces[0]!.name).toBe("llm.chat openai");
+        expect(recTrial.traces[0]!.attributes?.streamChunkCount).toBe(2);
+
+        // Second run in mode="auto" hits existing cassette -> auto-replay fails closed on stream().
+        const replayReport = await runEvals({
+          suites: [suite],
+          mode: "auto",
+          cassetteDir,
+          noPersist: true,
+        });
+        expect(replayReport.status).toBe("passed");
+        expect(replayReport.suites[0]!.cases[0]!.trials[0]!.output).toBe(
+          "Hi there"
+        );
+      } finally {
+        clearRegisteredSuites();
+      }
+    });
+
+    it("#5: explicit AsyncIterator handles return() before first next(), return() during pending next(), and throw()", async () => {
+      const rec = new VCREngine({
+        name: "explicit-async-iter",
+        cassetteDir: tmpDir,
+        mode: "record",
+      });
+
+      // (a) return() before first next() runs upstream return() cleanup and aborts handle.
+      let returnBeforeNextClosed = false;
+      const h1 = rec.beginRecordInteraction({
+        kind: "llm.chat",
+        provider: "demo",
+        request: { target: "demo://before-next" },
+      });
+      const stream1 = createRecordingAsyncStream<string>({
+        upstream: {
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                return { value: "never", done: false };
+              },
+              async return() {
+                returnBeforeNextClosed = true;
+                return { value: undefined, done: true };
+              },
+            };
+          },
+        },
+        handle: h1,
+        finalize: (chunks) => ({ response: { body: chunks } }),
+      });
+      const it1 = stream1[Symbol.asyncIterator]();
+      const ret1 = await it1.return!();
+      expect(ret1.done).toBe(true);
+      expect(returnBeforeNextClosed).toBe(true);
+      expect(() => h1.commit({ response: { body: [] } })).toThrow(
+        /already been settled/
+      );
+
+      // (b) return() while next() is pending resolves promptly, aborts, closes upstream, and never commits.
+      const blockedStep = createDeferred<IteratorResult<string>>();
+      let pendingUpstreamClosed = false;
+      const h2 = rec.beginRecordInteraction({
+        kind: "llm.chat",
+        provider: "demo",
+        request: { target: "demo://pending-next" },
+      });
+      const stream2 = createRecordingAsyncStream<string>({
+        upstream: {
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                return blockedStep.promise;
+              },
+              async return() {
+                pendingUpstreamClosed = true;
+                return { value: undefined, done: true };
+              },
+            };
+          },
+        },
+        handle: h2,
+        finalize: (chunks) => ({ response: { body: chunks } }),
+      });
+      const it2 = stream2[Symbol.asyncIterator]();
+      const pendingNext = it2.next();
+      const ret2 = await it2.return!();
+      expect(ret2.done).toBe(true);
+      expect(pendingUpstreamClosed).toBe(true);
+      // Even if the blocked upstream later resolves with done:true, it must NOT commit.
+      blockedStep.resolve({ value: undefined, done: true });
+      expect((await pendingNext).done).toBe(true);
+
+      // (c) throw() aborts handle, closes upstream, and propagates error.
+      let throwClosed = false;
+      const h3 = rec.beginRecordInteraction({
+        kind: "llm.chat",
+        provider: "demo",
+        request: { target: "demo://throw" },
+      });
+      const stream3 = createRecordingAsyncStream<string>({
+        upstream: {
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                return { value: "x", done: false };
+              },
+              async return() {
+                throwClosed = true;
+                return { value: undefined, done: true };
+              },
+            };
+          },
+        },
+        handle: h3,
+        finalize: (chunks) => ({ response: { body: chunks } }),
+      });
+      const it3 = stream3[Symbol.asyncIterator]();
+      await expect(it3.throw!(new Error("consumer-abort"))).rejects.toThrow(
+        "consumer-abort"
+      );
+      expect(throwClosed).toBe(true);
+      expect(rec.getCassette().interactions).toHaveLength(0);
+    });
+
+    it("#6: createRecordingReadableStream cancel() during pending read aborts and commits 0 interactions", async () => {
+      const rec = new VCREngine({
+        name: "readable-cancel-race",
+        cassetteDir: tmpDir,
+        mode: "record",
+      });
+      const handle = rec.beginRecordInteraction({
+        kind: "llm.chat",
+        provider: "demo",
+        request: { target: "demo://cancel-race" },
+      });
+      const blockChunk2 = createDeferred<void>();
+      let pulls = 0;
+      let upstreamCancelled = false;
+      const wrapped = createRecordingReadableStream<{ n: number }>({
+        upstream: new ReadableStream<{ n: number }>({
+          async pull(controller) {
+            pulls += 1;
+            if (pulls === 1) {
+              controller.enqueue({ n: 1 });
+              return;
+            }
+            await blockChunk2.promise;
+            controller.enqueue({ n: 2 });
+          },
+          cancel() {
+            upstreamCancelled = true;
+          },
+        }),
+        handle,
+        finalize: (chunks) => ({ response: { body: chunks, sdk: { chunks } } }),
+      });
+
+      const reader = wrapped.getReader();
+      expect(await reader.read()).toEqual({ done: false, value: { n: 1 } });
+      const pendingRead = reader.read();
+      await reader.cancel("abort-while-reading");
+      expect((await pendingRead).done).toBe(true);
+      expect(upstreamCancelled).toBe(true);
+      expect(() => handle.commit({ response: { body: [] } })).toThrow(
+        /already been settled/
+      );
+      expect(rec.getCassette().interactions).toHaveLength(0);
+    });
+
+    it("#2: anthropic.messages.stream() drains remaining events when finalText()/finalMessage() is called after partial iteration", async () => {
+      const cassettePath = join(tmpDir, "anth-partial-drain.evalvcr.json");
+      await withVCR(
+        { name: "anth-partial-drain", cassettePath, mode: "record" },
+        async (vcr) => {
+          const anthropic = wrapAnthropic(
+            {
+              messages: {
+                async create() {
+                  throw new Error("unused");
+                },
+                stream() {
+                  async function* gen() {
+                    yield {
+                      type: "message_start",
+                      message: { id: "msg_partial", usage: { input_tokens: 7 } },
+                    };
+                    yield {
+                      type: "content_block_delta",
+                      delta: { type: "text_delta", text: "Hello " },
+                    };
+                    yield {
+                      type: "content_block_delta",
+                      delta: { type: "text_delta", text: "World" },
+                    };
+                    yield {
+                      type: "message_delta",
+                      delta: { stop_reason: "end_turn" },
+                      usage: { output_tokens: 4 },
+                    };
+                  }
+                  return gen();
+                },
+              },
+            },
+            vcr
+          );
+
+          const stream = anthropic.messages.stream!({
+            model: "claude-sonnet-4-5",
+            messages: [{ role: "user", content: "hi" }],
+          }) as AsyncIterable<Record<string, unknown>> & {
+            finalText: () => Promise<string>;
+            finalMessage: () => Promise<Record<string, unknown>>;
+          };
+
+          const it = stream[Symbol.asyncIterator]();
+          const first = await it.next();
+          expect(first.done).toBe(false);
+          expect(first.value).toMatchObject({ type: "message_start" });
+
+          // Calling finalText()/finalMessage() after consuming only 1 chunk drains the rest and commits cleanly.
+          expect(await stream.finalText()).toBe("Hello World");
+          expect(await stream.finalMessage()).toMatchObject({
+            type: "message",
+            role: "assistant",
+            content: [{ type: "text", text: "Hello World" }],
+            usage: { input_tokens: 7, output_tokens: 4 },
+          });
+        }
+      );
+
+      const saved = JSON.parse(readFileSync(cassettePath, "utf8")) as CassetteV1;
+      expect(saved.interactions).toHaveLength(1);
+      expect(saved.interactions[0]!.response.sdk?.text).toBe("Hello World");
+      expect(saved.interactions[0]!.response.sdk?.chunks).toHaveLength(4);
+    });
+
+    it("#4: Gemini fallback path serializes mutable reused chunk objects during iteration and enforces bounds", async () => {
+      const minimalVcr: VCRController = {
+        name: "gemini-fallback-mutable",
+        mode: "record",
+        cassettePath: join(tmpDir, "gemini-fallback-mutable.evalvcr.json"),
+        async interact(input) {
+          const res = await input.execute();
+          return {
+            seq: 0,
+            kind: input.kind,
+            provider: input.provider,
+            fingerprint: "0".repeat(64),
+            timestamp: new Date().toISOString(),
+            durationMs: 1,
+            request: input.request,
+            response: res.response,
+          };
+        },
+        verifyComplete() {},
+        save: async () => join(tmpDir, "gemini-fallback-mutable.evalvcr.json"),
+        close: async () => {},
+      };
+
+      const gemini = wrapGoogleGenAI(
+        {
+          models: {
+            async generateContent() {
+              throw new Error("unused");
+            },
+            async generateContentStream() {
+              async function* gen() {
+                const reused: Record<string, unknown> = { text: "first" };
+                yield reused;
+                reused.text = "second";
+                yield reused;
+              }
+              return gen();
+            },
+          },
+        },
+        minimalVcr
+      );
+
+      const chunks: Array<Record<string, unknown>> = [];
+      for await (const chunk of await gemini.models.generateContentStream!({
+        model: "gemini-2.5-flash",
+        contents: "hi",
+      })) {
+        chunks.push(chunk);
+      }
+      expect(chunks.map((c) => c.text)).toEqual(["first", "second"]);
+
+      // Also verify maxCaptureBytes is enforced on serialized chunks in the fallback path.
+      const cappedGemini = wrapGoogleGenAI(
+        {
+          models: {
+            async generateContent() {
+              throw new Error("unused");
+            },
+            async generateContentStream() {
+              async function* gen() {
+                yield {
+                  get text() {
+                    return "x".repeat(120);
+                  },
+                };
+              }
+              return gen();
+            },
+          },
+        },
+        minimalVcr,
+        { maxCaptureBytes: 64 }
+      );
+      await expect(
+        cappedGemini.models.generateContentStream!({
+          model: "gemini-2.5-flash",
+          contents: "big",
+        })
+      ).rejects.toThrow(/maxCaptureBytes \(64\)/);
     });
   });
 });

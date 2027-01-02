@@ -45,18 +45,23 @@ function parseContentLength(headerValue: string | null): number | undefined {
 
 async function readBoundedResponseBuffer(
   resp: Response,
-  maxResponseBytes: number
+  maxResponseBytes: number,
+  method: string
 ): Promise<Buffer> {
-  const declaredLength = parseContentLength(resp.headers.get("content-length"));
-  if (declaredLength !== undefined && declaredLength > maxResponseBytes) {
-    try {
-      await resp.body?.cancel();
-    } catch {
-      // ignore cancel errors
+  const isBodyless =
+    method.toUpperCase() === "HEAD" || isNullBodyHttpStatus(resp.status);
+  if (!isBodyless) {
+    const declaredLength = parseContentLength(resp.headers.get("content-length"));
+    if (declaredLength !== undefined && declaredLength > maxResponseBytes) {
+      try {
+        await resp.body?.cancel();
+      } catch {
+        // ignore cancel errors
+      }
+      throw new Error(
+        `evalvcr createVCRFetch: response Content-Length (${declaredLength} bytes) exceeds maxResponseBytes (${maxResponseBytes})`
+      );
     }
-    throw new Error(
-      `evalvcr createVCRFetch: response Content-Length (${declaredLength} bytes) exceeds maxResponseBytes (${maxResponseBytes})`
-    );
   }
   if (resp.body === null) {
     const buf = Buffer.from(await resp.arrayBuffer());
@@ -386,7 +391,7 @@ export function createVCRFetch(
           if (isHopByHop(k)) return;
           respHeaders[k] = v;
         });
-        const rawBuf = await readBoundedResponseBuffer(resp, maxResponseBytes);
+        const rawBuf = await readBoundedResponseBuffer(resp, maxResponseBytes, method);
         const respContentType = getHeaderCaseInsensitive(respHeaders, "content-type");
         const asText = rawBuf.toString("utf8");
         const isValidUtf8 =

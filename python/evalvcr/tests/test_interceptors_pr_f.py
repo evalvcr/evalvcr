@@ -5,13 +5,17 @@
 
 from __future__ import annotations
 
+from array import array
 import asyncio
+import base64
+import functools
 import http.server
 import json
 import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import AsyncMock
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +37,7 @@ from evalvcr import (  # noqa: E402
     wrap_google_genai,
     wrap_http_call,
 )
+from evalvcr.interceptors import _AsyncRecordingStream, _RecordingStream  # noqa: E402
 
 
 class _SyncCtxStream:
@@ -484,30 +489,60 @@ class TestInterceptorsPrF(unittest.TestCase):
                             self.assertEqual(await s_ctx.get_final_text(), "ant-ctx-1-ant-ctx-2")
                             self.assertEqual((await s_ctx.get_final_message())["finish_reason"], "end_turn")
 
-                        # 4. Async callable
+                        # 4. Async callable + functools.partial + decorated async + AsyncMock (mode-independent is_async=None)
                         w_callable = wrap_client(vcr, async_callable_fn, provider="custom-async")
                         r_call = await w_callable(prompt="hi")
                         self.assertEqual(r_call.text, "async-callable-ok")
 
-                        # 5. Lambda returning coroutine (awaitable safety guard: non-stream + stream)
-                        w_lambda = wrap_client(vcr, lambda **kw: inner_coro(**kw), provider="lambda-coro")
+                        partial_async = functools.partial(async_callable_fn, tag="p")
+                        w_partial = wrap_client(vcr, partial_async, provider="partial-async")
+                        self.assertEqual((await w_partial(prompt="p")).text, "async-callable-ok")
+
+                        @functools.wraps(async_callable_fn)
+                        def decorated_async(**kw: Any) -> Any:
+                            return async_callable_fn(**kw)
+
+                        w_decorated = wrap_client(vcr, decorated_async, provider="decorated-async")
+                        self.assertEqual((await w_decorated(prompt="d")).text, "async-callable-ok")
+
+                        mock_async = AsyncMock(return_value={"text": "mock-async-ok"})
+                        w_mock = wrap_client(vcr, mock_async, provider="mock-async")
+                        self.assertEqual((await w_mock(prompt="m")).text, "mock-async-ok")
+
+                        # 5. Lambda returning coroutine with explicit is_async=True (same contract in record & replay)
+                        w_lambda = wrap_client(
+                            vcr,
+                            lambda **kw: inner_coro(**kw),
+                            provider="lambda-coro",
+                            is_async=True,
+                        )
                         r_lam = await w_lambda(prompt="safe")
                         self.assertEqual(r_lam.text, "lambda-coro-ok")
                         s_lam = await w_lambda(prompt="safe-stream", stream=True)
                         self.assertEqual(await s_lam.get_final_text(), "lambda-stream-ok")
 
+                        # 6. Bare lambda returning coroutine with is_async=None fails fast with TypeError, 0 warnings, 0 corruption
+                        w_bad_lambda = wrap_client(vcr, lambda **kw: inner_coro(**kw), provider="bad-lambda")
+                        with self.assertRaisesRegex(TypeError, "is_async=True"):
+                            w_bad_lambda(prompt="boom")
+                        self.assertEqual(vcr._pending_raw_snapshots, {})
+
                     unawaited = [w for w in caught_warnings if "never awaited" in str(w.message)]
                     self.assertEqual(unawaited, [])
 
                 saved = json.loads(cpath.read_text(encoding="utf-8"))
-                self.assertEqual(len(saved["interactions"]), 10)
+                self.assertEqual(len(saved["interactions"]), 13)
 
-                # Strict offline replay with throwing dead async upstreams
+                # Strict offline replay with throwing dead async upstreams (identical is_async settings)
                 async def _dead_async(**_kw: Any) -> Any:
                     raise AssertionError("live async call must not run in strict replay")
 
                 def _dead_sync(**_kw: Any) -> Any:
                     raise AssertionError("live sync call must not run in strict replay")
+
+                @functools.wraps(_dead_async)
+                def _dead_decorated(**kw: Any) -> Any:
+                    return _dead_async(**kw)
 
                 dead_client = SimpleNamespace(
                     chat=SimpleNamespace(completions=SimpleNamespace(create=_dead_async)),
@@ -538,6 +573,18 @@ class TestInterceptorsPrF(unittest.TestCase):
                         self.assertEqual(await rs_ctx.get_final_text(), "ant-ctx-1-ant-ctx-2")
                     r_call_w = wrap_client(rvcr, _dead_async, provider="custom-async")
                     self.assertEqual((await r_call_w(prompt="hi")).text, "async-callable-ok")
+                    r_partial_w = wrap_client(
+                        rvcr, functools.partial(_dead_async, tag="p"), provider="partial-async"
+                    )
+                    self.assertEqual((await r_partial_w(prompt="p")).text, "async-callable-ok")
+                    r_dec_w = wrap_client(rvcr, _dead_decorated, provider="decorated-async")
+                    self.assertEqual((await r_dec_w(prompt="d")).text, "async-callable-ok")
+                    r_mock_w = wrap_client(
+                        rvcr,
+                        AsyncMock(side_effect=AssertionError("no live mock")),
+                        provider="mock-async",
+                    )
+                    self.assertEqual((await r_mock_w(prompt="m")).text, "mock-async-ok")
                     r_lam_w = wrap_client(rvcr, _dead_sync, provider="lambda-coro", is_async=True)
                     self.assertEqual((await r_lam_w(prompt="safe")).text, "lambda-coro-ok")
                     rs_lam = await r_lam_w(prompt="safe-stream", stream=True)
@@ -553,7 +600,26 @@ class TestInterceptorsPrF(unittest.TestCase):
             def log_message(self, _fmt: str, *_args: Any) -> None:
                 return
 
+            def do_HEAD(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+
             def do_GET(self) -> None:
+                if self.path == "/not-modified":
+                    self.send_response(304)
+                    self.send_header("Content-Length", "100")
+                    self.end_headers()
+                    return
+                if self.path == "/compact-json":
+                    body = b'{"a":1}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if self.path == "/big-cl":
                     body = b"A" * 512
                     self.send_response(200)
@@ -638,7 +704,7 @@ class TestInterceptorsPrF(unittest.TestCase):
                 replayed = http_rep(f"{srv.url}/binary")
                 self.assertEqual(replayed["body"], png_bytes)
 
-            # Doctor emits evalvcr/doctor-opaque-binary-payload (info) and SARIF includes it.
+            # Doctor emits evalvcr/doctor-opaque-binary-payload (info) with Python remediation and SARIF includes it.
             doc = doctor_cassette(saved, file="http-std-bin.evalvcr.json")
             self.assertTrue(doc["ok"])
             bin_findings = [
@@ -647,9 +713,50 @@ class TestInterceptorsPrF(unittest.TestCase):
             self.assertEqual(len(bin_findings), 1)
             self.assertEqual(bin_findings[0]["severity"], "info")
             self.assertEqual(bin_findings[0]["path"], "interactions[0].response.sdk.chunks")
+            self.assertIn("wrap_http_call(..., allow_binary_capture=False)", bin_findings[0]["remediation"])
+            self.assertNotIn("allowBinaryCapture", bin_findings[0]["remediation"])
             sarif = doctor_summary_to_sarif(doc)
-            rule_ids = [r["id"] for r in sarif["runs"][0]["tool"]["driver"]["rules"]]
-            self.assertIn("evalvcr/doctor-opaque-binary-payload", rule_ids)
+            rules_by_id = {r["id"]: r for r in sarif["runs"][0]["tool"]["driver"]["rules"]}
+            self.assertIn("evalvcr/doctor-opaque-binary-payload", rules_by_id)
+            self.assertIn(
+                "wrap_http_call(..., allow_binary_capture=False)",
+                rules_by_id["evalvcr/doctor-opaque-binary-payload"]["help"]["text"],
+            )
+
+            # Fix #9: memoryview byte length uses nbytes (not element count len())
+            with CassetteVCR("http-memview", cassette_dir=tmp, mode="record") as vcr_mv:
+                mv_payload = memoryview(array("I", [1, 2, 3, 4]))  # 4 items, 16 bytes
+                http_mv = wrap_http_call(
+                    vcr_mv,
+                    transport=lambda *_a, **_kw: {
+                        "status": 200,
+                        "headers": {"content-type": "application/octet-stream"},
+                        "body": mv_payload,
+                    },
+                    max_response_bytes=4,
+                )
+                with self.assertRaisesRegex(ValueError, "max_response_bytes"):
+                    http_mv("https://api.example.test/mv")
+
+            # Fix #10: HEAD and 304 bodyless responses with Content-Length: 100 pass max_response_bytes=10
+            with CassetteVCR("http-bodyless", cassette_dir=tmp, mode="record") as vcr_bl:
+                http_bl = wrap_http_call(vcr_bl, max_response_bytes=10)
+                head_res = http_bl(f"{srv.url}/head-check", method="HEAD")
+                self.assertEqual(head_res["status"], 200)
+                not_mod_res = http_bl(f"{srv.url}/not-modified", method="GET")
+                self.assertEqual(not_mod_res["status"], 304)
+
+            # Fix #11: Compact 7-byte JSON {"a":1} passes max_response_bytes=7 and fails max_response_bytes=6
+            compact_path = Path(tmp) / "http-compact.evalvcr.json"
+            with CassetteVCR("http-compact", cassette_path=compact_path, mode="record") as vcr_c7:
+                http_c7 = wrap_http_call(vcr_c7, max_response_bytes=7)
+                c7_res = http_c7(f"{srv.url}/compact-json")
+                self.assertEqual(c7_res["body"], {"a": 1})
+                http_c6 = wrap_http_call(vcr_c7, max_response_bytes=6)
+                with self.assertRaisesRegex(ValueError, "Content-Length"):
+                    http_c6(f"{srv.url}/compact-json")
+            compact_saved = compact_path.read_text(encoding="utf-8")
+            self.assertNotIn("_evalvcr_raw_byte_length", compact_saved)
 
             # UTF-8 text with binary Content-Type scrubs PII before base64 encoding.
             pii_email = "secretuser" + "@example.com"
@@ -667,9 +774,176 @@ class TestInterceptorsPrF(unittest.TestCase):
             pii_saved = json.loads(pii_path.read_text(encoding="utf-8"))
             self.assertNotIn(pii_email, json.dumps(pii_saved))
             b64_data = pii_saved["interactions"][0]["response"]["sdk"]["chunks"][0]["data"]
-            import base64
-
             self.assertNotIn(pii_email, base64.b64decode(b64_data).decode("utf-8"))
+
+    # Fixes #12, #13, #14, #15: Docstring contract, raising cleanup discard, async close(), await stream.close()
+    def test_stream_cleanup_exhaustion_errors_and_async_close_contract(self) -> None:
+        self.assertIn("finally", _RecordingStream.__doc__ or "")
+        self.assertIn("finally", _AsyncRecordingStream.__doc__ or "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # #12 sync: early break with try/finally stream.close() closes upstream & commits 0
+            sync_closed = {"closed": False}
+
+            def sync_gen(**_kw: Any) -> Any:
+                try:
+                    yield {"choices": [{"delta": {"content": "one"}}]}
+                    yield {"choices": [{"delta": {"content": "two"}}]}
+                finally:
+                    sync_closed["closed"] = True
+
+            s_path = Path(tmp) / "finally-close.evalvcr.json"
+            with CassetteVCR("finally-close", cassette_path=s_path, mode="record") as vcr:
+                oa = wrap_client(vcr, SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=sync_gen))))
+                stream = oa.chat.completions.create(model="gpt-4o-mini", stream=True, messages=[])
+                try:
+                    for _item in stream:
+                        break
+                finally:
+                    stream.close()
+                self.assertTrue(sync_closed["closed"])
+                self.assertEqual(vcr._pending_raw_snapshots, {})
+            self.assertEqual(json.loads(s_path.read_text(encoding="utf-8"))["interactions"], [])
+
+            # #13 sync: raising close() on exhaustion discards pending recording cleanly
+            class _RaisingCloseSyncIter:
+                def __init__(self) -> None:
+                    self._done = False
+
+                def __iter__(self) -> _RaisingCloseSyncIter:
+                    return self
+
+                def __next__(self) -> dict[str, Any]:
+                    if self._done:
+                        raise StopIteration
+                    self._done = True
+                    return {"choices": [{"delta": {"content": "ok"}}]}
+
+                def close(self) -> None:
+                    raise RuntimeError("sync close boom")
+
+            rc_path = Path(tmp) / "raising-close-sync.evalvcr.json"
+            with CassetteVCR("raising-close-sync", cassette_path=rc_path, mode="record") as vcr_rc:
+                oa_rc = wrap_client(
+                    vcr_rc,
+                    SimpleNamespace(
+                        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_k: _RaisingCloseSyncIter()))
+                    ),
+                )
+                rs = oa_rc.chat.completions.create(model="gpt-4o-mini", stream=True, messages=[])
+                with self.assertRaisesRegex(RuntimeError, "sync close boom"):
+                    list(rs)
+                self.assertTrue(rs._settled)
+                self.assertEqual(vcr_rc._pending_raw_snapshots, {})
+            self.assertEqual(json.loads(rc_path.read_text(encoding="utf-8"))["interactions"], [])
+
+        async def _async_cleanup_checks() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                # #13 async: raising aclose() on exhaustion discards pending recording cleanly
+                class _RaisingCloseAsyncIter:
+                    def __init__(self) -> None:
+                        self._done = False
+
+                    def __aiter__(self) -> _RaisingCloseAsyncIter:
+                        return self
+
+                    async def __anext__(self) -> dict[str, Any]:
+                        if self._done:
+                            raise StopAsyncIteration
+                        self._done = True
+                        return {"choices": [{"delta": {"content": "ok"}}]}
+
+                    async def aclose(self) -> None:
+                        raise RuntimeError("async close boom")
+
+                arc_path = Path(tmp) / "raising-close-async.evalvcr.json"
+                async with CassetteVCR("raising-close-async", cassette_path=arc_path, mode="record") as avcr_rc:
+                    async def _open_raising(**_kw: Any) -> Any:
+                        return _RaisingCloseAsyncIter()
+
+                    oa_arc = wrap_client(
+                        avcr_rc,
+                        SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_open_raising))),
+                    )
+                    ars = await oa_arc.chat.completions.create(model="gpt-4o-mini", stream=True, messages=[])
+                    with self.assertRaisesRegex(RuntimeError, "async close boom"):
+                        async for _ in ars:
+                            pass
+                    self.assertTrue(ars._settled)
+                    self.assertEqual(avcr_rc._pending_raw_snapshots, {})
+                self.assertEqual(json.loads(arc_path.read_text(encoding="utf-8"))["interactions"], [])
+
+                # #14 & #15: async iterable exposing ONLY `async def close()` + `await stream.close()` in record & replay
+                close_only_flag = {"closed": False}
+
+                class _AsyncCloseOnlyIter:
+                    def __init__(self) -> None:
+                        self._items = iter(
+                            [
+                                {"choices": [{"delta": {"content": "first"}}]},
+                                {"choices": [{"delta": {"content": "second"}, "finish_reason": "stop"}]},
+                            ]
+                        )
+
+                    def __aiter__(self) -> _AsyncCloseOnlyIter:
+                        return self
+
+                    async def __anext__(self) -> dict[str, Any]:
+                        try:
+                            return next(self._items)
+                        except StopIteration as stop_exc:
+                            raise StopAsyncIteration from stop_exc
+
+                    async def close(self) -> None:
+                        close_only_flag["closed"] = True
+
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", RuntimeWarning)
+                    co_path = Path(tmp) / "async-close-only.evalvcr.json"
+                    async with CassetteVCR("async-close-only", cassette_path=co_path, mode="record") as avcr_co:
+                        async def _open_co(**_kw: Any) -> Any:
+                            return _AsyncCloseOnlyIter()
+
+                        oa_co = wrap_client(
+                            avcr_co,
+                            SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_open_co))),
+                        )
+                        # Early break with `finally: await stream.close()` (#12, #14, #15 record)
+                        st_abort = await oa_co.chat.completions.create(model="gpt-4o-mini", stream=True, messages=[{"role": "user", "content": "abort"}])
+                        try:
+                            async for _ in st_abort:
+                                break
+                        finally:
+                            await st_abort.close()
+                        self.assertTrue(close_only_flag["closed"])
+                        self.assertEqual(avcr_co._pending_raw_snapshots, {})
+
+                        # Full stream commits cleanly and awaits async close() on exhaustion
+                        close_only_flag["closed"] = False
+                        st_full = await oa_co.chat.completions.create(model="gpt-4o-mini", stream=True, messages=[{"role": "user", "content": "full"}])
+                        self.assertEqual(await st_full.get_final_text(), "firstsecond")
+                        self.assertTrue(close_only_flag["closed"])
+
+                    # #15 replay: `await replay_stream.close()` works cleanly without TypeError
+                    async def _dead_async(**_kw: Any) -> Any:
+                        raise AssertionError("no live")
+
+                    async with CassetteVCR("async-close-only", cassette_path=co_path, mode="strict") as rvcr_co:
+                        oa_rep = wrap_client(
+                            rvcr_co,
+                            SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_dead_async))),
+                        )
+                        st_rep = await oa_rep.chat.completions.create(model="gpt-4o-mini", stream=True, messages=[{"role": "user", "content": "full"}])
+                        first = await st_rep.__anext__()
+                        self.assertEqual(first.choices[0].delta.content, "first")
+                        await st_rep.close()
+                        with self.assertRaises(StopAsyncIteration):
+                            await st_rep.__anext__()
+
+                unawaited = [w for w in caught if "never awaited" in str(w.message)]
+                self.assertEqual(unawaited, [])
+
+        asyncio.run(_async_cleanup_checks())
 
     # RUN-D02 / EV-12: Fail-closed _WrappedNamespace in replay/strict/auto-replay
     def test_fail_closed_wrapped_namespace(self) -> None:

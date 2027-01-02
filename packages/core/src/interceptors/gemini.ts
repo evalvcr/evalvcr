@@ -389,11 +389,13 @@ export function wrapGoogleGenAI<T extends GoogleGenAIClientLike>(
             request,
             execute: async () => {
               const iterable = await origStream(params);
-              const rawChunks = await collectAsyncChunks(iterable, bounds);
-              const chunks = rawChunks.map((rawChunk) =>
-                serializeGeminiResponse(
-                  (rawChunk ?? {}) as Record<string, unknown>
-                )
+              const chunks = await collectAsyncChunks<Record<string, unknown>>(
+                iterable,
+                bounds,
+                (rawChunk) =>
+                  serializeGeminiResponse(
+                    (rawChunk ?? {}) as Record<string, unknown>
+                  )
               );
               return finalizeGeminiStreamChunks(chunks);
             },

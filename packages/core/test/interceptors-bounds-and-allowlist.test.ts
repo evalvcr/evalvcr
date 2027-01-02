@@ -451,6 +451,69 @@ describe("RUN-D03 (EV-09): wrapAISDKModel doStream real-time stream-through, can
     const rf = sf.stream.getReader();
     expect((await rf.read()).value).toEqual({ type: "text-delta", textDelta: "fallback" });
     expect((await rf.read()).done).toBe(true);
+
+    // 4b. Buffered fallback enforces maxStreamChunks & maxCaptureBytes and cancels upstream reader
+    let fbChunkCancelled = false;
+    const fbChunkModel = wrapAISDKModel(
+      {
+        async doGenerate() {
+          return {};
+        },
+        async doStream() {
+          let i = 0;
+          return {
+            stream: new ReadableStream(
+              {
+                pull(controller) {
+                  i += 1;
+                  controller.enqueue({ type: "text-delta", textDelta: `fb-${i}` });
+                },
+                cancel() {
+                  fbChunkCancelled = true;
+                },
+              },
+              { highWaterMark: 0 }
+            ),
+          };
+        },
+      },
+      minimalVcr,
+      { maxStreamChunks: 1 }
+    );
+    await expect(fbChunkModel.doStream!({ prompt: "fb-chunks" })).rejects.toThrow(
+      /maxStreamChunks \(1\)/
+    );
+    expect(fbChunkCancelled).toBe(true);
+
+    let fbByteCancelled = false;
+    const fbByteModel = wrapAISDKModel(
+      {
+        async doGenerate() {
+          return {};
+        },
+        async doStream() {
+          return {
+            stream: new ReadableStream(
+              {
+                pull(controller) {
+                  controller.enqueue({ type: "text-delta", textDelta: "too-big" });
+                },
+                cancel() {
+                  fbByteCancelled = true;
+                },
+              },
+              { highWaterMark: 0 }
+            ),
+          };
+        },
+      },
+      minimalVcr,
+      { maxCaptureBytes: 1 }
+    );
+    await expect(fbByteModel.doStream!({ prompt: "fb-bytes" })).rejects.toThrow(
+      /maxCaptureBytes \(1\)/
+    );
+    expect(fbByteCancelled).toBe(true);
   });
 });
 
@@ -592,6 +655,60 @@ describe("RUN-D06 (EV-27) & EV-14: createVCRFetch maxResponseBytes, binary polic
     const okResp = await okFetch("https://example.test/exact-50");
     expect(await okResp.text()).toBe("a".repeat(50));
     expect(vcr.getCassette().interactions).toHaveLength(1);
+
+    // 5. Bodyless HEAD and 304 responses skip declared Content-Length pre-check
+    const bodylessVcr = new VCREngine({
+      name: "fetch-bodyless-cl",
+      cassetteDir: dir,
+      mode: "record",
+    });
+    const bodylessFetch = createVCRFetch(
+      bodylessVcr,
+      async (input, init) => {
+        const reqMethod = (init?.method ?? "GET").toUpperCase();
+        if (reqMethod === "HEAD") {
+          return new Response(null, {
+            status: 200,
+            headers: { "content-type": "text/plain", "content-length": "100" },
+          });
+        }
+        return new Response(null, {
+          status: 304,
+          headers: { etag: '"v1"', "content-length": "100" },
+        });
+      },
+      { maxResponseBytes: 10 }
+    );
+    const headResp = await bodylessFetch("https://example.test/resource", { method: "HEAD" });
+    expect(headResp.status).toBe(200);
+    expect(await headResp.text()).toBe("");
+    const notModResp = await bodylessFetch("https://example.test/resource", {
+      headers: { "if-none-match": '"v1"' },
+    });
+    expect(notModResp.status).toBe(304);
+    await bodylessVcr.save();
+
+    const bodylessRepVcr = new VCREngine({
+      name: "fetch-bodyless-cl",
+      cassetteDir: dir,
+      mode: "strict",
+    });
+    const bodylessRepFetch = createVCRFetch(
+      bodylessRepVcr,
+      async () => {
+        throw new Error("live fetch forbidden");
+      },
+      { maxResponseBytes: 10 }
+    );
+    expect((await bodylessRepFetch("https://example.test/resource", { method: "HEAD" })).status).toBe(200);
+    expect(
+      (
+        await bodylessRepFetch("https://example.test/resource", {
+          headers: { "if-none-match": '"v1"' },
+        })
+      ).status
+    ).toBe(304);
+    bodylessRepVcr.verifyComplete();
   });
 
   it("blocks binary capture in strict profile or allowBinaryCapture=false, allows when enabled with opaqueBinary marker, and emits doctor info finding", async () => {

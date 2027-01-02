@@ -517,7 +517,7 @@ def _inspect_cassette_object(
                     ),
                     remediation=(
                         "Verify the binary payload contains no sensitive data, or disable "
-                        "binary capture with allowBinaryCapture: false (default in strict profile)."
+                        'binary capture with wrap_http_call(..., allow_binary_capture=False) (default when profile="strict").'
                     ),
                 )
             )
@@ -885,7 +885,7 @@ _DOCTOR_RULE_METADATA: dict[str, tuple[list[str], str, str]] = {
     "evalvcr/doctor-opaque-binary-payload": (
         ["security", "privacy"],
         "2.0",
-        "Verify the binary payload contains no sensitive data, or disable binary capture with allowBinaryCapture: false (default in strict profile).",
+        'Verify the binary payload contains no sensitive data, or disable binary capture with wrap_http_call(..., allow_binary_capture=False) (default when profile="strict").',
     ),
 }
 

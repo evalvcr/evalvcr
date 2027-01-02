@@ -8,6 +8,7 @@ import {
   cloneReplayValue,
   createRecordingReadableStream,
   createTruncatedReadableStream,
+  estimateChunkBytes,
   getInterceptedOrFailClosed,
   getStreamFaultError,
   parseToolArgsJson,
@@ -218,7 +219,7 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
   vcr: VCRController,
   captureOptions?: StreamCaptureOptions
 ): T {
-  resolveStreamCaptureBounds(captureOptions);
+  const captureBounds = resolveStreamCaptureBounds(captureOptions);
   const provider = model.provider ?? "vercel-ai";
   const modelId = model.modelId ?? "unknown-model";
   const target = `ai-sdk://${provider}/${modelId}`;
@@ -338,13 +339,29 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
             execute: async () => {
               const res = await orig(options);
               const chunks: unknown[] = [];
+              let capturedBytes = 0;
               let reader: ReadableStreamDefaultReader<unknown> | undefined;
               try {
                 reader = res.stream.getReader();
                 while (true) {
                   const { done, value } = await reader.read();
                   if (done) break;
-                  chunks.push(value);
+                  const recorded = cloneReplayValue(value);
+                  const chunkBytes = estimateChunkBytes(recorded);
+                  if (chunks.length + 1 > captureBounds.maxStreamChunks) {
+                    await reader.cancel().catch(() => {});
+                    throw new Error(
+                      `evalvcr stream capture exceeded maxStreamChunks (${captureBounds.maxStreamChunks})`
+                    );
+                  }
+                  if (capturedBytes + chunkBytes > captureBounds.maxCaptureBytes) {
+                    await reader.cancel().catch(() => {});
+                    throw new Error(
+                      `evalvcr stream capture exceeded maxCaptureBytes (${captureBounds.maxCaptureBytes})`
+                    );
+                  }
+                  chunks.push(recorded);
+                  capturedBytes += chunkBytes;
                 }
               } finally {
                 reader?.releaseLock();

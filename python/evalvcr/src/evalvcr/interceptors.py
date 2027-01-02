@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import base64
 import copy
+import functools
 import inspect
 import json
+import re
+import typing
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Awaitable
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Coroutine
 from typing import Any, Callable
 
 from evalvcr.cassette import CassetteVCR
@@ -56,8 +59,25 @@ def _validate_positive_int(value: Any, name: str) -> int:
     return int(value)
 
 
+_RAW_RESPONSE_BYTES_KEY = "_evalvcr_raw_byte_length"
+
+_ASYNC_RETURN_ANNOTATION_RE = re.compile(
+    r"^(?:(?:typing|collections\.abc|typing_extensions)\.)?"
+    r"(?:Coroutine|Awaitable|AsyncIterator|AsyncIterable|AsyncGenerator)(?:\[|$)"
+)
+_ASYNC_RETURN_ORIGINS = (
+    Coroutine,
+    Awaitable,
+    AsyncIterator,
+    AsyncIterable,
+    AsyncGenerator,
+)
+
+
 def _estimate_chunk_bytes(chunk: Any) -> int:
-    if isinstance(chunk, (bytes, bytearray, memoryview)):
+    if isinstance(chunk, memoryview):
+        return chunk.nbytes
+    if isinstance(chunk, (bytes, bytearray)):
         return len(chunk)
     if isinstance(chunk, str):
         return len(chunk.encode("utf-8", errors="replace"))
@@ -88,7 +108,21 @@ def _get_header_ci(headers: Any, name: str) -> str | None:
     return None
 
 
-def _check_content_length_bound(headers: Any, max_response_bytes: int) -> None:
+def _is_bodyless_http_response(method: str, status: int | None) -> bool:
+    if method.upper() == "HEAD":
+        return True
+    return status is not None and (status < 200 or status in (204, 205, 304))
+
+
+def _check_content_length_bound(
+    headers: Any,
+    max_response_bytes: int,
+    *,
+    method: str = "",
+    status: int | None = None,
+) -> None:
+    if _is_bodyless_http_response(method, status):
+        return
     raw_cl: Any = None
     if headers is not None:
         if isinstance(headers, dict):
@@ -107,8 +141,20 @@ def _check_content_length_bound(headers: Any, max_response_bytes: int) -> None:
         )
 
 
-def _read_bounded_stream(stream: Any, headers: Any, max_response_bytes: int) -> bytes:
-    _check_content_length_bound(headers, max_response_bytes)
+def _read_bounded_stream(
+    stream: Any,
+    headers: Any,
+    max_response_bytes: int,
+    *,
+    method: str = "",
+    status: int | None = None,
+) -> bytes:
+    _check_content_length_bound(
+        headers,
+        max_response_bytes,
+        method=method,
+        status=status,
+    )
     parts: list[bytes] = []
     total = 0
     chunk_size = min(65_536, max_response_bytes + 1)
@@ -172,16 +218,29 @@ def _default_http_transport(
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            raw_bytes = _read_bounded_stream(resp, resp.headers, max_response_bytes)
+            raw_bytes = _read_bounded_stream(
+                resp,
+                resp.headers,
+                max_response_bytes,
+                method=method,
+                status=resp.status,
+            )
             return {
                 "status": resp.status,
                 "headers": resp_headers,
                 "body": _decode_transport_bytes(raw_bytes, resp_headers.get("content-type")),
+                _RAW_RESPONSE_BYTES_KEY: len(raw_bytes),
             }
     except urllib.error.HTTPError as err:
         resp_headers = {k.lower(): v for k, v in err.headers.items()} if err.headers else {}
         raw_bytes = (
-            _read_bounded_stream(err.fp, err.headers, max_response_bytes)
+            _read_bounded_stream(
+                err.fp,
+                err.headers,
+                max_response_bytes,
+                method=method,
+                status=err.code,
+            )
             if err.fp
             else b""
         )
@@ -189,21 +248,35 @@ def _default_http_transport(
             "status": err.code,
             "headers": resp_headers,
             "body": _decode_transport_bytes(raw_bytes, resp_headers.get("content-type")),
+            _RAW_RESPONSE_BYTES_KEY: len(raw_bytes),
         }
 
 
 def _build_http_response_record(
     res: dict[str, Any],
     *,
+    method: str = "",
     max_response_bytes: int,
     allow_binary_capture: bool,
 ) -> dict[str, Any]:
     status = res.get("status", 200)
+    status_int = status if _is_int(status) else None
     resp_headers = dict(res.get("headers") or {})
     raw_body = res.get("body")
-    _check_content_length_bound(resp_headers, max_response_bytes)
+    _check_content_length_bound(
+        resp_headers,
+        max_response_bytes,
+        method=method,
+        status=status_int,
+    )
 
-    if raw_body is not None:
+    raw_byte_len = res.get(_RAW_RESPONSE_BYTES_KEY)
+    if _is_int(raw_byte_len):
+        if raw_byte_len > max_response_bytes:
+            raise ValueError(
+                f"HTTP response body ({raw_byte_len} bytes) exceeds max_response_bytes ({max_response_bytes})"
+            )
+    elif raw_body is not None:
         body_size = _estimate_chunk_bytes(raw_body)
         if body_size > max_response_bytes:
             raise ValueError(
@@ -316,6 +389,7 @@ def wrap_http_call(
                 res = transport(method.upper(), url, headers=headers, body=body, **kwargs)
             return _build_http_response_record(
                 res,
+                method=method.upper(),
                 max_response_bytes=resolved_max_bytes,
                 allow_binary_capture=eff_allow_binary,
             )
@@ -621,16 +695,91 @@ def _unwrap_non_stream_interaction(interaction: dict[str, Any]) -> Any:
     return copied
 
 
-def _is_async_callable(fn: Any) -> bool:
-    if inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn):
+def _has_async_return_annotation(target: Any) -> bool:
+    annotations = getattr(target, "__annotations__", None)
+    if not isinstance(annotations, dict) or "return" not in annotations:
+        return False
+    ret = annotations["return"]
+    if isinstance(ret, str):
+        return bool(_ASYNC_RETURN_ANNOTATION_RE.match(ret.strip()))
+    origin = typing.get_origin(ret) or ret
+    return origin in _ASYNC_RETURN_ORIGINS
+
+
+def _unwrap_callable_target(fn: Any, seen: set[int]) -> Any:
+    current = fn
+    while isinstance(current, functools.partial):
+        obj_id = id(current)
+        if obj_id in seen:
+            break
+        seen.add(obj_id)
+        current = current.func
+    try:
+        current = inspect.unwrap(current)
+    except ValueError:
+        pass
+    while isinstance(current, functools.partial):
+        obj_id = id(current)
+        if obj_id in seen:
+            break
+        seen.add(obj_id)
+        current = current.func
+    return current
+
+
+def _is_async_callable(fn: Any, _seen: set[int] | None = None, _depth: int = 0) -> bool:
+    if fn is None or _depth > 8:
+        return False
+    seen = set() if _seen is None else _seen
+    if id(fn) in seen:
+        return False
+    seen.add(id(fn))
+
+    if (
+        inspect.iscoroutinefunction(fn)
+        or inspect.isasyncgenfunction(fn)
+        or getattr(fn, "_is_coroutine", None) is not None
+        or _has_async_return_annotation(fn)
+    ):
         return True
-    if not isinstance(fn, type) and callable(fn):
-        call_attr = getattr(fn, "__call__", None)
-        if call_attr is not None and (
-            inspect.iscoroutinefunction(call_attr)
-            or inspect.isasyncgenfunction(call_attr)
+
+    unwrapped = _unwrap_callable_target(fn, seen)
+    if unwrapped is not fn:
+        if (
+            inspect.iscoroutinefunction(unwrapped)
+            or inspect.isasyncgenfunction(unwrapped)
+            or getattr(unwrapped, "_is_coroutine", None) is not None
+            or _has_async_return_annotation(unwrapped)
         ):
             return True
+
+    if (
+        not inspect.isroutine(unwrapped)
+        and not isinstance(unwrapped, type)
+        and callable(unwrapped)
+    ):
+        call_attr = getattr(unwrapped, "__call__", None)
+        if call_attr is not None and call_attr is not unwrapped:
+            return _is_async_callable(call_attr, seen, _depth + 1)
+    return False
+
+
+def _is_async_gen_callable(fn: Any) -> bool:
+    if fn is None:
+        return False
+    if inspect.isasyncgenfunction(fn):
+        return True
+    unwrapped = _unwrap_callable_target(fn, set())
+    if inspect.isasyncgenfunction(unwrapped):
+        return True
+    if (
+        not inspect.isroutine(unwrapped)
+        and not isinstance(unwrapped, type)
+        and callable(unwrapped)
+    ):
+        call_attr = getattr(unwrapped, "__call__", None)
+        if call_attr is not None and call_attr is not unwrapped:
+            return inspect.isasyncgenfunction(_unwrap_callable_target(call_attr, set()))
     return False
 
 
@@ -672,7 +821,7 @@ class _BaseReplayStream:
             raise self._truncation_error
         return _build_final_message(self._chunks, self._final_text)
 
-    def close(self) -> None:
+    def _close_sync(self) -> None:
         self._closed = True
         self._chunks = []
         self._iter = iter(())
@@ -707,6 +856,9 @@ class _ReplayStream(_BaseReplayStream):
 
     def get_final_message(self) -> dict[str, Any]:
         return self._resolve_final_message()
+
+    def close(self) -> None:
+        self._close_sync()
 
 
 class _AsyncReplayStream(_BaseReplayStream):
@@ -746,7 +898,10 @@ class _AsyncReplayStream(_BaseReplayStream):
         return self._resolve_final_message()
 
     async def aclose(self) -> None:
-        self.close()
+        self._close_sync()
+
+    async def close(self) -> None:
+        await self.aclose()
 
 
 class _BaseRecordingStream:
@@ -846,7 +1001,12 @@ class _BaseRecordingStream:
 
 
 class _RecordingStream(_BaseRecordingStream):
-    """Lazy pass-through sync stream recorder with bounded capture and clean abort."""
+    """Lazy pass-through sync stream recorder with bounded capture and clean abort.
+
+    Note: A bare ``break`` out of a ``for`` loop does not notify Python iterators.
+    To trigger immediate upstream cleanup and abort an incomplete recording on early
+    exit, use a ``with`` block or call ``close()`` inside ``finally``.
+    """
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -892,7 +1052,11 @@ class _RecordingStream(_BaseRecordingStream):
             raw_chunk = next(self._iter)
         except StopIteration:
             self._exhausted = True
-            self._close_upstream()
+            try:
+                self._close_upstream()
+            except BaseException:
+                self._discard()
+                raise
             self._commit()
             raise
         except BaseException as exc:
@@ -949,7 +1113,13 @@ class _RecordingStream(_BaseRecordingStream):
 
 
 class _AsyncRecordingStream(_BaseRecordingStream):
-    """Lazy pass-through async stream recorder with bounded capture and clean abort."""
+    """Lazy pass-through async stream recorder with bounded capture and clean abort.
+
+    Note: A bare ``break`` out of an ``async for`` loop does not notify Python async
+    iterators. To trigger immediate upstream cleanup and abort an incomplete recording
+    on early exit, use an ``async with`` block or call ``await aclose()`` / ``await close()``
+    inside ``finally``.
+    """
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -995,7 +1165,9 @@ class _AsyncRecordingStream(_BaseRecordingStream):
                 return
             close_fn = getattr(obj, "close", None)
             if callable(close_fn):
-                close_fn()
+                res = close_fn()
+                if inspect.isawaitable(res):
+                    await res
                 return
 
     async def _abort(self, exc_type: Any = None, exc: Any = None, tb: Any = None) -> None:
@@ -1021,7 +1193,11 @@ class _AsyncRecordingStream(_BaseRecordingStream):
                     raise StopAsyncIteration from stop_exc
         except StopAsyncIteration:
             self._exhausted = True
-            await self._close_upstream()
+            try:
+                await self._close_upstream()
+            except BaseException:
+                self._discard()
+                raise
             self._commit()
             raise
         except BaseException as exc:
@@ -1079,9 +1255,8 @@ class _AsyncRecordingStream(_BaseRecordingStream):
             await self._close_upstream()
         self._chunks = []
 
-    def close(self) -> None:
-        self._discard()
-        self._chunks = []
+    async def close(self) -> None:
+        await self.aclose()
 
 
 class _AsyncStreamManager:
@@ -1120,6 +1295,9 @@ class _AsyncStreamManager:
     async def aclose(self) -> None:
         if self._stream is not None and callable(getattr(self._stream, "aclose", None)):
             await self._stream.aclose()
+
+    async def close(self) -> None:
+        await self.aclose()
 
 
 def _parse_tool_args_json(raw_args: Any) -> Any:
@@ -1683,7 +1861,7 @@ def wrap_client(
                 default_model=default_model,
                 force_stream=force_stream,
             )
-            if force_stream or (is_stream_call and inspect.isasyncgenfunction(fn)):
+            if force_stream or (is_stream_call and _is_async_gen_callable(fn)):
                 return _AsyncStreamManager(open_coro)
             return open_coro()
 
@@ -1704,19 +1882,14 @@ def wrap_client(
                 raise
 
             if inspect.isawaitable(raw):
-                async def _finish_awaitable() -> Any:
-                    try:
-                        resolved = await raw
-                    except BaseException:
-                        vcr._discard_pending_recording(pending[0])
-                        raise
-                    if is_stream:
-                        return _make_recording_stream(
-                            _AsyncRecordingStream, pending, kind, eff_provider, req_record, resolved
-                        )
-                    return _commit_non_stream(pending, kind, eff_provider, req_record, resolved)
-
-                return _finish_awaitable()
+                close_coro = getattr(raw, "close", None)
+                if callable(close_coro):
+                    close_coro()
+                vcr._discard_pending_recording(pending[0])
+                raise TypeError(
+                    "evalvcr wrap_client: synchronous callable returned an awaitable; "
+                    "use 'async def' or pass is_async=True so record and replay share the same async contract"
+                )
 
             if is_stream:
                 is_async_only = (
@@ -1756,7 +1929,12 @@ def wrap_client(
         or hasattr(client, "responses")
         or has_gemini_models
     )
-    if callable(client) and not has_sdk_ns:
+    is_direct_async_fn = (
+        inspect.iscoroutinefunction(client)
+        or inspect.isasyncgenfunction(client)
+        or getattr(client, "_is_coroutine", None) is not None
+    )
+    if callable(client) and (is_direct_async_fn or not has_sdk_ns):
         callable_async = _resolve_async(client)
 
         def _wrapped_callable(**kwargs: Any) -> Any:

@@ -454,6 +454,10 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
           };
 
           let liveStarted = false;
+          let activeIterPromise:
+            | Promise<AsyncIterator<Record<string, unknown>>>
+            | undefined;
+          let pullQueue: Promise<unknown> = Promise.resolve();
           let liveDrainPromise: Promise<CassetteInteractionV1> | undefined;
           let resolveCommitted!: (ix: CassetteInteractionV1) => void;
           let rejectCommitted!: (err: unknown) => void;
@@ -485,50 +489,91 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
                 ),
             });
 
+          const ensureLiveIterator = (): Promise<
+            AsyncIterator<Record<string, unknown>>
+          > => {
+            if (!activeIterPromise) {
+              liveStarted = true;
+              activeIterPromise = startLiveRecording().then((stream) =>
+                stream[Symbol.asyncIterator]()
+              );
+              activeIterPromise.catch(() => {});
+            }
+            return activeIterPromise;
+          };
+
+          const pullNextSerialized = (): Promise<
+            IteratorResult<Record<string, unknown>>
+          > => {
+            const nextOp = pullQueue.then(async () => {
+              const iter = await ensureLiveIterator();
+              return iter.next();
+            });
+            pullQueue = nextOp.then(
+              () => undefined,
+              () => undefined
+            );
+            return nextOp;
+          };
+
+          const drainRemainingLive = (): Promise<CassetteInteractionV1> => {
+            liveDrainPromise ??= (async () => {
+              while (true) {
+                const step = await pullNextSerialized();
+                if (step.done) break;
+              }
+              return committedPromise;
+            })();
+            return liveDrainPromise;
+          };
+
           const resolveLiveOrReplayInteraction = (): Promise<CassetteInteractionV1> => {
             if (
               liveStarted ||
               (vcr.isRecordingMode?.() && vcr.beginRecordInteraction)
             ) {
-              if (!liveStarted) {
-                liveStarted = true;
-                liveDrainPromise = (async () => {
-                  const stream = await startLiveRecording();
-                  for await (const _chunk of stream) {
-                    // Drain stream to completion enforcing capture bounds.
-                  }
-                  return committedPromise;
-                })();
-                return liveDrainPromise;
-              }
-              return liveDrainPromise ?? committedPromise;
+              return drainRemainingLive();
             }
             return ensureInteraction();
           };
 
           return {
-            async *[Symbol.asyncIterator]() {
+            [Symbol.asyncIterator](): AsyncIterator<Record<string, unknown>> {
               if (vcr.isRecordingMode?.() && vcr.beginRecordInteraction) {
                 if (liveStarted) {
                   throw new Error(
                     "evalvcr: recording stream can only be iterated once"
                   );
                 }
-                liveStarted = true;
-                const liveStream = await startLiveRecording();
-                for await (const chunk of liveStream) {
+                const iterPromise = ensureLiveIterator();
+                return {
+                  next: () => pullNextSerialized(),
+                  async return(value?: unknown) {
+                    const iter = await iterPromise;
+                    if (typeof iter.return === "function") {
+                      await iter.return(value);
+                    }
+                    return { value: value as undefined, done: true };
+                  },
+                  async throw(err?: unknown) {
+                    const iter = await iterPromise;
+                    if (typeof iter.throw === "function") {
+                      return iter.throw(err);
+                    }
+                    throw err;
+                  },
+                };
+              }
+              return (async function* () {
+                const interaction = await ensureInteraction();
+                const truncErr = getStreamFaultError(interaction);
+                for await (const chunk of replayAsyncChunks<Record<string, unknown>>(
+                  getRecordedStreamChunks(interaction),
+                  truncErr
+                )) {
                   yield chunk;
                 }
-                return;
-              }
-              const interaction = await ensureInteraction();
-              const truncErr = getStreamFaultError(interaction);
-              for await (const chunk of replayAsyncChunks<Record<string, unknown>>(
-                getRecordedStreamChunks(interaction),
-                truncErr
-              )) {
-                yield chunk;
-              }
+              })();
             },
             async finalText(): Promise<string> {
               const interaction = await resolveLiveOrReplayInteraction();
