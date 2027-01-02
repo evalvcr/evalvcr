@@ -52,7 +52,7 @@ The composite Action is published on the [GitHub Actions Marketplace](https://gi
 
 ### Strict CI Recipe
 
-For high-assurance pull request gates (once targeting the release after `v0.7.0` or a pinned commit SHA), combine `mode: strict`, `profile: strict`, `verify-cassettes: "true"`, and `fail-on: error`:
+For high-assurance pull request gates (once targeting the release after `v0.7.0`, or a pinned commit SHA with a local `evalvcr >= 0.8.0` workspace/installed CLI), combine `mode: strict`, `profile: strict`, `verify-cassettes: "true"`, and `fail-on: error`:
 
 ```yaml
 - name: Run hardened strict evals
@@ -66,7 +66,7 @@ For high-assurance pull request gates (once targeting the release after `v0.7.0`
     fail-on: error
 ```
 
-Under `profile: strict`, empty suites or zero-scorer trials fail closed as `NOT_EVALUATED`, cassette integrity digests are required, and pre-scrub collisions fail recording. Leave `profile` unset to preserve `v0.7.0` standard defaults.
+Under `profile: strict`, empty suites or zero-scorer trials fail closed as `NOT_EVALUATED`, `VCREngine` requires cassette integrity digests during replay, and pre-scrub collisions fail recording (`evalvcr verify` validates integrity digests whenever present while still accepting legacy `v0.7.0` cassettes without an integrity block). Leave `profile` unset to preserve `v0.7.0` standard defaults.
 
 ### Compare with a baseline report
 

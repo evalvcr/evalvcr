@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing import Any
 
 from evalvcr.cassette import CassetteDriftError, CassetteVCR
 from evalvcr.faults import rate_limit_fault
+from evalvcr.runner import clear_registered_suites, define_eval, run_evals
+from evalvcr.scorers import create_scorer
 
 
 def _http_req(name: str) -> dict[str, Any]:
@@ -259,6 +262,69 @@ class TestUnorderedGroup(unittest.TestCase):
                 r3_ok = vcr.interact("http.fetch", "http", _http_req("third"), lambda: {})
                 self.assertEqual(r3_ok["response"]["body"]["label"], "third")
                 vcr.verify_complete()
+
+    def test_runner_strict_profile_forwards_to_cassette_vcr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp) / "cassettes"
+            clear_registered_suites()
+            try:
+                define_eval(
+                    "py-strict-profile-suite",
+                    data=[{"name": "case-1", "input": "go", "expected": "alpha"}],
+                    task=lambda _inp, ctx: ctx.vcr.interact(
+                        "http.fetch",
+                        "http",
+                        _http_req("alpha"),
+                        lambda: {"response": {"status": 200, "body": {"label": "alpha"}}},
+                    )["response"]["body"]["label"],
+                    scorers=[create_scorer("exact", lambda s: 1.0 if s.output == s.expected else 0.0)],
+                )
+                rec = run_evals(mode="record", profile="strict", cassette_dir=cdir)
+                self.assertEqual(rec["status"], "passed")
+
+                files = list(cdir.glob("*.json"))
+                self.assertEqual(len(files), 1)
+                raw = json.loads(files[0].read_text(encoding="utf-8"))
+                raw.pop("integrity", None)
+                files[0].write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+
+                std_rep = run_evals(mode="strict", profile="standard", cassette_dir=cdir)
+                self.assertEqual(std_rep["status"], "passed")
+
+                with self.assertRaisesRegex(Exception, r"integrity"):
+                    run_evals(mode="strict", profile="strict", cassette_dir=cdir)
+
+                clear_registered_suites()
+                key1 = "sk" + "-proj-" + ("a" * 36)
+                key2 = "sk" + "-proj-" + ("b" * 36)
+
+                def _colliding_task(_inp: Any, ctx: Any) -> str:
+                    ctx.vcr.interact(
+                        "http.fetch",
+                        "http",
+                        {"method": "POST", "target": "https://api.example.test/auth", "body": {"token": key1}},
+                        lambda: {"response": {"status": 200, "body": {"ok": True}}},
+                    )
+                    ctx.vcr.interact(
+                        "http.fetch",
+                        "http",
+                        {"method": "POST", "target": "https://api.example.test/auth", "body": {"token": key2}},
+                        lambda: {"response": {"status": 200, "body": {"ok": True}}},
+                    )
+                    return "ok"
+
+                define_eval(
+                    "py-strict-collision-suite",
+                    data=[{"name": "collision-case", "input": "go"}],
+                    task=_colliding_task,
+                    scorers=[create_scorer("ok", lambda _s: 1.0)],
+                )
+                col_rep = run_evals(mode="record", profile="strict", cassette_dir=cdir)
+                self.assertNotEqual(col_rep["status"], "passed")
+                err_txt = col_rep["suites"][0]["cases"][0]["trials"][0].get("error") or ""
+                self.assertRegex(err_txt.lower(), r"collision")
+            finally:
+                clear_registered_suites()
 
 
 if __name__ == "__main__":

@@ -847,6 +847,7 @@ export async function runEvals(
           name: cassetteName,
           cassetteDir: suiteCassetteDir,
           mode: suiteMode,
+          profile,
           ...(suite.options.requestNormalizers
             ? { requestNormalizers: suite.options.requestNormalizers }
             : {}),

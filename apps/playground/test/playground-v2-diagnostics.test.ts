@@ -196,13 +196,30 @@ describe("browser-side scrubber (scrub.ts)", () => {
     const strayEnd = `${"-----END"} RSA PRIVATE KEY-----\n${"-----BEGIN"} PUBLIC KEY-----\n${"-----BEGIN"} INVALID! PRIVATE KEY-----`;
     expect(scrubText(strayEnd)).toBe(strayEnd);
 
-    // Pathological 216 KB unclosed PEM headers must complete in linear time (< 100 ms even under coverage)
+    // Pathological 216 KB unclosed PEM headers must complete in linear O(N) time (equal-work 16x split)
+    const smallUnclosed = `${"-----BEGIN"} PRIVATE KEY-----`.repeat(500);
     const manyUnclosed = `${"-----BEGIN"} PRIVATE KEY-----`.repeat(8_000);
-    const t0 = performance.now();
-    const outMany = scrubText(manyUnclosed);
-    const elapsed = performance.now() - t0;
-    expect(outMany).toBe(manyUnclosed);
-    expect(elapsed).toBeLessThan(100);
+    expect(scrubText(smallUnclosed)).toBe(smallUnclosed);
+    expect(scrubText(manyUnclosed)).toBe(manyUnclosed);
+
+    const smallSamples: number[] = [];
+    const fullSamples: number[] = [];
+    for (let round = 0; round < 3; round += 1) {
+      const s0 = performance.now();
+      for (let i = 0; i < 16; i += 1) {
+        expect(scrubText(smallUnclosed)).toBe(smallUnclosed);
+      }
+      smallSamples.push(performance.now() - s0);
+
+      const f0 = performance.now();
+      expect(scrubText(manyUnclosed)).toBe(manyUnclosed);
+      fullSamples.push(performance.now() - f0);
+    }
+
+    const tSmallTotal = Math.min(...smallSamples);
+    const tFull = Math.min(...fullSamples);
+    expect(tFull).toBeLessThan(1500);
+    expect(tFull / Math.max(tSmallTotal, 0.5)).toBeLessThan(5);
   });
 });
 
