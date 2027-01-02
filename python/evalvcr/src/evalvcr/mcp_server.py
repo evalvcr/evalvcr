@@ -278,9 +278,21 @@ def _make_rpc_result(rpc_id: Any, result: Any) -> dict[str, Any]:
 
 def _safe_realpath(target_path: str) -> str:
     try:
-        return os.path.realpath(target_path)
+        real = os.path.realpath(target_path)
     except (OSError, RuntimeError):
-        return os.path.abspath(target_path)
+        real = os.path.abspath(target_path)
+    # On Windows, os.path.realpath may stop at a symlink loop and keep 8.3 short names (e.g. RUNNER~1).
+    if sys.platform == "win32" and "~" in real:
+        parent = os.path.dirname(real)
+        base = os.path.basename(real)
+        if parent and parent != real:
+            try:
+                real_parent = os.path.realpath(parent)
+                if "~" not in real_parent:
+                    return os.path.join(real_parent, base)
+            except (OSError, RuntimeError):
+                pass
+    return real
 
 
 def _is_within_root(root_real: str, target_real: str) -> bool:
@@ -420,10 +432,18 @@ def _validate_and_resolve_path(
     )
 
     if not _is_within_root(root_real, resolved):
-        raise McpRpcError(
-            JSONRPC_INVALID_PARAMS,
-            f'Invalid parameter "{field_name}": path escapes workspace root.',
+        # On Windows, absolute inputs using 8.3 short names (e.g. RUNNER~1) differ from realpath(root).
+        expanded_resolved = (
+            os.path.join(_safe_realpath(os.path.dirname(resolved)), os.path.basename(resolved))
+            if sys.platform == "win32" and os.path.isabs(trimmed) and "~" in resolved
+            else resolved
         )
+        if expanded_resolved == resolved or not _is_within_root(root_real, expanded_resolved):
+            raise McpRpcError(
+                JSONRPC_INVALID_PARAMS,
+                f'Invalid parameter "{field_name}": path escapes workspace root.',
+            )
+        resolved = expanded_resolved
 
     exists_resolved = os.path.exists(resolved)
     if exists_resolved or os.path.lexists(resolved):

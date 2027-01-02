@@ -509,6 +509,14 @@ export class VCREngine implements VCRController {
   private consumedIndices = new Set<number>();
   private firstStrictDrift: CassetteDriftError | null = null;
   private cursor = 0;
+  private unorderedGroupActive = false;
+  private activeUnorderedGroup: {
+    start: number;
+    end: number;
+    expectedSize: number | undefined;
+    consumed: number;
+    maxIndex: number;
+  } | null = null;
   private dirty = false;
   private totalRedactedCount = 0;
   private rulesApplied: string[] = [];
@@ -802,8 +810,24 @@ export class VCREngine implements VCRController {
     if (!fault) {
       return null;
     }
+    const releaseGroupSlotIfNonConsuming = (): void => {
+      const group = this.activeUnorderedGroup;
+      if (!group || fault.consumeInteraction) {
+        return;
+      }
+      if (this.consumedIndices.delete(params.slotIndex)) {
+        group.consumed = Math.max(0, group.consumed - 1);
+        let maxIdx = group.start - 1;
+        for (let i = group.start; i < group.end; i += 1) {
+          if (this.consumedIndices.has(i)) {
+            maxIdx = i;
+          }
+        }
+        group.maxIndex = maxIdx;
+      }
+    };
     if (fault.consumeInteraction) {
-      if (params.strict) {
+      if (params.strict && !this.activeUnorderedGroup) {
         this.cursor += 1;
       }
       this.consumedIndices.add(params.slotIndex);
@@ -814,11 +838,14 @@ export class VCREngine implements VCRController {
       if (delayMs > 0) {
         await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
       }
+      releaseGroupSlotIfNonConsuming();
       throw createFaultError({ event: fault.event, action: fault.action });
     }
     if (!fault.syntheticInteraction) {
+      releaseGroupSlotIfNonConsuming();
       throw new Error(`Fault rule "${fault.event.ruleId}" produced no synthetic interaction`);
     }
+    releaseGroupSlotIfNonConsuming();
     return fault.syntheticInteraction;
   }
 
@@ -1071,6 +1098,148 @@ export class VCREngine implements VCRController {
     return this.isRecordingEffectiveMode();
   }
 
+  async withUnorderedGroup<T>(
+    fn: () => Promise<T> | T,
+    options?: { size?: number }
+  ): Promise<T> {
+    if (this.unorderedGroupActive) {
+      throw new Error("Nested withUnorderedGroup() calls are not supported");
+    }
+    const expectedSize = options?.size;
+    if (
+      expectedSize !== undefined &&
+      (typeof expectedSize !== "number" ||
+        !Number.isInteger(expectedSize) ||
+        expectedSize < 0)
+    ) {
+      throw new RangeError(
+        `Invalid withUnorderedGroup size: ${String(expectedSize)} (expected a non-negative integer)`
+      );
+    }
+    if (this.mode !== "strict") {
+      this.unorderedGroupActive = true;
+      try {
+        return await fn();
+      } finally {
+        this.unorderedGroupActive = false;
+      }
+    }
+
+    const groupStart = this.cursor;
+    const groupEnd =
+      expectedSize !== undefined
+        ? Math.min(this.recorded.length, groupStart + expectedSize)
+        : this.recorded.length;
+    const group = {
+      start: groupStart,
+      end: groupEnd,
+      expectedSize,
+      consumed: 0,
+      maxIndex: groupStart - 1,
+    };
+
+    this.unorderedGroupActive = true;
+    this.activeUnorderedGroup = group;
+    let result!: T;
+    let bodySucceeded = false;
+    try {
+      result = await fn();
+      bodySucceeded = true;
+    } finally {
+      this.activeUnorderedGroup = null;
+      this.unorderedGroupActive = false;
+      if (!bodySucceeded && group.consumed > 0) {
+        let contiguous = groupStart;
+        while (
+          contiguous < groupEnd &&
+          this.consumedIndices.has(contiguous)
+        ) {
+          contiguous += 1;
+        }
+        this.cursor = contiguous;
+        const partialNonContiguous =
+          group.maxIndex >= contiguous ||
+          contiguous - groupStart !== group.consumed ||
+          (expectedSize !== undefined && group.consumed > expectedSize);
+        if (partialNonContiguous && !this.firstStrictDrift) {
+          this.firstStrictDrift = new CassetteDriftError({
+            cassetteName: this.name,
+            seq: groupStart,
+            diffs: [
+              {
+                path: `unorderedGroup[${groupStart}].partial`,
+                expected: groupStart + group.consumed - 1,
+                actual: group.maxIndex,
+              },
+            ],
+            message: `Cassette strict drift in "${this.name}" at seq=${groupStart}: unordered group failed after non-contiguous consumption (consumed=${group.consumed}, maxIndex=${group.maxIndex})`,
+          });
+        }
+      }
+    }
+
+    const missingIndices: number[] = [];
+    const contiguousEnd = groupStart + group.consumed;
+    for (let k = groupStart; k < contiguousEnd; k += 1) {
+      if (!this.consumedIndices.has(k)) {
+        missingIndices.push(k);
+      }
+    }
+
+    const sizeMismatch =
+      expectedSize !== undefined && group.consumed !== expectedSize;
+    const nonContiguous =
+      missingIndices.length > 0 ||
+      (group.consumed > 0 && group.maxIndex !== contiguousEnd - 1);
+
+    if (sizeMismatch || nonContiguous) {
+      const diffs: DriftDiffItem[] = [];
+      if (sizeMismatch) {
+        diffs.push({
+          path: `unorderedGroup[${groupStart}].size`,
+          expected: expectedSize,
+          actual: group.consumed,
+        });
+      }
+      const scanEnd = Math.min(
+        this.recorded.length,
+        Math.max(
+          group.maxIndex + 1,
+          expectedSize !== undefined ? groupStart + expectedSize : contiguousEnd
+        )
+      );
+      for (let k = groupStart; k < scanEnd; k += 1) {
+        if (!this.consumedIndices.has(k)) {
+          diffs.push({
+            path: `interactions[${k}]`,
+            expected: {
+              kind: this.recorded[k].kind,
+              provider: this.recorded[k].provider,
+              target: this.recorded[k].request.target,
+            },
+            actual: undefined,
+          });
+        }
+      }
+      const detail = sizeMismatch
+        ? `expected ${expectedSize} interaction(s) in unordered group, consumed ${group.consumed}`
+        : `unordered group consumed non-contiguous indices (start=${groupStart}, consumed=${group.consumed}, maxIndex=${group.maxIndex})`;
+      const driftErr = new CassetteDriftError({
+        cassetteName: this.name,
+        seq: groupStart,
+        diffs,
+        message: `Cassette strict drift in "${this.name}" at seq=${groupStart}: ${detail}`,
+      });
+      if (!this.firstStrictDrift) {
+        this.firstStrictDrift = driftErr;
+      }
+      throw driftErr;
+    }
+
+    this.cursor = groupStart + group.consumed;
+    return result;
+  }
+
   private prepareInteractionRequest(
     input: Omit<VCRInteractionInput, "execute">,
     isRecording: boolean
@@ -1262,6 +1431,120 @@ export class VCREngine implements VCRController {
     }
 
     if (this.mode === "strict") {
+      const group = this.activeUnorderedGroup;
+      if (group !== null) {
+        let matchedIndex = -1;
+        for (let i = group.start; i < group.end; i += 1) {
+          if (
+            !this.consumedIndices.has(i) &&
+            this.recordedComparison(this.recorded[i]).fingerprint ===
+              fingerprint
+          ) {
+            matchedIndex = i;
+            break;
+          }
+        }
+
+        if (matchedIndex === -1) {
+          const actualEnv =
+            this.requestNormalizers.length > 0
+              ? buildFingerprintEnvelopeFromScrubbed(
+                  input.kind,
+                  input.provider,
+                  effectiveReq,
+                  fpOpts
+                )
+              : buildFingerprintEnvelope(
+                  input.kind,
+                  input.provider,
+                  input.request,
+                  fpOpts
+                );
+          let bestIndex = -1;
+          let bestDiffs: DriftDiffItem[] = [];
+          for (let i = group.start; i < group.end; i += 1) {
+            if (this.consumedIndices.has(i)) continue;
+            const item = this.recorded[i];
+            const comp = this.recordedComparison(item);
+            const itemEnv =
+              this.requestNormalizers.length > 0
+                ? buildFingerprintEnvelopeFromScrubbed(
+                    item.kind,
+                    item.provider,
+                    comp.request,
+                    fpOpts
+                  )
+                : buildFingerprintEnvelope(
+                    item.kind,
+                    item.provider,
+                    comp.request,
+                    fpOpts
+                  );
+            const diffs = diffValues(itemEnv, actualEnv);
+            if (bestIndex === -1 || diffs.length < bestDiffs.length) {
+              bestIndex = i;
+              bestDiffs = diffs;
+            }
+          }
+          const driftSeq = bestIndex >= 0 ? bestIndex : group.end;
+          const diffs: DriftDiffItem[] =
+            bestIndex >= 0
+              ? bestDiffs.length > 0
+                ? bestDiffs
+                : [
+                    {
+                      path: "fingerprint",
+                      expected: this.recordedComparison(
+                        this.recorded[bestIndex]
+                      ).fingerprint,
+                      actual: fingerprint,
+                    },
+                  ]
+              : [
+                  {
+                    path: `interactions[${driftSeq}]`,
+                    expected: undefined,
+                    actual: actualEnv,
+                  },
+                ];
+          const driftErr = new CassetteDriftError({
+            cassetteName: this.name,
+            seq: driftSeq,
+            diffs,
+            ...(bestIndex === -1
+              ? {
+                  message: `Cassette strict drift in "${this.name}" at seq=${driftSeq}: unexpected interaction outside unordered group window [${group.start}, ${group.end})`,
+                }
+              : {}),
+          });
+          if (!this.firstStrictDrift) {
+            this.firstStrictDrift = driftErr;
+          }
+          throw driftErr;
+        }
+
+        const recordedItem = this.recorded[matchedIndex];
+        this.consumedIndices.add(matchedIndex);
+        group.consumed += 1;
+        if (matchedIndex > group.maxIndex) {
+          group.maxIndex = matchedIndex;
+        }
+
+        const faulted = await this.evaluateReplayFault({
+          slotIndex: matchedIndex,
+          kind: input.kind,
+          provider: input.provider,
+          request: effectiveReq,
+          recorded: recordedItem,
+          strict: true,
+        });
+        if (faulted) {
+          return faulted;
+        }
+
+        return recordedItem;
+      }
+
       const seq = this.cursor;
 
       if (seq >= this.recorded.length) {

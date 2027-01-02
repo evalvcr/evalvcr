@@ -31,12 +31,19 @@ def pytest_addoption(parser: Any) -> None:
         default=".evalvcr/cassettes",
         help="Directory for .evalvcr.json cassettes (default: .evalvcr/cassettes)",
     )
+    group.addoption(
+        "--evalvcr-profile",
+        action="store",
+        default=None,
+        choices=("standard", "strict"),
+        help="Verification profile for evalvcr_cassette fixture: standard (default) or strict",
+    )
 
 
 def pytest_configure(config: Any) -> None:
     config.addinivalue_line(
         "markers",
-        "evalvcr(mode=..., cassette=..., faults=..., fault_seed=...): configure evalvcr_cassette replay/record options",
+        "evalvcr(mode=..., cassette=..., profile=..., faults=..., fault_seed=...): configure evalvcr_cassette replay/record options",
     )
 
 
@@ -89,13 +96,32 @@ def resolve_fault_options(request: Any) -> tuple[Any, int]:
     return faults, fault_seed
 
 
+def resolve_profile_option(request: Any) -> str:
+    config = getattr(request, "config", None)
+    cli_profile: Any = None
+    if config is not None:
+        try:
+            cli_profile = config.getoption("--evalvcr-profile")
+        except (KeyError, ValueError):
+            cli_profile = None
+    if cli_profile is not None:
+        return str(cli_profile)
+    node = getattr(request, "node", None)
+    marker = node.get_closest_marker("evalvcr") if node is not None else None
+    marker_kwargs = dict(getattr(marker, "kwargs", {}) or {}) if marker is not None else {}
+    marker_profile = marker_kwargs.get("profile")
+    return str(marker_profile) if marker_profile is not None else "standard"
+
+
 def _cassette_context(request: Any) -> Iterator[CassetteVCR]:
     cassette_name, mode, cassette_dir = resolve_cassette_options(request)
     faults, fault_seed = resolve_fault_options(request)
+    profile = resolve_profile_option(request)
     vcr = CassetteVCR(
         cassette_name,
         cassette_dir=cassette_dir,
         mode=mode,
+        profile=profile,
         faults=faults,
         fault_seed=fault_seed,
     )

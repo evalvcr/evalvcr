@@ -236,17 +236,44 @@ describe("scrubber adversarial hardening", () => {
   });
 
   it("stays strictly linear O(N) on adversarial ReDoS payloads", () => {
-    const dbAttack = "postgres://a:".repeat(8000) + "!";
-    const emailDots = "a.".repeat(8000) + "!";
-    const emailAt = "a.".repeat(4000) + "@" + "a.".repeat(4000) + "1";
-    const orphanPems = `${["-----BEGIN", "PRIVATE KEY-----"].join(" ")} `.repeat(1500);
+    const makePayloads = (countScale: number) => ({
+      dbAttack: "postgres://a:".repeat(Math.round(8000 * countScale)) + "!",
+      emailDots: "a.".repeat(Math.round(8000 * countScale)) + "!",
+      emailAt:
+        "a.".repeat(Math.round(4000 * countScale)) +
+        "@" +
+        "a.".repeat(Math.round(4000 * countScale)) +
+        "1",
+      orphanPems: `${["-----BEGIN", "PRIVATE KEY-----"].join(" ")} `.repeat(
+        Math.round(1500 * countScale)
+      ),
+    });
 
-    const t0 = performance.now();
-    expect(scrubText(dbAttack)).toBe(dbAttack);
-    expect(scrubText(emailDots)).toBe(emailDots);
-    expect(scrubText(emailAt)).toBe(emailAt);
-    expect(scrubText(orphanPems)).toBe(orphanPems);
-    expect(performance.now() - t0).toBeLessThan(200);
+    const runBatch = (p: ReturnType<typeof makePayloads>): number => {
+      const start = performance.now();
+      expect(scrubText(p.dbAttack)).toBe(p.dbAttack);
+      expect(scrubText(p.emailDots)).toBe(p.emailDots);
+      expect(scrubText(p.emailAt)).toBe(p.emailAt);
+      expect(scrubText(p.orphanPems)).toBe(p.orphanPems);
+      return performance.now() - start;
+    };
+
+    const medianMs = (p: ReturnType<typeof makePayloads>): number => {
+      const times = [runBatch(p), runBatch(p), runBatch(p)].sort((a, b) => a - b);
+      return times[1]!;
+    };
+
+    const small = makePayloads(0.1);
+    const full = makePayloads(1);
+
+    // Warm up JIT/regex compilation before timing
+    runBatch(small);
+
+    const tSmall = medianMs(small);
+    const tFull = medianMs(full);
+    expect(tFull).toBeLessThan(2000);
+    // 10x input growth: linear ~10x vs quadratic ~100x
+    expect(tFull / Math.max(tSmall, 0.5)).toBeLessThan(35);
   });
 });
 

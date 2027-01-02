@@ -18,6 +18,7 @@ import platform
 import secrets
 import re
 import tempfile
+import threading
 import time
 import uuid
 import warnings
@@ -300,6 +301,10 @@ def _atomic_write_bytes(target_path: Path, raw_bytes: bytes) -> None:
     except Exception:
         _unlink_with_retry(tmp_path)
         raise
+
+
+def _atomic_write_text(target_path: Path, text: str) -> None:
+    _atomic_write_bytes(target_path, text.encode("utf-8"))
 
 
 def _merge_cassettes(
@@ -1370,6 +1375,8 @@ class CassetteVCR:
         self._trace_events: list[tuple[str, dict[str, Any]]] = []
         self._first_strict_drift: CassetteDriftError | None = None
         self._cursor = 0
+        self._unordered_group_lock = threading.Lock()
+        self._active_unordered_group: dict[str, Any] | None = None
         self._dirty = False
         self._total_redacted_count = 0
         self._rules_applied: list[str] = []
@@ -1915,7 +1922,7 @@ class CassetteVCR:
             return None, None
         self._trace_events.append(("fault", dict(outcome.event)))
         if outcome.consume_interaction:
-            if strict:
+            if strict and not (self._active_unordered_group is not None):
                 self._cursor += 1
             self._consumed_indices.add(slot_index)
             self._fault_consumed_indices.add(slot_index)
@@ -1931,6 +1938,263 @@ class CassetteVCR:
                 action=timeout_outcome.action,
             )
         )
+
+    def _record_strict_drift(self, err: CassetteDriftError) -> CassetteDriftError:
+        if self._first_strict_drift is None:
+            self._first_strict_drift = err
+        return err
+
+    @contextmanager
+    def unordered_group(self, *, size: int | None = None) -> Iterator[None]:
+        """Allow concurrent interactions in strict mode to match in any order within a contiguous block."""
+        if size is not None:
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                raise ValueError(
+                    f"unordered_group size must be a non-negative integer, got {size!r}"
+                )
+        with self._unordered_group_lock:
+            if self._active_unordered_group is not None:
+                raise RuntimeError("Nested unordered_group() calls are not supported")
+            group_start = self._cursor
+            group_end = (
+                min(len(self._recorded), group_start + size)
+                if size is not None
+                else len(self._recorded)
+            )
+            group_state: dict[str, Any] = {
+                "start": group_start,
+                "end": group_end,
+                "expected_size": size,
+                "consumed": 0,
+                "max_index": group_start - 1,
+            }
+            self._active_unordered_group = group_state
+
+        succeeded = False
+        try:
+            yield
+            succeeded = True
+        finally:
+            drift_err: CassetteDriftError | None = None
+            with self._unordered_group_lock:
+                self._active_unordered_group = None
+                if succeeded and self.mode == "strict":
+                    consumed = int(group_state["consumed"])
+                    max_index = int(group_state["max_index"])
+                    expected_size = group_state["expected_size"]
+                    missing_in_block = [
+                        k
+                        for k in range(group_start, group_start + consumed)
+                        if k not in self._consumed_indices
+                    ]
+                    size_mismatch = (
+                        expected_size is not None and consumed != expected_size
+                    )
+                    not_contiguous = (
+                        bool(missing_in_block)
+                        or (consumed > 0 and max_index != group_start + consumed - 1)
+                    )
+                    if size_mismatch or not_contiguous:
+                        diffs: list[dict[str, Any]] = []
+                        if size_mismatch:
+                            diffs.append(
+                                {
+                                    "path": f"unorderedGroup[{group_start}..{group_end}).size",
+                                    "expected": expected_size,
+                                    "actual": consumed,
+                                }
+                            )
+                        for idx in missing_in_block:
+                            item = self._recorded[idx] if idx < len(self._recorded) else None
+                            diffs.append(
+                                {
+                                    "path": f"interactions[{idx}]",
+                                    "expected": (
+                                        {
+                                            "kind": item["kind"],
+                                            "provider": item["provider"],
+                                            "target": item["request"]["target"],
+                                        }
+                                        if isinstance(item, dict)
+                                        else None
+                                    ),
+                                    "actual": None,
+                                }
+                            )
+                        if not diffs:
+                            diffs.append(
+                                {
+                                    "path": f"unorderedGroup[{group_start}..{group_end}).contiguity",
+                                    "expected": group_start + consumed - 1,
+                                    "actual": max_index,
+                                }
+                            )
+                        drift_err = self._record_strict_drift(
+                            CassetteDriftError(
+                                cassette_name=self.name,
+                                seq=group_start,
+                                diffs=diffs,
+                                message=(
+                                    f'Cassette strict drift in "{self.name}" at unordered_group '
+                                    f"starting at seq={group_start}: "
+                                    + (
+                                        f"expected {expected_size} interaction(s), consumed {consumed}"
+                                        if size_mismatch
+                                        else "consumed interactions did not form a contiguous block"
+                                    )
+                                ),
+                            )
+                        )
+                    else:
+                        self._cursor = group_start + consumed
+                elif not succeeded and self.mode == "strict":
+                    consumed = int(group_state["consumed"])
+                    if consumed > 0:
+                        max_index = int(group_state["max_index"])
+                        expected_size = group_state["expected_size"]
+                        contiguous = group_start
+                        while contiguous < group_end and contiguous in self._consumed_indices:
+                            contiguous += 1
+                        self._cursor = contiguous
+                        partial_bad = (
+                            max_index >= contiguous
+                            or (contiguous - group_start) != consumed
+                            or (expected_size is not None and consumed > int(expected_size))
+                        )
+                        if partial_bad and self._first_strict_drift is None:
+                            self._record_strict_drift(
+                                CassetteDriftError(
+                                    cassette_name=self.name,
+                                    seq=group_start,
+                                    diffs=[
+                                        {
+                                            "path": f"unorderedGroup[{group_start}..{group_end}).partial",
+                                            "expected": group_start + consumed - 1,
+                                            "actual": max_index,
+                                        }
+                                    ],
+                                    message=(
+                                        f'Cassette strict drift in "{self.name}" at unordered_group '
+                                        f"starting at seq={group_start}: non-contiguous partial consumption "
+                                        f"(consumed={consumed}, max_index={max_index})"
+                                    ),
+                                )
+                            )
+            if drift_err is not None:
+                raise drift_err
+
+    def _replay_strict_unordered(
+        self,
+        group: dict[str, Any],
+        kind: str,
+        provider: str,
+        request: dict[str, Any],
+        effective_req: dict[str, Any],
+        fingerprint: str,
+    ) -> tuple[dict[str, Any] | None, FaultMatchOutcome | None]:
+        group_start = int(group["start"])
+        group_end = int(group["end"])
+        matched_index = -1
+        for idx in range(group_start, group_end):
+            if idx not in self._consumed_indices:
+                _comp_req, comp_fp = self._recorded_comparison(self._recorded[idx])
+                if comp_fp == fingerprint:
+                    matched_index = idx
+                    break
+
+        if matched_index == -1:
+            actual_env = (
+                _envelope_from_scrubbed(
+                    kind, provider, effective_req, self.semantic_header_allowlist
+                )
+                if self._request_normalizers
+                else build_fingerprint_envelope(
+                    kind, provider, request, self.semantic_header_allowlist
+                )
+            )
+            diffs: list[dict[str, Any]] = []
+            first_unconsumed = next(
+                (i for i in range(group_start, group_end) if i not in self._consumed_indices),
+                None,
+            )
+            if first_unconsumed is not None:
+                cand = self._recorded[first_unconsumed]
+                cand_req, cand_fp = self._recorded_comparison(cand)
+                cand_env = (
+                    _envelope_from_scrubbed(
+                        cand["kind"],
+                        cand["provider"],
+                        cand_req,
+                        self.semantic_header_allowlist,
+                    )
+                    if self._request_normalizers
+                    else build_fingerprint_envelope(
+                        cand["kind"],
+                        cand["provider"],
+                        cand_req,
+                        self.semantic_header_allowlist,
+                    )
+                )
+                diffs = diff_values(cand_env, actual_env)
+                if not diffs:
+                    diffs.append(
+                        {
+                            "path": "fingerprint",
+                            "expected": cand_fp,
+                            "actual": fingerprint,
+                        }
+                    )
+            else:
+                diffs.append(
+                    {
+                        "path": f"interactions[{group_end}]",
+                        "expected": None,
+                        "actual": actual_env,
+                    }
+                )
+            err = self._record_strict_drift(
+                CassetteDriftError(
+                    cassette_name=self.name,
+                    seq=first_unconsumed if first_unconsumed is not None else group_end,
+                    diffs=diffs,
+                    message=(
+                        f'Cassette strict drift in "{self.name}" inside unordered_group '
+                        f"[{group_start}..{group_end}): no matching unconsumed interaction"
+                    ),
+                )
+            )
+            raise err
+
+        recorded_item = self._recorded[matched_index]
+        self._consumed_indices.add(matched_index)
+        group["consumed"] = int(group["consumed"]) + 1
+        if matched_index > int(group["max_index"]):
+            group["max_index"] = matched_index
+
+        fault_resp, timeout_outcome = self._evaluate_replay_fault(
+            slot_index=matched_index,
+            kind=kind,
+            provider=provider,
+            effective_req=effective_req,
+            recorded_item=recorded_item,
+            strict=True,
+        )
+        if timeout_outcome is not None or fault_resp is not None:
+            if matched_index not in self._fault_consumed_indices:
+                self._consumed_indices.discard(matched_index)
+                group["consumed"] = max(0, int(group["consumed"]) - 1)
+                max_idx = group_start - 1
+                for i in range(group_start, group_end):
+                    if i in self._consumed_indices:
+                        max_idx = i
+                group["max_index"] = max_idx
+        if timeout_outcome is not None:
+            return None, timeout_outcome
+        if fault_resp is not None:
+            return fault_resp, None
+
+        self._trace_events.append(("interaction", recorded_item))
+        return recorded_item, None
 
     def _replay_interaction_with_fault(
         self,
@@ -1958,39 +2222,48 @@ class CassetteVCR:
                 ),
             )
         if self.mode == "strict":
+            with self._unordered_group_lock:
+                active_group = self._active_unordered_group
+                if active_group is not None:
+                    return self._replay_strict_unordered(
+                        active_group, kind, provider, request, effective_req, fingerprint
+                    )
             seq = self._cursor
 
             if seq >= len(self._recorded):
                 self._cursor += 1
-                raise CassetteDriftError(
-                    cassette_name=self.name,
-                    seq=seq,
-                    diffs=[
-                        {
-                            "path": f"interactions[{seq}]",
-                            "expected": None,
-                            "actual": (
-                                _envelope_from_scrubbed(
-                                    kind,
-                                    provider,
-                                    effective_req,
-                                    self.semantic_header_allowlist,
-                                )
-                                if self._request_normalizers
-                                else build_fingerprint_envelope(
-                                    kind,
-                                    provider,
-                                    effective_req,
-                                    self.semantic_header_allowlist,
-                                )
-                            ),
-                        }
-                    ],
-                    message=(
-                        f'Cassette strict drift in "{self.name}" at seq={seq}: '
-                        f"unexpected interaction beyond {len(self._recorded)} recorded interaction(s)"
-                    ),
+                err = self._record_strict_drift(
+                    CassetteDriftError(
+                        cassette_name=self.name,
+                        seq=seq,
+                        diffs=[
+                            {
+                                "path": f"interactions[{seq}]",
+                                "expected": None,
+                                "actual": (
+                                    _envelope_from_scrubbed(
+                                        kind,
+                                        provider,
+                                        effective_req,
+                                        self.semantic_header_allowlist,
+                                    )
+                                    if self._request_normalizers
+                                    else build_fingerprint_envelope(
+                                        kind,
+                                        provider,
+                                        effective_req,
+                                        self.semantic_header_allowlist,
+                                    )
+                                ),
+                            }
+                        ],
+                        message=(
+                            f'Cassette strict drift in "{self.name}" at seq={seq}: '
+                            f"unexpected interaction beyond {len(self._recorded)} recorded interaction(s)"
+                        ),
+                    )
                 )
+                raise err
 
             recorded_item = self._recorded[seq]
             expected_req, expected_fp = self._recorded_comparison(recorded_item)

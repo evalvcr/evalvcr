@@ -52,6 +52,10 @@ jobs:
       - name: Verify reproducible npm and Python package builds
         run: pnpm run verify:reproducible
 
+      - name: Verify packed npm and Python release artifacts
+        if: matrix.node == '22'
+        run: pnpm run verify:artifacts
+
       - name: Run workspace unit & integration tests with coverage thresholds
         run: pnpm run test:coverage
 
@@ -114,6 +118,7 @@ jobs:
           paths: examples/ts-agent-eval/agent.eval.mjs
           cassette-dir: examples/ts-agent-eval/cassettes
           mode: strict
+          verify-cassettes: "true"
           threshold: "0.9"
           fail-on: error
           comment: "false"
@@ -221,3 +226,51 @@ jobs:
         run: |
           pnpm --filter @evalvcr/playground build
           pnpm --filter @evalvcr/playground test
+
+  cross-platform:
+    name: Cross-Platform (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace
+        run: pnpm build
+
+      - name: Run evalvcr core tests
+        run: pnpm --filter evalvcr test
+
+      - name: Run @evalvcr/scorers tests
+        run: pnpm --filter @evalvcr/scorers test
+
+      - name: Run @evalvcr/playground tests
+        run: pnpm --filter @evalvcr/playground test
+
+      - name: Run Python unittest suite
+        env:
+          PYTHONPATH: ${{ github.workspace }}/python/evalvcr/src
+        run: python -m unittest discover -s python/evalvcr/tests -t python/evalvcr/tests -v

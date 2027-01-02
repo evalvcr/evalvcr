@@ -1451,3 +1451,120 @@ test("invalid baselines and budgets fail closed without echoing untrusted inputs
   check({ INPUT_FAIL_ON_NEW_FINDING: "private-value" });
   check({ INPUT_BASELINE_REPORT: "", INPUT_MAX_SCORE_DROP: "0" });
 });
+
+test("action.yml profile input forwards --profile strictly and preserves v0.7.0 defaults", (t) => {
+  const action = readFileSync(join(ACTION_DIR, "../action.yml"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(action, /mode:\n(?:    .*\n)*?    default: "replay"/);
+  assert.match(action, /fail-on:\n(?:    .*\n)*?    default: "off"/);
+  assert.match(action, /verify-cassettes:\n(?:    .*\n)*?    default: "false"/);
+  assert.match(action, /profile:\n(?:    .*\n)*?    default: ""/);
+  assert.ok(action.includes("INPUT_PROFILE: ${{ inputs.profile }}"));
+
+  const reusable = readFileSync(
+    join(ACTION_DIR, "../.github/workflows/reusable-evalvcr.yml"),
+    "utf8"
+  ).replace(/\r\n/g, "\n");
+  assert.match(reusable, /verify-cassettes:\n(?:        .*\n)*?        default: "true"/);
+  assert.doesNotMatch(reusable, /^\s*profile:/m);
+
+  const bashBin = findBashWithNode();
+  if (!bashBin) {
+    t.skip("No Node-capable bash binary available on this host");
+    return;
+  }
+
+  const script = action.split("      run: |\n")[1].split("\n    - name:")[0];
+  const cwd = mkdtempSync(join(tmpdir(), "evalvcr-profile-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const dist = join(cwd, "node_modules/evalvcr/dist");
+  mkdirSync(dist, { recursive: true });
+  writeFileSync(
+    join(dist, "cli.js"),
+    `
+      const fs = require("node:fs");
+      fs.writeFileSync("args.json", JSON.stringify(process.argv.slice(2)));
+      fs.writeFileSync(process.env.REPORT_JSON, "{}");
+    `
+  );
+
+  const runWithProfile = (profileValue) => {
+    const argsFile = join(cwd, "args.json");
+    if (existsSync(argsFile)) rmSync(argsFile);
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) {
+      if (k.startsWith("INPUT_")) delete env[k];
+    }
+    const result = spawnSync(bashBin, ["-c", script], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...env,
+        INPUT_VERIFY_CASSETTES: "false",
+        INPUT_REPORT_FILE: "",
+        INPUT_CASSETTE_DIR: "cassettes",
+        INPUT_PATHS: "evals",
+        INPUT_THRESHOLD: "",
+        INPUT_MODE: "strict",
+        INPUT_PROFILE: profileValue,
+        STORAGE_DIR: "storage",
+        REPORT_JSON: join(cwd, "rep.json"),
+        GITHUB_OUTPUT: join(cwd, "out.txt"),
+      },
+    });
+    const recordedArgs = existsSync(argsFile)
+      ? JSON.parse(readFileSync(argsFile, "utf8"))
+      : null;
+    return { result, recordedArgs };
+  };
+
+  const strictRun = runWithProfile("strict");
+  assert.equal(strictRun.result.status, 0, strictRun.result.stderr);
+  assert.ok(Array.isArray(strictRun.recordedArgs));
+  const strictIdx = strictRun.recordedArgs.indexOf("--profile");
+  assert.notEqual(strictIdx, -1, JSON.stringify(strictRun.recordedArgs));
+  assert.equal(strictRun.recordedArgs[strictIdx + 1], "strict");
+
+  const standardRun = runWithProfile("standard");
+  assert.equal(standardRun.result.status, 0, standardRun.result.stderr);
+  const stdIdx = standardRun.recordedArgs.indexOf("--profile");
+  assert.notEqual(stdIdx, -1, JSON.stringify(standardRun.recordedArgs));
+  assert.equal(standardRun.recordedArgs[stdIdx + 1], "standard");
+
+  const emptyRun = runWithProfile("");
+  assert.equal(emptyRun.result.status, 0, emptyRun.result.stderr);
+  assert.equal(emptyRun.recordedArgs.includes("--profile"), false);
+
+  const invalidRun = runWithProfile("invalid");
+  assert.equal(invalidRun.result.status, 2);
+  assert.match(invalidRun.result.stderr, /invalid profile/i);
+  assert.equal(invalidRun.recordedArgs, null);
+
+  // When no local workspace/installed CLI exists and evalvcr-version < 0.8.0, profile fails closed with exit 2
+  const fallbackDir = mkdtempSync(join(tmpdir(), "evalvcr-profile-fallback-"));
+  t.after(() => rmSync(fallbackDir, { recursive: true, force: true }));
+  const fallbackEnv = { ...process.env };
+  for (const k of Object.keys(fallbackEnv)) {
+    if (k.startsWith("INPUT_")) delete fallbackEnv[k];
+  }
+  const oldVerWithProfile = spawnSync(bashBin, ["-c", script], {
+    cwd: fallbackDir,
+    encoding: "utf8",
+    env: {
+      ...fallbackEnv,
+      INPUT_VERIFY_CASSETTES: "false",
+      INPUT_REPORT_FILE: "",
+      INPUT_CASSETTE_DIR: "cassettes",
+      INPUT_PATHS: "evals",
+      INPUT_THRESHOLD: "",
+      INPUT_MODE: "strict",
+      INPUT_PROFILE: "strict",
+      INPUT_EVALVCR_VERSION: "0.7.0",
+      STORAGE_DIR: "storage",
+      REPORT_JSON: join(fallbackDir, "rep.json"),
+      GITHUB_OUTPUT: join(fallbackDir, "out.txt"),
+      TOOL_DIR: join(fallbackDir, "tool"),
+    },
+  });
+  assert.equal(oldVerWithProfile.status, 2);
+  assert.match(oldVerWithProfile.stderr, /requires evalvcr >= 0\.8\.0/i);
+});

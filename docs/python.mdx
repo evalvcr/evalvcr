@@ -17,8 +17,8 @@ pip install evalvcr
 
 `evalvcr` registers a `pytest11` entry point exposing:
 
-- CLI options: `--evalvcr-mode` (default `replay`) and `--evalvcr-cassette-dir` (default `.evalvcr/cassettes`)
-- Marker: `@pytest.mark.evalvcr(cassette="my-case")` (omit `mode` so CLI flags control `auto` locally vs `strict` in CI)
+- CLI options: `--evalvcr-mode` (default `replay`), `--evalvcr-cassette-dir` (default `.evalvcr/cassettes`), and `--evalvcr-profile` (`standard` default or `strict`)
+- Marker: `@pytest.mark.evalvcr(cassette="my-case", profile="strict")` (omit `mode` so CLI flags control `auto` locally vs `strict` in CI; CLI `--evalvcr-profile` overrides the marker)
 - Fixture: `evalvcr_cassette` (yields `CassetteVCR`, saves on teardown in `record`/`auto`, and runs `verify_complete()` in `strict` mode)
 
 ```python
@@ -37,12 +37,32 @@ def test_weather(evalvcr_cassette: CassetteVCR) -> None:
     assert exact_match()({"output": res["response"]["sdk"]["text"], "expected": "28C Sunny"})["score"] == 1.0
 ```
 
-Record once locally and enforce strict replay in CI:
+Record once locally and enforce strict replay and integrity verification in CI:
 
 ```bash
 pytest --evalvcr-mode=auto --evalvcr-cassette-dir=.evalvcr/cassettes
-pytest --evalvcr-mode=strict --evalvcr-cassette-dir=.evalvcr/cassettes
+pytest --evalvcr-mode=strict --evalvcr-profile=strict --evalvcr-cassette-dir=.evalvcr/cassettes
 ```
+
+### Concurrent Strict Replay (`vcr.unordered_group()`)
+
+When an agent fans out concurrent calls (such as `asyncio.gather(...)` or a `ThreadPoolExecutor`) in `mode="strict"`, wrap the concurrent section with `vcr.unordered_group(size=N)` so interactions within that contiguous block can finish in any order while preserving strict ordering before and after the group:
+
+```python
+import asyncio
+from evalvcr import CassetteVCR
+
+async def run_fanout(vcr: CassetteVCR) -> list[dict]:
+    with vcr.unordered_group(size=2):
+        return list(
+            await asyncio.gather(
+                vcr.ainteract("http.fetch", "http", {"method": "GET", "target": "https://api.example/a"}, ...),
+                vcr.ainteract("http.fetch", "http", {"method": "GET", "target": "https://api.example/b"}, ...),
+            )
+        )
+```
+
+Omit `size` to allow any contiguous block starting at the current cursor, or pass `size=N` to fail with `CassetteDriftError` if fewer or more than `N` interactions are consumed. Nested `unordered_group()` calls are rejected.
 
 ## SDK Interceptors & Streaming Replay
 

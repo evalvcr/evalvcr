@@ -7,6 +7,7 @@ import type { EvalStorage } from "../types.js";
 import { JsonFileStorage } from "./json-file.js";
 import { SqliteStorage } from "./sqlite.js";
 
+export { atomicWriteFile, withFileLock } from "../file-lock.js";
 export { JsonFileStorage } from "./json-file.js";
 export { SqliteStorage } from "./sqlite.js";
 
