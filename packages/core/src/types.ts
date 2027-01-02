@@ -8,6 +8,7 @@ import type { FaultEvent, FaultRule } from "./faults.js";
 export type VCRMode = "record" | "replay" | "auto" | "strict";
 export type VCRProfile = "standard" | "strict";
 export type VerifyIntegrityMode = "if-present" | "strict" | "off";
+export type ConcurrentWritePolicy = "error" | "merge" | "overwrite";
 
 export type InteractionKind =
   | "llm.chat"

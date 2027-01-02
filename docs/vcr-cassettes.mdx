@@ -115,6 +115,37 @@ The digest is computed over canonical JSON of `schemaVersion` and each interacti
 
 **Security boundary:** An unkeyed SHA-256 `integrity.digest` detects accidental file corruption and single-field edits (for example, modifying a recorded response without updating the digest). It does **not** defend against an adversary who can rewrite the entire cassette file and recompute `integrity.digest`. For tamper-resistant provenance in CI/CD, pair cassettes with signed Git commits, branch protection, or CI artifact attestation.
 
+## Multiwriter Safety & File Locking
+
+When multiple test workers or processes write to the same cassette or run history file concurrently, `evalvcr` serializes writes with a cross-process advisory file lock and atomic file replacement:
+
+- **Compare-and-swap (CAS) policy (`onConcurrentWrite` / `on_concurrent_write`):** `VCREngine` (TypeScript) and `CassetteVCR` / `with_vcr` (Python) track the SHA-256 digest of the on-disk cassette bytes read at load or last save and support three policies on `save()`:
+  - `"error"` (default): fails closed with `CassetteConcurrentWriteError` if another writer modified the cassette on disk, preserving the valid on-disk file and preventing silent lost updates.
+  - `"merge"`: reloads and validates the existing on-disk cassette under the lock, appends the current writer's newly captured interactions with monotonic `seq` (`0..N-1`), combines `scrubbing.redactedCount` and deduplicated `rulesApplied`, unions `matching.semanticHeaderAllowlist`, preserves the earliest `createdAt` and existing `id`, recomputes `integrity.digest`, and atomically writes the merged cassette.
+  - `"overwrite"`: replaces the on-disk cassette with the current writer's interactions while still serialized under the lock.
+- **Cross-process advisory locking and atomic writes:** `save()` acquires `<cassettePath>.lock` via exclusive file creation (`wx` / `O_CREAT | O_EXCL`) with jittered retry backoff and stale-lock recovery (reclaiming locks older than 30 seconds only when the holder PID is no longer alive). The lock token is verified before unlinking on release, and payloads are written to a unique temporary file, flushed with `fsync`, and atomically renamed into place so readers never observe truncated JSON.
+- **`JsonFileStorage` multiwriter safety:** `JsonFileStorage.saveRun()` uses the same cross-process file lock and atomic replacement on `history.json`, always reloading the latest on-disk runs inside the lock before upserting by `runId` so parallel workers do not drop run history entries.
+
+```ts
+import { VCREngine } from "evalvcr";
+
+const vcr = new VCREngine({
+  name: "shared-suite",
+  mode: "record",
+  onConcurrentWrite: "merge",
+});
+```
+
+```python
+from evalvcr import CassetteVCR
+
+vcr = CassetteVCR(
+    name="shared-suite",
+    mode="record",
+    on_concurrent_write="merge",
+)
+```
+
 ## 7-Step Deterministic Scrubber
 
 Header and text scans are linear in input length. Applied identically in TypeScript (`packages/core/src/scrub.ts`) and Python (`python/evalvcr/src/evalvcr/scrub.py`):

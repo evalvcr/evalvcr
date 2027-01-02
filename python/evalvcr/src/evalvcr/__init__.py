@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from evalvcr.cassette import (
+    CassetteConcurrentWriteError,
     CassetteDriftError,
     CassetteMissError,
     CassetteScrubCollisionError,
@@ -246,6 +247,7 @@ __all__ = [
     "CassetteMissError",
     "CassetteDriftError",
     "CassetteScrubCollisionError",
+    "CassetteConcurrentWriteError",
     "InvalidCassetteError",
     "DEFAULT_FAULT_SEED",
     "DEFAULT_MAX_TOTAL_DELAY_MS",

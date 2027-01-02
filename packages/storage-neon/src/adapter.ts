@@ -32,6 +32,17 @@ export interface NeonStorageAdapterOptions {
   connectionString?: string;
   branch?: string;
   gitSha?: string;
+  /**
+   * Convenience query filter for PR-branch history (defaults to `false`).
+   *
+   * When `true`, `getRun()` filters by `branchContext.branch` and `listRuns()`
+   * defaults its branch filter to `branchContext.branch` unless `opts.branch`
+   * is explicitly provided. This is NOT a multi-tenant authorization or data
+   * isolation boundary: `listRuns({ branch })` can query other branches, and
+   * `saveRun()` writes to the shared `evalvcr_runs` table. For strict tenant
+   * or environment isolation, use separate Neon branches or databases,
+   * dedicated Postgres roles, or Postgres Row-Level Security (RLS).
+   */
   scopeToBranch?: boolean;
   autoInit?: boolean;
   env?: Record<string, string | undefined>;
@@ -272,6 +283,11 @@ ON CONFLICT (run_id) DO UPDATE SET
       : row.report_json;
   }
 
+  /**
+   * Lists recent run summaries. When `scopeToBranch` is `true`, defaults to
+   * `branchContext.branch`; passing `opts.branch` explicitly queries that
+   * branch instead (convenience filter, not an authorization boundary).
+   */
   async listRuns(opts?: { limit?: number; branch?: string }): Promise<RunSummaryRecord[]> {
     await this.ensureInitialized();
     const requested = opts?.limit ?? 50;
