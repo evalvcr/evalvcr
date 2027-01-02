@@ -3,6 +3,10 @@
 // apps/playground/src/timeline.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | timeline builders for TraceSpanV1 & CassetteV1
 
+import {
+  resolveTraversalBudget,
+  type TraversalBudget,
+} from "./complexity";
 import type {
   CassetteInteractionV1,
   CassetteV1,
@@ -26,10 +30,14 @@ function mapInteractionKind(
   return "http";
 }
 
-function orderSpansHierarchy(spans: TraceSpanV1[]): Array<{
+function orderSpansHierarchy(
+  spans: TraceSpanV1[],
+  budget?: TraversalBudget
+): Array<{
   span: TraceSpanV1;
   depth: number;
 }> {
+  const resolved = resolveTraversalBudget(budget);
   const byId = new Map<string, TraceSpanV1>();
   for (const span of spans) {
     byId.set(span.spanId, span);
@@ -53,38 +61,58 @@ function orderSpansHierarchy(spans: TraceSpanV1[]): Array<{
   const ordered: Array<{ span: TraceSpanV1; depth: number }> = [];
   const visited = new Set<string>();
 
-  const visit = (span: TraceSpanV1, depth: number) => {
-    if (visited.has(span.spanId)) {
-      return;
-    }
-    visited.add(span.spanId);
-    ordered.push({ span, depth: Math.min(8, depth) });
-    const children = childrenByParent.get(span.spanId);
-    if (children) {
-      for (const child of children) {
-        visit(child, depth + 1);
+  const traverseFrom = (startSpan: TraceSpanV1): void => {
+    const stack: Array<{ span: TraceSpanV1; depth: number }> = [
+      { span: startSpan, depth: 0 },
+    ];
+    while (stack.length > 0 && ordered.length < resolved.maxNodes) {
+      const current = stack.pop()!;
+      if (visited.has(current.span.spanId)) {
+        continue;
+      }
+      visited.add(current.span.spanId);
+      ordered.push({
+        span: current.span,
+        depth: Math.min(8, current.depth),
+      });
+      const children = childrenByParent.get(current.span.spanId);
+      if (children) {
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          const child = children[i]!;
+          if (!visited.has(child.spanId)) {
+            stack.push({ span: child, depth: current.depth + 1 });
+          }
+        }
       }
     }
   };
 
   for (const root of roots) {
-    visit(root, 0);
+    if (ordered.length >= resolved.maxNodes) break;
+    if (!visited.has(root.spanId)) {
+      traverseFrom(root);
+    }
   }
   // Handle any disconnected cyclic spans gracefully
   for (const span of sortedByTime) {
+    if (ordered.length >= resolved.maxNodes) break;
     if (!visited.has(span.spanId)) {
-      visit(span, 0);
+      traverseFrom(span);
     }
   }
   return ordered;
 }
 
-export function buildTimelineFromReport(report: ReportV1): {
+export function buildTimelineFromReport(
+  report: ReportV1,
+  budget?: TraversalBudget
+): {
   entries: TimelineEntry[];
   totalDurationMs: number;
   totalTokens: number;
   totalCostUsd: number;
 } {
+  const resolved = resolveTraversalBudget(budget);
   const entries: TimelineEntry[] = [];
   let offsetCursor = 0;
 
@@ -92,7 +120,7 @@ export function buildTimelineFromReport(report: ReportV1): {
     for (const c of suite.cases ?? []) {
       for (const trial of c.trials ?? []) {
         const traces = Array.isArray(trial.traces) ? trial.traces : [];
-        const orderedSpans = orderSpansHierarchy(traces);
+        const orderedSpans = orderSpansHierarchy(traces, resolved);
         if (orderedSpans.length === 0) {
           entries.push({
             id: `${c.id}-t${trial.trialIndex}`,
@@ -122,12 +150,19 @@ export function buildTimelineFromReport(report: ReportV1): {
           continue;
         }
 
-        const minStart = Math.min(...orderedSpans.map(({ span }) => span.startMs));
-        const maxEnd = Math.max(
-          ...orderedSpans.map(
-            ({ span }) => Math.max(0, span.startMs - minStart) + span.durationMs
-          )
-        );
+        let minStart = Number.POSITIVE_INFINITY;
+        for (const { span } of orderedSpans) {
+          if (span.startMs < minStart) {
+            minStart = span.startMs;
+          }
+        }
+        let maxEnd = 0;
+        for (const { span } of orderedSpans) {
+          const end = Math.max(0, span.startMs - minStart) + span.durationMs;
+          if (end > maxEnd) {
+            maxEnd = end;
+          }
+        }
 
         for (const { span, depth } of orderedSpans) {
           const attrs = span.attributes ?? {};

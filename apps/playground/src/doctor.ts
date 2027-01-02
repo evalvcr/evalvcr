@@ -3,6 +3,11 @@
 // apps/playground/src/doctor.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | read-only cassette hygiene & volatility linter
 
+import {
+  DEFAULT_MAX_TRAVERSAL_DEPTH,
+  DEFAULT_MAX_TRAVERSAL_NODES,
+  resolveTraversalBudget,
+} from "./complexity";
 import { buildComparableEnvelopeFromRequest, DEFAULT_VOLATILE_KEYS } from "./normalizers";
 import { canonicalJson } from "./schema";
 import { scrubText, scrubValue } from "./scrub";
@@ -18,7 +23,8 @@ import type {
 export const DEFAULT_MAX_CASSETTE_BYTES = 524288;
 export const DEFAULT_MAX_CASSETTE_INTERACTIONS = 100;
 const MAX_VOLATILE_FINDINGS_PER_CASSETTE = 100;
-const MAX_WALK_DEPTH = 64;
+const MAX_WALK_DEPTH = DEFAULT_MAX_TRAVERSAL_DEPTH;
+const MAX_WALK_NODES = DEFAULT_MAX_TRAVERSAL_NODES;
 
 const NORMALIZED_PLACEHOLDERS = new Set<string>([
   "<uuid>",
@@ -214,40 +220,81 @@ function inspectVolatileLeaf(
 }
 
 function walkVolatileValues(
-  node: unknown,
-  normPath: string,
-  depth: number,
-  ancestors: WeakSet<object>,
+  root: unknown,
+  rootPath: string,
   file: string,
   seq: number,
   out: DoctorFindingV1[],
-  propertyKey?: string
+  nodeBudget = resolveTraversalBudget({
+    maxDepth: MAX_WALK_DEPTH,
+    maxNodes: MAX_WALK_NODES,
+  })
 ): void {
-  if (out.length >= MAX_VOLATILE_FINDINGS_PER_CASSETTE || depth >= MAX_WALK_DEPTH) return;
-  if (node === null || typeof node !== "object") {
-    inspectVolatileLeaf(node, normPath, propertyKey, file, seq, out);
-    return;
-  }
-  if (ancestors.has(node)) return;
-  ancestors.add(node);
-  try {
+  type WalkFrame =
+    | {
+        kind: "enter";
+        node: unknown;
+        normPath: string;
+        depth: number;
+        propertyKey?: string;
+      }
+    | { kind: "leave"; obj: object };
+
+  const ancestors = new Set<object>();
+  const stack: WalkFrame[] = [
+    { kind: "enter", node: root, normPath: rootPath, depth: 0 },
+  ];
+  let nodesVisited = 0;
+
+  while (stack.length > 0 && out.length < MAX_VOLATILE_FINDINGS_PER_CASSETTE) {
+    const frame = stack.pop()!;
+    if (frame.kind === "leave") {
+      ancestors.delete(frame.obj);
+      continue;
+    }
+    nodesVisited += 1;
+    if (nodesVisited > nodeBudget.maxNodes) {
+      break;
+    }
+    if (frame.depth >= nodeBudget.maxDepth) {
+      continue;
+    }
+    const { node, normPath, depth, propertyKey } = frame;
+    if (node === null || typeof node !== "object") {
+      inspectVolatileLeaf(node, normPath, propertyKey, file, seq, out);
+      continue;
+    }
+    if (ancestors.has(node)) {
+      continue;
+    }
+    ancestors.add(node);
+    stack.push({ kind: "leave", obj: node });
+    const remaining = Math.max(0, nodeBudget.maxNodes - nodesVisited);
     if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i += 1) {
-        if (out.length >= MAX_VOLATILE_FINDINGS_PER_CASSETTE) break;
-        walkVolatileValues(node[i], `${normPath}[${i}]`, depth + 1, ancestors, file, seq, out);
+      const limit = Math.min(node.length, remaining);
+      for (let i = limit - 1; i >= 0; i -= 1) {
+        stack.push({
+          kind: "enter",
+          node: node[i],
+          normPath: `${normPath}[${i}]`,
+          depth: depth + 1,
+        });
       }
-      return;
-    }
-    if (isPlainRecord(node)) {
+    } else if (isPlainRecord(node)) {
       const keys = Object.keys(node).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      for (const key of keys) {
-        if (out.length >= MAX_VOLATILE_FINDINGS_PER_CASSETTE) break;
+      const limit = Math.min(keys.length, remaining);
+      for (let i = limit - 1; i >= 0; i -= 1) {
+        const key = keys[i]!;
         const nextPath = normPath ? `${normPath}.${key}` : key;
-        walkVolatileValues(node[key], nextPath, depth + 1, ancestors, file, seq, out, key);
+        stack.push({
+          kind: "enter",
+          node: node[key],
+          normPath: nextPath,
+          depth: depth + 1,
+          propertyKey: key,
+        });
       }
     }
-  } finally {
-    ancestors.delete(node);
   }
 }
 
@@ -385,7 +432,12 @@ export function doctorCassetteInBrowser(
     }
   }
 
-  const estimatedBytes = new TextEncoder().encode(JSON.stringify(cassette)).length;
+  let estimatedBytes: number;
+  try {
+    estimatedBytes = new TextEncoder().encode(JSON.stringify(cassette)).length;
+  } catch {
+    estimatedBytes = new TextEncoder().encode(rawCanonical).length;
+  }
   if (estimatedBytes > maxBytes) {
     findings.push(
       makeFinding({
@@ -411,21 +463,24 @@ export function doctorCassetteInBrowser(
   }
 
   const volatileFindings: DoctorFindingV1[] = [];
-  const ancestors = new WeakSet<object>();
-  for (const ix of scrubbedCassette.interactions ?? []) {
+  const scrubbedInteractions =
+    isPlainRecord(scrubbedCassette) && Array.isArray(scrubbedCassette.interactions)
+      ? scrubbedCassette.interactions
+      : [];
+  for (const ix of scrubbedInteractions) {
     if (volatileFindings.length >= MAX_VOLATILE_FINDINGS_PER_CASSETTE) break;
-    walkVolatileValues(ix.request.target, "target", 0, ancestors, displayFile, ix.seq, volatileFindings);
+    if (!isPlainRecord(ix) || !isPlainRecord(ix.request)) continue;
+    const seq = typeof ix.seq === "number" ? ix.seq : 0;
+    walkVolatileValues(ix.request.target, "target", displayFile, seq, volatileFindings);
     if (ix.request.body !== undefined) {
-      walkVolatileValues(ix.request.body, "body", 0, ancestors, displayFile, ix.seq, volatileFindings);
+      walkVolatileValues(ix.request.body, "body", displayFile, seq, volatileFindings);
     }
-    if (ix.request.mcp?.params !== undefined) {
+    if (isPlainRecord(ix.request.mcp) && ix.request.mcp.params !== undefined) {
       walkVolatileValues(
         ix.request.mcp.params,
         "mcp.params",
-        0,
-        ancestors,
         displayFile,
-        ix.seq,
+        seq,
         volatileFindings
       );
     }

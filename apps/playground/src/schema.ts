@@ -3,6 +3,12 @@
 // apps/playground/src/schema.ts
 // language: TypeScript | runtime: Browser SPA (ES2022) | zero-dependency validation & strict drift diffing
 
+import {
+  boundedCloneIterative,
+  resolveTraversalBudget,
+  type ResolvedTraversalBudget,
+  type TraversalBudget,
+} from "./complexity";
 import { diffReportsInBrowser } from "./report-diff";
 import type {
   CassetteDriftReport,
@@ -79,41 +85,168 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function serializeCanonical(value: unknown, ancestors: WeakSet<object>): string {
-  if (value === null || value === undefined || typeof value === "function" || typeof value === "symbol") return "null";
-  if (typeof value === "bigint") return JSON.stringify(value.toString());
-  if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : "null";
-  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
-  if (value instanceof Date) return Number.isFinite(value.getTime()) ? JSON.stringify(value.toISOString()) : "null";
-  if (typeof value !== "object") return "null";
-  if (ancestors.has(value)) return JSON.stringify("[CIRCULAR]");
-  ancestors.add(value);
-  try {
+function serializeCanonical(
+  root: unknown,
+  resolved: ResolvedTraversalBudget
+): string {
+  const out: string[] = [];
+  const ancestors = new Set<object>();
+  let nodesVisited = 0;
+  // Stack tags: 0 = value+depth, 1 = literal token, 2 = pop object ancestor
+  const stack: Array<[0, unknown, number] | [1, string] | [2, object]> = [
+    [0, root, 0],
+  ];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame[0] === 1) {
+      out.push(frame[1]);
+      continue;
+    }
+    if (frame[0] === 2) {
+      ancestors.delete(frame[1]);
+      continue;
+    }
+    const value = frame[1];
+    const depth = frame[2];
+    nodesVisited += 1;
+    if (nodesVisited > resolved.maxNodes) {
+      out.push('"[MAX_NODES]"');
+      continue;
+    }
+    if (
+      value === null ||
+      value === undefined ||
+      typeof value === "function" ||
+      typeof value === "symbol"
+    ) {
+      out.push("null");
+      continue;
+    }
+    if (typeof value === "bigint") {
+      out.push(JSON.stringify(value.toString()));
+      continue;
+    }
+    if (typeof value === "number") {
+      out.push(Number.isFinite(value) ? JSON.stringify(value) : "null");
+      continue;
+    }
+    if (typeof value === "string" || typeof value === "boolean") {
+      out.push(JSON.stringify(value));
+      continue;
+    }
+    if (value instanceof Date) {
+      out.push(
+        Number.isFinite(value.getTime())
+          ? JSON.stringify(value.toISOString())
+          : "null"
+      );
+      continue;
+    }
+    if (typeof value !== "object") {
+      out.push("null");
+      continue;
+    }
+    if (ancestors.has(value)) {
+      out.push('"[CIRCULAR]"');
+      continue;
+    }
+    if (depth >= resolved.maxDepth) {
+      out.push('"[MAX_DEPTH]"');
+      continue;
+    }
+    ancestors.add(value);
+    const remaining = Math.max(0, resolved.maxNodes - nodesVisited);
     if (Array.isArray(value)) {
-      return `[${Array.from({ length: value.length }, (_, i) => serializeCanonical(value[i], ancestors)).join(",")}]`;
+      out.push("[");
+      stack.push([2, value]);
+      stack.push([1, "]"]);
+      const truncated = value.length > remaining;
+      const limit = truncated ? remaining : value.length;
+      if (truncated) {
+        stack.push([1, '"[MAX_NODES]"']);
+        if (limit > 0) {
+          stack.push([1, ","]);
+        }
+      }
+      for (let i = limit - 1; i >= 0; i -= 1) {
+        stack.push([0, value[i], depth + 1]);
+        if (i > 0) {
+          stack.push([1, ","]);
+        }
+      }
+      continue;
     }
     const obj = value as Record<string, unknown>;
-    const fields: string[] = [];
-    for (const key of Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const allKeys = Object.keys(obj);
+    const sortedKeys: string[] = [];
+    for (let i = 0; i < allKeys.length; i += 1) {
+      const key = allKeys[i]!;
       const prop = obj[key];
-      if (prop === undefined || typeof prop === "function" || typeof prop === "symbol") continue;
-      fields.push(`${JSON.stringify(key)}:${serializeCanonical(prop, ancestors)}`);
+      if (
+        prop !== undefined &&
+        typeof prop !== "function" &&
+        typeof prop !== "symbol"
+      ) {
+        sortedKeys.push(key);
+      }
     }
-    return `{${fields.join(",")}}`;
-  } finally {
-    ancestors.delete(value);
+    sortedKeys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    out.push("{");
+    stack.push([2, value]);
+    stack.push([1, "}"]);
+    const truncated = sortedKeys.length > remaining;
+    const limit = truncated ? remaining : sortedKeys.length;
+    if (truncated) {
+      stack.push([1, '"__truncated__":"[MAX_NODES]"']);
+      if (limit > 0) {
+        stack.push([1, ","]);
+      }
+    }
+    for (let i = limit - 1; i >= 0; i -= 1) {
+      const key = sortedKeys[i]!;
+      stack.push([0, obj[key], depth + 1]);
+      stack.push([1, `${JSON.stringify(key)}:`]);
+      if (i > 0) {
+        stack.push([1, ","]);
+      }
+    }
   }
+
+  return out.join("");
 }
 
-export function canonicalJson(value: unknown): string {
-  return serializeCanonical(value, new WeakSet<object>());
+export function canonicalJson(
+  value: unknown,
+  budget?: TraversalBudget
+): string {
+  return serializeCanonical(value, resolveTraversalBudget(budget));
 }
 
-function collectNonFinite(root: unknown, errors: string[]): void {
+const MAX_NON_FINITE_DEPTH = 16_384;
+
+function collectNonFinite(
+  root: unknown,
+  errors: string[],
+  budget?: TraversalBudget
+): void {
+  const resolved = resolveTraversalBudget(budget);
+  const maxDepth =
+    budget?.maxDepth !== undefined ? resolved.maxDepth : MAX_NON_FINITE_DEPTH;
   const seen = new WeakSet<object>();
-  const stack: Array<[unknown, string]> = [[root, "$"]];
+  const stack: Array<[unknown, string, number]> = [[root, "$", 0]];
+  let nodesVisited = 0;
+  let reportedDepth = false;
+
   while (stack.length > 0) {
-    const [value, path] = stack.pop()!;
+    const [value, path, depth] = stack.pop()!;
+    nodesVisited += 1;
+    if (nodesVisited > resolved.maxNodes) {
+      errors.push(
+        `Payload exceeded maximum traversal node budget (${resolved.maxNodes})`
+      );
+      break;
+    }
     if (typeof value === "number") {
       if (!Number.isFinite(value)) {
         errors.push(`${path} must be a finite number`);
@@ -123,16 +256,32 @@ function collectNonFinite(root: unknown, errors: string[]): void {
     if (value === null || typeof value !== "object" || seen.has(value)) {
       continue;
     }
+    if (depth >= maxDepth) {
+      if (!reportedDepth) {
+        reportedDepth = true;
+        errors.push(
+          `${path} exceeded maximum nesting depth (${maxDepth})`
+        );
+      }
+      continue;
+    }
     seen.add(value);
+    const remaining = Math.max(0, resolved.maxNodes - nodesVisited);
     if (Array.isArray(value)) {
-      for (let i = value.length - 1; i >= 0; i -= 1) {
-        stack.push([value[i], `${path}[${i}]`]);
+      const limit = Math.min(value.length, remaining + 1);
+      for (let i = limit - 1; i >= 0; i -= 1) {
+        stack.push([value[i], `${path}[${i}]`, depth + 1]);
       }
     } else {
       const keys = Object.keys(value);
-      for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const limit = Math.min(keys.length, remaining + 1);
+      for (let i = limit - 1; i >= 0; i -= 1) {
         const key = keys[i]!;
-        stack.push([(value as Record<string, unknown>)[key], `${path}.${key}`]);
+        stack.push([
+          (value as Record<string, unknown>)[key],
+          `${path}.${key}`,
+          depth + 1,
+        ]);
       }
     }
   }
@@ -1041,109 +1190,215 @@ export function parseArtifactJson(
   };
 }
 
-function sanitizeDiffValue(value: unknown, ancestors: Map<object, number>): unknown {
-  if (typeof value !== "object" || value === null) return value;
-  if (ancestors.has(value)) return "[CIRCULAR]";
-  if (value instanceof Date) return value;
-  ancestors.set(value, ancestors.size);
-  try {
-    if (Array.isArray(value)) {
-      return value.map((item) => sanitizeDiffValue(item, ancestors));
-    }
-    if (isPlainObject(value)) {
-      const out: Record<string, unknown> = {};
-      for (const key of Object.keys(value)) {
-        Object.defineProperty(out, key, {
-          value: sanitizeDiffValue(value[key], ancestors),
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        });
-      }
-      return out;
-    }
-    return value;
-  } finally {
-    ancestors.delete(value);
-  }
+function sanitizeDiffValue(
+  root: unknown,
+  initialAncestors: ReadonlyMap<object, number>,
+  resolved: ResolvedTraversalBudget
+): unknown {
+  return boundedCloneIterative(root, resolved, {
+    initialAncestors,
+    preserveNonPlain: true,
+  });
 }
 
 export function diffValues(
   expected: unknown,
   actual: unknown,
-  path = ""
+  path = "",
+  budget?: TraversalBudget
 ): DriftDiffItem[] {
-  return compareDiffValues(expected, actual, path, new Map(), new Map(), 0);
+  return compareDiffValues(expected, actual, path, resolveTraversalBudget(budget));
 }
 
 function compareDiffValues(
-  expected: unknown,
-  actual: unknown,
-  path: string,
-  expectedAncestors: Map<object, number>,
-  actualAncestors: Map<object, number>,
-  depth: number
+  rootExpected: unknown,
+  rootActual: unknown,
+  rootPath: string,
+  resolved: ResolvedTraversalBudget
 ): DriftDiffItem[] {
-  const expDepth = typeof expected === "object" && expected !== null ? expectedAncestors.get(expected) : undefined;
-  const actDepth = typeof actual === "object" && actual !== null ? actualAncestors.get(actual) : undefined;
-  if (expDepth !== undefined || actDepth !== undefined) {
-    if (expDepth !== undefined && actDepth !== undefined && expDepth === actDepth) {
-      return [];
-    }
-    const safeExp = expDepth !== undefined ? "[CIRCULAR]" : sanitizeDiffValue(expected, expectedAncestors);
-    const safeAct = actDepth !== undefined ? "[CIRCULAR]" : sanitizeDiffValue(actual, actualAncestors);
-    return [{ path: path || "<root>", expected: safeExp, actual: safeAct }];
-  }
-
-  if (Array.isArray(expected) && Array.isArray(actual)) {
-    expectedAncestors.set(expected, depth);
-    actualAncestors.set(actual, depth);
-    try {
-      const diffs: DriftDiffItem[] = [];
-      const maxLen = Math.max(expected.length, actual.length);
-      if (expected.length !== actual.length) {
-        diffs.push({
-          path: `${path}.length`,
-          expected: expected.length,
-          actual: actual.length,
-        });
+  type CompareFrame =
+    | {
+        kind: "compare";
+        expected: unknown;
+        actual: unknown;
+        path: string;
+        depth: number;
       }
-      for (let i = 0; i < maxLen; i += 1) {
-        if (i >= expected.length) {
-          diffs.push({
-            path: `${path}[${i}]`,
-            expected: undefined,
-            actual: sanitizeDiffValue(actual[i], actualAncestors),
-          });
-        } else if (i >= actual.length) {
-          diffs.push({
-            path: `${path}[${i}]`,
-            expected: sanitizeDiffValue(expected[i], expectedAncestors),
-            actual: undefined,
-          });
-        } else {
-          diffs.push(
-            ...compareDiffValues(expected[i], actual[i], `${path}[${i}]`, expectedAncestors, actualAncestors, depth + 1)
-          );
+    | {
+        kind: "missing";
+        path: string;
+        missingSide: "expected" | "actual";
+        presentValue: unknown;
+      }
+    | { kind: "leave"; expObj: object; actObj: object };
+
+  const diffs: DriftDiffItem[] = [];
+  const expectedAncestors = new Map<object, number>();
+  const actualAncestors = new Map<object, number>();
+  const stack: CompareFrame[] = [
+    {
+      kind: "compare",
+      expected: rootExpected,
+      actual: rootActual,
+      path: rootPath,
+      depth: 0,
+    },
+  ];
+  let nodesVisited = 0;
+
+  const pushDiff = (item: DriftDiffItem): boolean => {
+    if (diffs.length >= resolved.maxDiffs) {
+      diffs.push({
+        path: item.path || "<truncated>",
+        expected: "[MAX_DIFFS]",
+        actual: `Diff output truncated at ${resolved.maxDiffs} items`,
+      });
+      return false;
+    }
+    diffs.push(item);
+    return true;
+  };
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame.kind === "leave") {
+      expectedAncestors.delete(frame.expObj);
+      actualAncestors.delete(frame.actObj);
+      continue;
+    }
+
+    nodesVisited += 1;
+    if (nodesVisited > resolved.maxNodes) {
+      diffs.push({
+        path: frame.path || "<truncated>",
+        expected: "[MAX_NODES]",
+        actual: `Diff traversal truncated at ${resolved.maxNodes} nodes`,
+      });
+      break;
+    }
+
+    if (frame.kind === "missing") {
+      const sanitized = sanitizeDiffValue(
+        frame.presentValue,
+        frame.missingSide === "expected" ? actualAncestors : expectedAncestors,
+        resolved
+      );
+      const item: DriftDiffItem =
+        frame.missingSide === "expected"
+          ? { path: frame.path, expected: undefined, actual: sanitized }
+          : { path: frame.path, expected: sanitized, actual: undefined };
+      if (!pushDiff(item)) {
+        break;
+      }
+      continue;
+    }
+
+    const { expected, actual, path, depth } = frame;
+    const expDepth =
+      typeof expected === "object" && expected !== null
+        ? expectedAncestors.get(expected)
+        : undefined;
+    const actDepth =
+      typeof actual === "object" && actual !== null
+        ? actualAncestors.get(actual)
+        : undefined;
+    if (expDepth !== undefined || actDepth !== undefined) {
+      if (expDepth !== undefined && actDepth !== undefined && expDepth === actDepth) {
+        continue;
+      }
+      const safeExp =
+        expDepth !== undefined
+          ? "[CIRCULAR]"
+          : sanitizeDiffValue(expected, expectedAncestors, resolved);
+      const safeAct =
+        actDepth !== undefined
+          ? "[CIRCULAR]"
+          : sanitizeDiffValue(actual, actualAncestors, resolved);
+      if (!pushDiff({ path: path || "<root>", expected: safeExp, actual: safeAct })) {
+        break;
+      }
+      continue;
+    }
+
+    const bothArrays = Array.isArray(expected) && Array.isArray(actual);
+    const bothPlain = !bothArrays && isPlainObject(expected) && isPlainObject(actual);
+    if ((bothArrays || bothPlain) && depth >= resolved.maxDepth) {
+      if (
+        !pushDiff({
+          path: path || "<root>",
+          expected: "[MAX_DEPTH]",
+          actual: `Diff traversal truncated at depth ${resolved.maxDepth}`,
+        })
+      ) {
+        break;
+      }
+      continue;
+    }
+
+    const remaining = Math.max(0, resolved.maxNodes - nodesVisited);
+
+    if (bothArrays) {
+      expectedAncestors.set(expected, depth);
+      actualAncestors.set(actual, depth);
+      stack.push({ kind: "leave", expObj: expected, actObj: actual });
+      if (expected.length !== actual.length) {
+        if (
+          !pushDiff({
+            path: `${path}.length`,
+            expected: expected.length,
+            actual: actual.length,
+          })
+        ) {
+          break;
         }
       }
-      return diffs;
-    } finally {
-      expectedAncestors.delete(expected);
-      actualAncestors.delete(actual);
+      const maxLen = Math.max(expected.length, actual.length);
+      const limit = Math.min(maxLen, remaining + 1);
+      for (let i = limit - 1; i >= 0; i -= 1) {
+        const itemPath = `${path}[${i}]`;
+        if (i >= expected.length) {
+          stack.push({
+            kind: "missing",
+            path: itemPath,
+            missingSide: "expected",
+            presentValue: actual[i],
+          });
+        } else if (i >= actual.length) {
+          stack.push({
+            kind: "missing",
+            path: itemPath,
+            missingSide: "actual",
+            presentValue: expected[i],
+          });
+        } else {
+          stack.push({
+            kind: "compare",
+            expected: expected[i],
+            actual: actual[i],
+            path: itemPath,
+            depth: depth + 1,
+          });
+        }
+      }
+      continue;
     }
-  }
 
-  if (isPlainObject(expected) && isPlainObject(actual)) {
-    expectedAncestors.set(expected, depth);
-    actualAncestors.set(actual, depth);
-    try {
-      const diffs: DriftDiffItem[] = [];
-      const keys = Array.from(
-        new Set([...Object.keys(expected), ...Object.keys(actual)])
-      ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      for (const key of keys) {
-        const nextPath = path ? `${path}.${key}` : key;
+    if (bothPlain) {
+      expectedAncestors.set(expected, depth);
+      actualAncestors.set(actual, depth);
+      stack.push({ kind: "leave", expObj: expected, actObj: actual });
+      const keySet = new Set<string>(Object.keys(expected));
+      for (const k of Object.keys(actual)) {
+        keySet.add(k);
+      }
+      const keys = Array.from(keySet).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const activeEntries: Array<{
+        key: string;
+        expHas: boolean;
+        actHas: boolean;
+      }> = [];
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
         const expHas =
           Object.prototype.hasOwnProperty.call(expected, key) &&
           expected[key] !== undefined &&
@@ -1154,33 +1409,57 @@ function compareDiffValues(
           actual[key] !== undefined &&
           typeof actual[key] !== "function" &&
           typeof actual[key] !== "symbol";
-        if (!expHas && !actHas) continue;
-        if (!expHas) {
-          diffs.push({ path: nextPath, expected: undefined, actual: sanitizeDiffValue(actual[key], actualAncestors) });
-        } else if (!actHas) {
-          diffs.push({ path: nextPath, expected: sanitizeDiffValue(expected[key], expectedAncestors), actual: undefined });
-        } else {
-          diffs.push(
-            ...compareDiffValues(expected[key], actual[key], nextPath, expectedAncestors, actualAncestors, depth + 1)
-          );
+        if (expHas || actHas) {
+          activeEntries.push({ key, expHas, actHas });
         }
       }
-      return diffs;
-    } finally {
-      expectedAncestors.delete(expected);
-      actualAncestors.delete(actual);
+      const limit = Math.min(activeEntries.length, remaining + 1);
+      for (let i = limit - 1; i >= 0; i -= 1) {
+        const { key, expHas, actHas } = activeEntries[i]!;
+        const nextPath = path ? `${path}.${key}` : key;
+        if (!expHas) {
+          stack.push({
+            kind: "missing",
+            path: nextPath,
+            missingSide: "expected",
+            presentValue: actual[key],
+          });
+        } else if (!actHas) {
+          stack.push({
+            kind: "missing",
+            path: nextPath,
+            missingSide: "actual",
+            presentValue: expected[key],
+          });
+        } else {
+          stack.push({
+            kind: "compare",
+            expected: expected[key],
+            actual: actual[key],
+            path: nextPath,
+            depth: depth + 1,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (serializeCanonical(expected, resolved) === serializeCanonical(actual, resolved)) {
+      continue;
+    }
+
+    if (
+      !pushDiff({
+        path: path || "<root>",
+        expected: sanitizeDiffValue(expected, expectedAncestors, resolved),
+        actual: sanitizeDiffValue(actual, actualAncestors, resolved),
+      })
+    ) {
+      break;
     }
   }
 
-  if (canonicalJson(expected) === canonicalJson(actual)) {
-    return [];
-  }
-
-  return [{
-    path: path || "<root>",
-    expected: sanitizeDiffValue(expected, expectedAncestors),
-    actual: sanitizeDiffValue(actual, actualAncestors),
-  }];
+  return diffs;
 }
 
 function buildComparableEnvelope(interaction: CassetteInteractionV1): Record<string, unknown> {
