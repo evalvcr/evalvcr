@@ -44,7 +44,7 @@ const sampleReportAbs = join(
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix = "evalvcr-mcp-matrix-"): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   tempDirs.push(dir);
   return dir;
 }

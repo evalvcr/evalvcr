@@ -2637,12 +2637,15 @@ _LLM_JUDGE_CACHE_SCHEMA_VERSION = "evalvcr.llm-judge-cache.v1"
 
 
 def _is_valid_unit_score(value: Any) -> bool:
-    return (
-        not isinstance(value, bool)
-        and isinstance(value, (int, float))
-        and math.isfinite(float(value))
-        and 0.0 <= float(value) <= 1.0
-    )
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, int):
+        return 0 <= value <= 1
+    try:
+        fval = float(value)
+    except OverflowError:
+        return False
+    return math.isfinite(fval) and 0.0 <= fval <= 1.0
 
 
 def _load_disk_judge_entries(cache_file: Path) -> dict[str, dict[str, Any]]:
@@ -2667,6 +2670,14 @@ def _load_disk_judge_entries(cache_file: Path) -> dict[str, dict[str, Any]]:
             clean_entry: dict[str, Any] = {"score": float(entry["score"])}
             if isinstance(entry.get("reason"), str):
                 clean_entry["reason"] = entry["reason"]
+            if isinstance(entry.get("passed"), bool):
+                clean_entry["passed"] = entry["passed"]
+            if isinstance(entry.get("required"), bool):
+                clean_entry["required"] = entry["required"]
+            if isinstance(entry.get("findings"), list):
+                clean_entry["findings"] = entry["findings"]
+            if isinstance(entry.get("metadata"), dict):
+                clean_entry["metadata"] = entry["metadata"]
             valid_entries[k] = clean_entry
     return valid_entries
 
@@ -2715,8 +2726,15 @@ def llm_judge(
     mem_cache: dict[str, dict[str, Any]] = cache if cache is not None else {}
     disk_path = Path(cache_path) if cache_path is not None else None
 
-    def _build_cache_key(ctx: ScorerInput) -> str:
-        payload_dict: dict[str, Any] = {
+    def _build_cache_key(ctx: ScorerInput) -> tuple[str, bool]:
+        raw_dict: dict[str, Any] = {
+            "model": model,
+            "rubric": rubric,
+            "input": ctx.input,
+            "output": ctx.output,
+            "expected": ctx.expected,
+        }
+        scrubbed_dict: dict[str, Any] = {
             "model": model,
             "rubric": rubric,
             "input": scrub_value(ctx.input),
@@ -2724,8 +2742,13 @@ def llm_judge(
             "expected": scrub_value(ctx.expected),
         }
         if ctx.traces:
-            payload_dict["traces"] = scrub_value(ctx.traces)
-        return hashlib.sha256(canonical_json(payload_dict).encode("utf-8")).hexdigest()
+            raw_dict["traces"] = ctx.traces
+            scrubbed_dict["traces"] = scrub_value(ctx.traces)
+        raw_canon = canonical_json(raw_dict)
+        scrubbed_canon = canonical_json(scrubbed_dict)
+        altered = raw_canon != scrubbed_canon
+        key_src = raw_canon if altered else scrubbed_canon
+        return hashlib.sha256(key_src.encode("utf-8")).hexdigest(), altered
 
     def _score_from_decision(
         decision: dict[str, Any],
@@ -2734,27 +2757,36 @@ def llm_judge(
         cache_key: str,
     ) -> dict[str, Any]:
         score_val = float(decision["score"])
-        meta: dict[str, Any] = {
-            "score": score_val,
-            "cached": cached,
-            "cacheKey": cache_key,
-        }
+        meta: dict[str, Any] = dict(decision.get("metadata") or {})
+        meta["score"] = score_val
+        meta["cached"] = cached
+        meta["cacheKey"] = cache_key
         if "reason" in decision and decision["reason"] is not None:
             meta["reason"] = decision["reason"]
-        return {
+        passed_val = (
+            decision["passed"]
+            if isinstance(decision.get("passed"), bool)
+            else score_val >= threshold
+        )
+        res: dict[str, Any] = {
             "name": name,
             "score": score_val,
-            "passed": score_val >= threshold,
+            "passed": passed_val,
             "metadata": meta,
         }
+        if "required" in decision and isinstance(decision["required"], bool):
+            res["required"] = decision["required"]
+        if isinstance(decision.get("findings"), list):
+            res["findings"] = list(decision["findings"])
+        return res
 
     def _score(ctx: ScorerInput) -> dict[str, Any]:
-        cache_key = _build_cache_key(ctx)
+        cache_key, altered = _build_cache_key(ctx)
         cached_entry = mem_cache.get(cache_key)
         if cached_entry is not None and _is_valid_unit_score(cached_entry.get("score")):
             return _score_from_decision(cached_entry, cached=True, cache_key=cache_key)
 
-        if disk_path is not None:
+        if disk_path is not None and not altered:
             disk_entry = _read_disk_judge_entry(disk_path, cache_key)
             if disk_entry is not None:
                 mem_cache[cache_key] = dict(disk_entry)
@@ -2780,7 +2812,7 @@ def llm_judge(
                     if not isinstance(raw_score, bool)
                     and isinstance(raw_score, (int, float))
                     and math.isfinite(float(raw_score))
-                    else str(raw_score)
+                    else scrub_text(str(raw_score))
                 ),
                 "cached": False,
                 "cacheKey": cache_key,
@@ -2808,11 +2840,17 @@ def llm_judge(
             normalized["metadata"] = extra_meta
             if "passed" not in raw or raw["passed"] is None:
                 normalized["passed"] = score_val >= threshold
+            decision["passed"] = bool(normalized["passed"])
+            if "required" in normalized and isinstance(normalized["required"], bool):
+                decision["required"] = normalized["required"]
+            if isinstance(normalized.get("findings"), list):
+                decision["findings"] = list(normalized["findings"])
+            decision["metadata"] = dict(extra_meta)
         else:
             normalized = _score_from_decision(decision, cached=False, cache_key=cache_key)
 
         mem_cache[cache_key] = dict(decision)
-        if disk_path is not None:
+        if disk_path is not None and not altered:
             _write_disk_judge_entry(disk_path, cache_key, decision)
         return normalized
 

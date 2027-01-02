@@ -115,21 +115,24 @@ describe("playground scrubber parity with core", () => {
       `email ${REDACTED_PII}.`
     );
 
-    // Adversarial repeated @ signs must complete in linear time
+    // Adversarial repeated @ signs must complete in linear time (10x growth: linear ~10x vs quadratic ~100x)
     scrubText("a@".repeat(100));
-    const halfInput = "a@".repeat(10_000);
-    const tNStart = performance.now();
-    const halfRes = scrubText(halfInput);
-    const tN = performance.now() - tNStart;
-    expect(halfRes).toBe(halfInput);
-
+    const smallInput = "a@".repeat(2_000);
     const pathological = "a@".repeat(20_000);
-    const t2NStart = performance.now();
-    const res = scrubText(pathological);
-    const t2N = performance.now() - t2NStart;
-    expect(res).toBe(pathological);
-    expect(t2N).toBeLessThan(1500);
-    expect(t2N / Math.max(tN, 1)).toBeLessThan(6);
+    const measureMedian = (input: string): number => {
+      const times: number[] = [];
+      for (let i = 0; i < 3; i += 1) {
+        const start = performance.now();
+        expect(scrubText(input)).toBe(input);
+        times.push(performance.now() - start);
+      }
+      times.sort((a, b) => a - b);
+      return times[1]!;
+    };
+    const tSmall = measureMedian(smallInput);
+    const tLarge = measureMedian(pathological);
+    expect(tLarge).toBeLessThan(1500);
+    expect(tLarge / Math.max(tSmall, 0.5)).toBeLessThan(35);
   });
 
   it("runs bounded multi-pass scrubbing and is idempotent across repeated invocations", () => {

@@ -1538,4 +1538,33 @@ test("action.yml profile input forwards --profile strictly and preserves v0.7.0 
   assert.equal(invalidRun.result.status, 2);
   assert.match(invalidRun.result.stderr, /invalid profile/i);
   assert.equal(invalidRun.recordedArgs, null);
+
+  // When no local workspace/installed CLI exists and evalvcr-version < 0.8.0, profile fails closed with exit 2
+  const fallbackDir = mkdtempSync(join(tmpdir(), "evalvcr-profile-fallback-"));
+  t.after(() => rmSync(fallbackDir, { recursive: true, force: true }));
+  const fallbackEnv = { ...process.env };
+  for (const k of Object.keys(fallbackEnv)) {
+    if (k.startsWith("INPUT_")) delete fallbackEnv[k];
+  }
+  const oldVerWithProfile = spawnSync(bashBin, ["-c", script], {
+    cwd: fallbackDir,
+    encoding: "utf8",
+    env: {
+      ...fallbackEnv,
+      INPUT_VERIFY_CASSETTES: "false",
+      INPUT_REPORT_FILE: "",
+      INPUT_CASSETTE_DIR: "cassettes",
+      INPUT_PATHS: "evals",
+      INPUT_THRESHOLD: "",
+      INPUT_MODE: "strict",
+      INPUT_PROFILE: "strict",
+      INPUT_EVALVCR_VERSION: "0.7.0",
+      STORAGE_DIR: "storage",
+      REPORT_JSON: join(fallbackDir, "rep.json"),
+      GITHUB_OUTPUT: join(fallbackDir, "out.txt"),
+      TOOL_DIR: join(fallbackDir, "tool"),
+    },
+  });
+  assert.equal(oldVerWithProfile.status, 2);
+  assert.match(oldVerWithProfile.stderr, /requires evalvcr >= 0\.8\.0/i);
 });

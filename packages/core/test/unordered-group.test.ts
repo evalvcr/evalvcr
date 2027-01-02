@@ -202,34 +202,38 @@ describe("VCREngine.withUnorderedGroup (EV-20)", () => {
       }
     );
 
-    // 1. Missing call with explicit size
-    await expect(
-      withVCR(
-        { name: "strict-checks", cassetteDir: dir, mode: "strict" },
-        async (vcr) => {
-          await vcr.withUnorderedGroup(
+    // 1. Missing call with explicit size (assert rejection on withUnorderedGroup itself)
+    await withVCR(
+      { name: "strict-checks", cassetteDir: dir, mode: "strict" },
+      async (vcr) => {
+        await expect(
+          vcr.withUnorderedGroup(
             async () => {
               await callTool(vcr, "b");
               await callTool(vcr, "a");
             },
             { size: 3 }
-          );
-        }
-      )
-    ).rejects.toThrow(CassetteDriftError);
+          )
+        ).rejects.toThrow(CassetteDriftError);
+      }
+    ).catch((err) => {
+      expect(err).toBeInstanceOf(CassetteDriftError);
+    });
 
     // 2. Non-contiguous consumption (matched index 1 and 2, skipped index 0)
-    await expect(
-      withVCR(
-        { name: "strict-checks", cassetteDir: dir, mode: "strict" },
-        async (vcr) => {
-          await vcr.withUnorderedGroup(async () => {
+    await withVCR(
+      { name: "strict-checks", cassetteDir: dir, mode: "strict" },
+      async (vcr) => {
+        await expect(
+          vcr.withUnorderedGroup(async () => {
             await callTool(vcr, "b");
             await callTool(vcr, "c");
-          });
-        }
-      )
-    ).rejects.toThrow(CassetteDriftError);
+          })
+        ).rejects.toThrow(CassetteDriftError);
+      }
+    ).catch((err) => {
+      expect(err).toBeInstanceOf(CassetteDriftError);
+    });
 
     // 3. Extra call exceeding window size
     await expect(

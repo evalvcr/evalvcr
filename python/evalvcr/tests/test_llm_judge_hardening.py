@@ -197,6 +197,59 @@ class TestLlmJudgeHardening(unittest.TestCase):
                 0.75,
             )
 
+    def test_oversized_int_disk_entry_scrubbed_raw_score_and_explicit_gate_preservation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_file = Path(tmp) / "judge-cache.json"
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": "evalvcr.llm-judge-cache.v1",
+                        "entries": {"huge": {"score": 10**400}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            secret = "Bearer " + "ghp_ExampleSecretToken1234567890abcdef"
+            bad_scorer = llm_judge(lambda _ctx: {"score": secret}, cache_path=cache_file)
+            bad_res = bad_scorer.score(ScorerInput(input="q", output="a"))
+            self.assertEqual(bad_res["metadata"]["error"], "invalid-score-range")
+            self.assertNotIn("ghp_ExampleSecretToken", str(bad_res["metadata"]["rawScore"]))
+
+            # Preserves explicit passed=False and required=True across cache hits
+            gate_calls = 0
+
+            def _gate_judge(_ctx: ScorerInput) -> dict[str, Any]:
+                nonlocal gate_calls
+                gate_calls += 1
+                return {"score": 0.9, "passed": False, "required": True}
+
+            gate_scorer = llm_judge(_gate_judge, threshold=0.5, cache_path=cache_file)
+            g1 = gate_scorer.score(ScorerInput(input="gate-q", output="gate-a"))
+            g2 = gate_scorer.score(ScorerInput(input="gate-q", output="gate-a"))
+            self.assertEqual(gate_calls, 1)
+            self.assertIs(g1["passed"], False)
+            self.assertIs(g1.get("required"), True)
+            self.assertIs(g2["passed"], False)
+            self.assertIs(g2.get("required"), True)
+            self.assertIs(g2["metadata"]["cached"], True)
+
+            # Distinct sensitive values must not collide in memory or leak onto disk cache
+            pii_calls = 0
+
+            def _eq_judge(ctx: ScorerInput) -> float:
+                nonlocal pii_calls
+                pii_calls += 1
+                return 1.0 if ctx.output == ctx.expected else 0.0
+
+            pii_scorer = llm_judge(_eq_judge, cache_path=cache_file)
+            p1 = pii_scorer.score(ScorerInput(input="q", output="alice@example.com", expected="alice@example.com"))
+            p2 = pii_scorer.score(ScorerInput(input="q", output="bob@example.com", expected="alice@example.com"))
+            self.assertEqual(pii_calls, 2)
+            self.assertEqual((p1["score"], p2["score"]), (1.0, 0.0))
+            disk_text = cache_file.read_text(encoding="utf-8")
+            self.assertNotIn("alice@example.com", disk_text)
+            self.assertNotIn("bob@example.com", disk_text)
+
 
 if __name__ == "__main__":
     unittest.main()

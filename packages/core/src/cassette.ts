@@ -1141,11 +1141,41 @@ export class VCREngine implements VCRController {
     this.unorderedGroupActive = true;
     this.activeUnorderedGroup = group;
     let result!: T;
+    let bodySucceeded = false;
     try {
       result = await fn();
+      bodySucceeded = true;
     } finally {
       this.activeUnorderedGroup = null;
       this.unorderedGroupActive = false;
+      if (!bodySucceeded && group.consumed > 0) {
+        let contiguous = groupStart;
+        while (
+          contiguous < groupEnd &&
+          this.consumedIndices.has(contiguous)
+        ) {
+          contiguous += 1;
+        }
+        this.cursor = contiguous;
+        const partialNonContiguous =
+          group.maxIndex >= contiguous ||
+          contiguous - groupStart !== group.consumed ||
+          (expectedSize !== undefined && group.consumed > expectedSize);
+        if (partialNonContiguous && !this.firstStrictDrift) {
+          this.firstStrictDrift = new CassetteDriftError({
+            cassetteName: this.name,
+            seq: groupStart,
+            diffs: [
+              {
+                path: `unorderedGroup[${groupStart}].partial`,
+                expected: groupStart + group.consumed - 1,
+                actual: group.maxIndex,
+              },
+            ],
+            message: `Cassette strict drift in "${this.name}" at seq=${groupStart}: unordered group failed after non-contiguous consumption (consumed=${group.consumed}, maxIndex=${group.maxIndex})`,
+          });
+        }
+      }
     }
 
     const missingIndices: number[] = [];

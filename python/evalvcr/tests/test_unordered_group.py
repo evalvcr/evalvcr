@@ -221,7 +221,13 @@ class TestUnorderedGroup(unittest.TestCase):
                 "fault-group",
                 cassette_dir=cdir,
                 mode="strict",
-                faults=[rate_limit_fault({"targetIncludes": "/second"}, rule_id="rl-second")],
+                faults=[
+                    rate_limit_fault(
+                        {"targetIncludes": "/second"},
+                        rule_id="rl-second",
+                        consume_interaction=True,
+                    )
+                ],
             ) as vcr:
                 with vcr.unordered_group(size=2):
                     r2 = vcr.interact("http.fetch", "http", _http_req("second"), lambda: {})
@@ -233,6 +239,25 @@ class TestUnorderedGroup(unittest.TestCase):
                     vcr.verify_complete()
                 r3 = vcr.interact("http.fetch", "http", _http_req("third"), lambda: {})
                 self.assertEqual(r3["response"]["body"]["label"], "third")
+                vcr.verify_complete()
+
+            # Default consume_interaction=False preserves the slot so retry inside the group succeeds
+            with CassetteVCR(
+                "fault-group",
+                cassette_dir=cdir,
+                mode="strict",
+                faults=[rate_limit_fault({"targetIncludes": "/second"}, rule_id="rl-retry")],
+            ) as vcr:
+                with vcr.unordered_group(size=2):
+                    r2_fault = vcr.interact("http.fetch", "http", _http_req("second"), lambda: {})
+                    r2_retry = vcr.interact("http.fetch", "http", _http_req("second"), lambda: {})
+                    r1_ok = vcr.interact("http.fetch", "http", _http_req("first"), lambda: {})
+                self.assertEqual(r2_fault["response"]["status"], 429)
+                self.assertEqual(r2_retry["response"]["status"], 200)
+                self.assertEqual(r2_retry["response"]["body"]["label"], "second")
+                self.assertEqual(r1_ok["response"]["body"]["label"], "first")
+                r3_ok = vcr.interact("http.fetch", "http", _http_req("third"), lambda: {})
+                self.assertEqual(r3_ok["response"]["body"]["label"], "third")
                 vcr.verify_complete()
 
 

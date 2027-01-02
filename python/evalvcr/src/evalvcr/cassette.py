@@ -2047,6 +2047,39 @@ class CassetteVCR:
                         )
                     else:
                         self._cursor = group_start + consumed
+                elif not succeeded and self.mode == "strict":
+                    consumed = int(group_state["consumed"])
+                    if consumed > 0:
+                        max_index = int(group_state["max_index"])
+                        expected_size = group_state["expected_size"]
+                        contiguous = group_start
+                        while contiguous < group_end and contiguous in self._consumed_indices:
+                            contiguous += 1
+                        self._cursor = contiguous
+                        partial_bad = (
+                            max_index >= contiguous
+                            or (contiguous - group_start) != consumed
+                            or (expected_size is not None and consumed > int(expected_size))
+                        )
+                        if partial_bad and self._first_strict_drift is None:
+                            self._record_strict_drift(
+                                CassetteDriftError(
+                                    cassette_name=self.name,
+                                    seq=group_start,
+                                    diffs=[
+                                        {
+                                            "path": f"unorderedGroup[{group_start}..{group_end}).partial",
+                                            "expected": group_start + consumed - 1,
+                                            "actual": max_index,
+                                        }
+                                    ],
+                                    message=(
+                                        f'Cassette strict drift in "{self.name}" at unordered_group '
+                                        f"starting at seq={group_start}: non-contiguous partial consumption "
+                                        f"(consumed={consumed}, max_index={max_index})"
+                                    ),
+                                )
+                            )
             if drift_err is not None:
                 raise drift_err
 
@@ -2146,6 +2179,15 @@ class CassetteVCR:
             recorded_item=recorded_item,
             strict=True,
         )
+        if timeout_outcome is not None or fault_resp is not None:
+            if matched_index not in self._fault_consumed_indices:
+                self._consumed_indices.discard(matched_index)
+                group["consumed"] = max(0, int(group["consumed"]) - 1)
+                max_idx = group_start - 1
+                for i in range(group_start, group_end):
+                    if i in self._consumed_indices:
+                        max_idx = i
+                group["max_index"] = max_idx
         if timeout_outcome is not None:
             return None, timeout_outcome
         if fault_resp is not None:

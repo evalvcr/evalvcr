@@ -236,11 +236,17 @@ describe("scrubber adversarial hardening", () => {
   });
 
   it("stays strictly linear O(N) on adversarial ReDoS payloads", () => {
-    const makePayloads = (scale: number) => ({
-      dbAttack: "postgres://a:".repeat(4000 * scale) + "!",
-      emailDots: "a.".repeat(4000 * scale) + "!",
-      emailAt: "a.".repeat(2000 * scale) + "@" + "a.".repeat(2000 * scale) + "1",
-      orphanPems: `${["-----BEGIN", "PRIVATE KEY-----"].join(" ")} `.repeat(750 * scale),
+    const makePayloads = (countScale: number) => ({
+      dbAttack: "postgres://a:".repeat(Math.round(8000 * countScale)) + "!",
+      emailDots: "a.".repeat(Math.round(8000 * countScale)) + "!",
+      emailAt:
+        "a.".repeat(Math.round(4000 * countScale)) +
+        "@" +
+        "a.".repeat(Math.round(4000 * countScale)) +
+        "1",
+      orphanPems: `${["-----BEGIN", "PRIVATE KEY-----"].join(" ")} `.repeat(
+        Math.round(1500 * countScale)
+      ),
     });
 
     const runBatch = (p: ReturnType<typeof makePayloads>): number => {
@@ -252,16 +258,22 @@ describe("scrubber adversarial hardening", () => {
       return performance.now() - start;
     };
 
-    const half = makePayloads(1);
-    const full = makePayloads(2);
+    const medianMs = (p: ReturnType<typeof makePayloads>): number => {
+      const times = [runBatch(p), runBatch(p), runBatch(p)].sort((a, b) => a - b);
+      return times[1]!;
+    };
+
+    const small = makePayloads(0.1);
+    const full = makePayloads(1);
 
     // Warm up JIT/regex compilation before timing
-    runBatch(half);
+    runBatch(small);
 
-    const tN = runBatch(half);
-    const t2N = runBatch(full);
-    expect(t2N).toBeLessThan(2000);
-    expect(t2N / Math.max(tN, 1)).toBeLessThan(6);
+    const tSmall = medianMs(small);
+    const tFull = medianMs(full);
+    expect(tFull).toBeLessThan(2000);
+    // 10x input growth: linear ~10x vs quadratic ~100x
+    expect(tFull / Math.max(tSmall, 0.5)).toBeLessThan(35);
   });
 });
 

@@ -45,15 +45,42 @@ Performs an end-to-end release artifact check in an isolated temporary directory
 const parseArgs = (argv) =>
   parseJsonHelpFlags(argv, HELP, "evalvcr verify:artifacts");
 
+function resolveNodeCliBin(cmd) {
+  if (cmd === "pnpm" && process.env.npm_execpath && existsSync(process.env.npm_execpath)) {
+    return { bin: process.execPath, prefixArgs: [process.env.npm_execpath] };
+  }
+  const nodeDir = dirname(process.execPath);
+  const candidates =
+    cmd === "npm"
+      ? [
+          join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
+          join(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+        ]
+      : [
+          join(nodeDir, "node_modules", "pnpm", "bin", "pnpm.cjs"),
+          join(nodeDir, "node_modules", "corepack", "dist", "pnpm.js"),
+        ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return { bin: process.execPath, prefixArgs: [candidate] };
+    }
+  }
+  return { bin: cmd, prefixArgs: [] };
+}
+
 function runCommand(cmd, args, options = {}) {
-  const isWin = process.platform === "win32";
-  const wrapCmd = isWin && (cmd === "pnpm" || cmd === "npm");
-  const bin = wrapCmd ? "cmd.exe" : cmd;
-  const fullArgs = wrapCmd ? ["/d", "/s", "/c", cmd, ...args] : args;
+  let bin = cmd;
+  let fullArgs = args;
+  if (process.platform === "win32" && (cmd === "pnpm" || cmd === "npm")) {
+    const resolved = resolveNodeCliBin(cmd);
+    bin = resolved.bin;
+    fullArgs = [...resolved.prefixArgs, ...args];
+  }
   const res = spawnSync(bin, fullArgs, {
     cwd: options.cwd ?? repoRoot,
     env: options.env ?? process.env,
     encoding: "utf8",
+    shell: false,
   });
   if (res.error) {
     throw res.error;

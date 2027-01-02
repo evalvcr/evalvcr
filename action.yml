@@ -179,6 +179,10 @@ runs:
               echo "evalvcr action: invalid evalvcr-version '$INPUT_EVALVCR_VERSION' (expected semver)" >&2
               exit 2
             fi
+            if [ -n "$INPUT_PROFILE" ] && node -e "const v=(process.argv[1]||'').split('-')[0].split('.').map(Number); process.exit((v[0]===0 && v[1]<8)?0:1)" "$INPUT_EVALVCR_VERSION"; then
+              echo "evalvcr action: profile input requires evalvcr >= 0.8.0 or a local profile-capable CLI (got evalvcr-version '$INPUT_EVALVCR_VERSION')" >&2
+              exit 2
+            fi
             mkdir -p "$TOOL_DIR"
             npm --prefix "$TOOL_DIR" install --ignore-scripts --no-audit --no-fund --loglevel=error "evalvcr@${INPUT_EVALVCR_VERSION}" "@evalvcr/scorers@${INPUT_EVALVCR_VERSION}"
             CLI_CMD=(node "$TOOL_DIR/node_modules/evalvcr/dist/cli.js")
