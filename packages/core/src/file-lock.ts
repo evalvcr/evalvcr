@@ -3,7 +3,7 @@
 // packages/core/src/file-lock.ts
 // language: TypeScript | runtime: Node >= 20 (ESM) | cross-process advisory file locks & fsync atomic writes
 
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -227,7 +227,7 @@ export async function withFileLock<T>(
         );
       }
 
-      const jitter = Math.floor(Math.random() * 10);
+      const jitter = randomInt(0, 10);
       const remaining = Math.max(1, deadline - Date.now());
       await sleep(Math.min(remaining, retryDelay + jitter));
       retryDelay = Math.min(

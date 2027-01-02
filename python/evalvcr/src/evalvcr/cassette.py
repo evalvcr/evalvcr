@@ -15,7 +15,7 @@ import json
 import math
 import os
 import platform
-import random
+import secrets
 import re
 import tempfile
 import time
@@ -239,7 +239,7 @@ def _file_lock(
             raise TimeoutError(
                 f'Timed out after {timeout_s:.1f}s waiting for cassette lock "{scrub_text(str(lock_path))}"'
             ) from None
-        time.sleep(delay_s * (0.5 + random.random() * 0.5))
+        time.sleep(delay_s * (0.5 + secrets.randbelow(500) / 1000.0))
         delay_s = min(0.1, delay_s * 1.5)
 
     try:
