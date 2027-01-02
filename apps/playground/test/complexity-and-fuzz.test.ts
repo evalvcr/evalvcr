@@ -266,7 +266,8 @@ describe("EV-28: Playground DOM XSS/fuzz hardening and vercel.json CSP audit", (
         const lowerName = attr.name.toLowerCase();
         expect(lowerName.startsWith("on"), `unexpected inline handler ${attr.name}`).toBe(false);
         if (lowerName === "href" || lowerName === "src" || lowerName === "action") {
-          expect(attr.value.trim().toLowerCase().startsWith("javascript:")).toBe(false);
+          const val = attr.value.trim().toLowerCase();
+          expect(val.startsWith("javascript:") || val.startsWith("data:") || val.startsWith("vbscript:")).toBe(false);
         }
       }
     }
