@@ -27,6 +27,9 @@ from evalvcr.cassette import (
     with_vcr,
 )
 from evalvcr.interceptors import (
+    DEFAULT_MAX_CAPTURE_BYTES,
+    DEFAULT_MAX_HTTP_RESPONSE_BYTES,
+    DEFAULT_MAX_STREAM_CHUNKS,
     AsyncVCRHttpClient,
     AsyncVCRHttpResponse,
     AsyncVCRStreamContext,
@@ -307,6 +310,9 @@ __all__ = [
     "llm_judge",
     "path_traversal_guard",
     "mcp_tool_poisoning_guard",
+    "DEFAULT_MAX_STREAM_CHUNKS",
+    "DEFAULT_MAX_CAPTURE_BYTES",
+    "DEFAULT_MAX_HTTP_RESPONSE_BYTES",
     "AsyncVCRHttpClient",
     "AsyncVCRHttpResponse",
     "AsyncVCRStreamContext",

@@ -165,7 +165,13 @@ describe("wave5 hardening", () => {
           },
           vcr
         );
-        await openai.responses!.create({ model: "gpt", input: "x", stream: true });
+        for await (const _chunk of (await openai.responses!.create({
+          model: "gpt",
+          input: "x",
+          stream: true,
+        })) as AsyncIterable<unknown>) {
+          // consume stream to completion under EV-09 lazy stream-through
+        }
       });
       expect(recordedInteraction(dir, "w5-stream-tools").response.sdk.toolCalls).toEqual([
         { id: "call_1", name: "search", args: { q: "a" } },

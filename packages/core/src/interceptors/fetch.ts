@@ -12,6 +12,96 @@ import { scrubText } from "../scrub.js";
 import type { CassetteInteractionV1, VCRController } from "../types.js";
 import { createTruncatedReadableStream } from "./stream-utils.js";
 
+export const DEFAULT_MAX_FETCH_RESPONSE_BYTES = 10 * 1024 * 1024;
+
+export interface CreateVCRFetchOptions {
+  maxResponseBytes?: number;
+  allowBinaryCapture?: boolean;
+}
+
+function resolveMaxResponseBytes(value: number | undefined): number {
+  if (value === undefined) {
+    return DEFAULT_MAX_FETCH_RESPONSE_BYTES;
+  }
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    !Number.isSafeInteger(value) ||
+    value <= 0
+  ) {
+    throw new RangeError(
+      "createVCRFetch: maxResponseBytes must be a positive finite safe integer"
+    );
+  }
+  return value;
+}
+
+function parseContentLength(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  return Number(trimmed);
+}
+
+async function readBoundedResponseBuffer(
+  resp: Response,
+  maxResponseBytes: number,
+  method: string
+): Promise<Buffer> {
+  const isBodyless =
+    method.toUpperCase() === "HEAD" || isNullBodyHttpStatus(resp.status);
+  if (!isBodyless) {
+    const declaredLength = parseContentLength(resp.headers.get("content-length"));
+    if (declaredLength !== undefined && declaredLength > maxResponseBytes) {
+      void resp.body?.cancel().catch(() => {});
+      throw new Error(
+        `evalvcr createVCRFetch: response Content-Length (${declaredLength} bytes) exceeds maxResponseBytes (${maxResponseBytes})`
+      );
+    }
+  }
+  if (resp.body === null) {
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length > maxResponseBytes) {
+      throw new Error(
+        `evalvcr createVCRFetch: response body (${buf.length} bytes) exceeds maxResponseBytes (${maxResponseBytes})`
+      );
+    }
+    return buf;
+  }
+  const reader = resp.body.getReader();
+  const parts: Uint8Array[] = [];
+  let totalBytes = 0;
+  let cancelled = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxResponseBytes) {
+        cancelled = true;
+        void reader.cancel().catch(() => {});
+        throw new Error(
+          `evalvcr createVCRFetch: response body exceeded maxResponseBytes (${maxResponseBytes} bytes)`
+        );
+      }
+      parts.push(value);
+    }
+  } catch (err) {
+    if (!cancelled) {
+      void reader.cancel().catch(() => {});
+    }
+    throw err;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Lock may already be released.
+    }
+  }
+  return parts.length === 0 ? Buffer.alloc(0) : Buffer.concat(parts, totalBytes);
+}
+
 function headersToRecord(
   headers: HeadersInit | undefined
 ): Record<string, string> | undefined {
@@ -226,8 +316,14 @@ function buildTruncatedFetchResponse(
 
 export function createVCRFetch(
   vcr: VCRController,
-  baseFetch: typeof fetch = globalThis.fetch
+  baseFetch: typeof fetch = globalThis.fetch,
+  options: CreateVCRFetchOptions = {}
 ): typeof fetch {
+  const maxResponseBytes = resolveMaxResponseBytes(options.maxResponseBytes);
+  const allowBinaryCapture =
+    options.allowBinaryCapture ??
+    (vcr.getProfile?.() === "strict" ? false : true);
+
   return async (
     input: RequestInfo | URL,
     init?: RequestInit
@@ -287,7 +383,7 @@ export function createVCRFetch(
           if (isHopByHop(k)) return;
           respHeaders[k] = v;
         });
-        const rawBuf = Buffer.from(await resp.arrayBuffer());
+        const rawBuf = await readBoundedResponseBuffer(resp, maxResponseBytes, method);
         const respContentType = getHeaderCaseInsensitive(respHeaders, "content-type");
         const asText = rawBuf.toString("utf8");
         const isValidUtf8 =
@@ -297,6 +393,14 @@ export function createVCRFetch(
           rawBuf.length > 0 &&
           (!isValidUtf8 || isBinaryContentType(respContentType))
         ) {
+          if (!allowBinaryCapture) {
+            const ctLabel = respContentType
+              ? ` (${scrubText(respContentType)})`
+              : "";
+            throw new Error(
+              `evalvcr createVCRFetch: binary response${ctLabel} (${rawBuf.length} bytes) blocked by allowBinaryCapture=false policy (default in strict profile). Pass { allowBinaryCapture: true } only if opaque binary capture is explicitly intended.`
+            );
+          }
           const safeBytes =
             isValidUtf8 && scrubText(asText) !== asText
               ? Buffer.from(scrubText(asText), "utf8")
@@ -307,7 +411,15 @@ export function createVCRFetch(
               headers: respHeaders,
               body: isValidUtf8 ? asText : "",
               sdk: {
-                chunks: [{ encoding: "base64", data: safeBytes.toString("base64") }],
+                chunks: [
+                  {
+                    encoding: "base64",
+                    data: safeBytes.toString("base64"),
+                    opaqueBinary: true,
+                    byteLength: safeBytes.length,
+                    ...(respContentType ? { contentType: respContentType } : {}),
+                  },
+                ],
               },
             },
           };

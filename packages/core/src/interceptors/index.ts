@@ -32,4 +32,14 @@ export {
   type GoogleGenAIModelsLike,
 } from "./gemini.js";
 
-export { createVCRFetch } from "./fetch.js";
+export {
+  createVCRFetch,
+  DEFAULT_MAX_FETCH_RESPONSE_BYTES,
+  type CreateVCRFetchOptions,
+} from "./fetch.js";
+
+export {
+  DEFAULT_MAX_STREAM_CHUNKS,
+  DEFAULT_MAX_CAPTURE_BYTES,
+  type StreamCaptureOptions,
+} from "./stream-utils.js";

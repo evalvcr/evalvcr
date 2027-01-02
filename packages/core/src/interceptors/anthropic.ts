@@ -4,12 +4,15 @@
 // language: TypeScript | runtime: Node >= 20 (ESM) | Anthropic SDK & Claude Agent SDK VCR wrappers
 
 import type {
+  CassetteInteractionRequestV1,
   CassetteInteractionUsageV1,
+  CassetteInteractionV1,
   CassetteToolCall,
   VCRController,
 } from "../types.js";
 import {
   assertNoNonStreamSdkFault,
+  beginRecordingAsyncStream,
   cloneReplayValue,
   collectAsyncChunks,
   getInterceptedOrFailClosed,
@@ -18,7 +21,11 @@ import {
   isAsyncIterable,
   parseToolArgsJson,
   replayAsyncChunks,
+  resolveEffectiveInterceptorMode,
+  resolveStreamCaptureBounds,
   shouldReplayAsSdkStream,
+  type ResolvedStreamCaptureBounds,
+  type StreamCaptureOptions,
 } from "./stream-utils.js";
 
 export interface AnthropicClientLike {
@@ -152,7 +159,7 @@ function extractAnthropicStreamMeta(chunks: ReadonlyArray<unknown>): {
   };
 }
 
-async function collectAnthropicStream(raw: unknown): Promise<{
+function finalizeAnthropicStreamChunks(chunks: unknown[]): {
   response: {
     body: unknown[];
     sdk: {
@@ -163,8 +170,7 @@ async function collectAnthropicStream(raw: unknown): Promise<{
     };
   };
   usage?: CassetteInteractionUsageV1;
-}> {
-  const chunks = await collectAsyncChunks(raw);
+} {
   const meta = extractAnthropicStreamMeta(chunks);
   return {
     response: {
@@ -177,6 +183,82 @@ async function collectAnthropicStream(raw: unknown): Promise<{
       },
     },
     ...(meta.usage ? { usage: meta.usage } : {}),
+  };
+}
+
+async function collectAnthropicStream(
+  raw: unknown,
+  bounds?: ResolvedStreamCaptureBounds
+): Promise<ReturnType<typeof finalizeAnthropicStreamChunks>> {
+  const chunks = await collectAsyncChunks(raw, bounds);
+  return finalizeAnthropicStreamChunks(chunks);
+}
+
+function buildFinalMessageFromInteraction(
+  interaction: CassetteInteractionV1
+): Record<string, unknown> {
+  const recordedBody = interaction.response.body;
+  if (
+    recordedBody &&
+    typeof recordedBody === "object" &&
+    !Array.isArray(recordedBody) &&
+    (recordedBody as { type?: unknown }).type === "message"
+  ) {
+    return cloneReplayValue(recordedBody as Record<string, unknown>);
+  }
+  const usage = interaction.usage;
+  const toolCalls = interaction.response.sdk?.toolCalls ?? [];
+  const content: Array<Record<string, unknown>> = [];
+  if (interaction.response.sdk?.text) {
+    content.push({ type: "text", text: interaction.response.sdk.text });
+  }
+  for (const call of toolCalls) {
+    content.push({
+      type: "tool_use",
+      ...(call.id ? { id: call.id } : {}),
+      name: call.name,
+      input: call.args ?? {},
+    });
+  }
+  if (content.length === 0) {
+    content.push({ type: "text", text: "" });
+  }
+  return {
+    id:
+      recordedBody &&
+      typeof recordedBody === "object" &&
+      !Array.isArray(recordedBody) &&
+      typeof (recordedBody as { id?: unknown }).id === "string"
+        ? (recordedBody as { id: string }).id
+        : "msg_replay",
+    type: "message",
+    role: "assistant",
+    content,
+    stop_reason: interaction.response.sdk?.finishReason ?? "end_turn",
+    usage: {
+      input_tokens: usage?.inputTokens ?? 0,
+      output_tokens: usage?.outputTokens ?? 0,
+    },
+  };
+}
+
+function finalizeClaudeAgentEvents(events: Array<Record<string, unknown>>) {
+  let finalText: string | undefined;
+  for (const ev of events) {
+    if (typeof ev.result === "string") {
+      finalText = ev.result;
+    } else if (ev.type === "text" && typeof ev.text === "string") {
+      finalText = (finalText ?? "") + ev.text;
+    }
+  }
+  return {
+    response: {
+      body: events,
+      sdk: {
+        ...(finalText !== undefined ? { text: finalText } : {}),
+        chunks: events,
+      },
+    },
   };
 }
 
@@ -234,8 +316,10 @@ function extractAnthropicContent(resp: Record<string, unknown>): {
 
 export function wrapAnthropic<T extends AnthropicClientLike>(
   client: T,
-  vcr: VCRController
+  vcr: VCRController,
+  captureOptions?: StreamCaptureOptions
 ): T {
+  const bounds = resolveStreamCaptureBounds(captureOptions);
   const wrappedMessages = new Proxy(client.messages, {
     get(targetObj, prop, receiver) {
       if (prop === "create") {
@@ -247,23 +331,38 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
           const model =
             typeof params.model === "string" ? params.model : "claude";
           const isStream = params.stream === true;
+          const request: CassetteInteractionRequestV1 = {
+            method: "POST",
+            target: "https://api.anthropic.com/v1/messages",
+            body: params,
+            sdk: {
+              adapter: "anthropic",
+              model,
+              operation: isStream ? "messages.create.stream" : "messages.create",
+            },
+          };
+          if (
+            isStream &&
+            vcr.isRecordingMode?.() &&
+            vcr.beginRecordInteraction
+          ) {
+            return beginRecordingAsyncStream({
+              vcr,
+              input: { kind: "llm.chat", provider: "anthropic", request },
+              invoke: () => orig(params, options),
+              finalize: finalizeAnthropicStreamChunks,
+              options: bounds,
+            });
+          }
+
           const interaction = await vcr.interact({
             kind: "llm.chat",
             provider: "anthropic",
-            request: {
-              method: "POST",
-              target: "https://api.anthropic.com/v1/messages",
-              body: params,
-              sdk: {
-                adapter: "anthropic",
-                model,
-                operation: isStream ? "messages.create.stream" : "messages.create",
-              },
-            },
+            request,
             execute: async () => {
               const raw = await orig(params, options);
               if (isStream || isAsyncIterable(raw)) {
-                return collectAnthropicStream(raw);
+                return collectAnthropicStream(raw, bounds);
               }
               const res = (raw ?? {}) as Record<string, unknown>;
               const extracted = extractAnthropicContent(res);
@@ -329,91 +428,162 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
           }
           const model =
             typeof snapshot.model === "string" ? snapshot.model : "claude";
+          const streamRequest: CassetteInteractionRequestV1 = {
+            method: "POST",
+            target: "https://api.anthropic.com/v1/messages",
+            body: { ...forwardParams, stream: true },
+            sdk: {
+              adapter: "anthropic",
+              model,
+              operation: "messages.stream",
+            },
+          };
+
           let pending: ReturnType<VCRController["interact"]> | undefined;
           const ensureInteraction = (): ReturnType<VCRController["interact"]> => {
             pending ??= vcr.interact({
               kind: "llm.chat",
               provider: "anthropic",
-              request: {
-                method: "POST",
-                target: "https://api.anthropic.com/v1/messages",
-                body: { ...forwardParams, stream: true },
-                sdk: {
-                  adapter: "anthropic",
-                  model,
-                  operation: "messages.stream",
-                },
-              },
+              request: streamRequest,
               execute: async () => {
                 const raw = await origStream(forwardParams, options);
-                return collectAnthropicStream(raw);
+                return collectAnthropicStream(raw, bounds);
               },
             });
             return pending;
           };
 
-          return {
-            async *[Symbol.asyncIterator]() {
-              const interaction = await ensureInteraction();
-              const truncErr = getStreamFaultError(interaction);
-              for await (const chunk of replayAsyncChunks<Record<string, unknown>>(
-                getRecordedStreamChunks(interaction),
-                truncErr
-              )) {
-                yield chunk;
+          let liveStarted = false;
+          let activeIterPromise:
+            | Promise<AsyncIterator<Record<string, unknown>>>
+            | undefined;
+          let pullQueue: Promise<unknown> = Promise.resolve();
+          let liveDrainPromise: Promise<CassetteInteractionV1> | undefined;
+          let resolveCommitted!: (ix: CassetteInteractionV1) => void;
+          let rejectCommitted!: (err: unknown) => void;
+          const committedPromise = new Promise<CassetteInteractionV1>(
+            (resolve, reject) => {
+              resolveCommitted = resolve;
+              rejectCommitted = reject;
+            }
+          );
+          committedPromise.catch(() => {});
+
+          const startLiveRecording = (): Promise<
+            AsyncIterable<Record<string, unknown>>
+          > =>
+            beginRecordingAsyncStream<Record<string, unknown>>({
+              vcr,
+              input: {
+                kind: "llm.chat",
+                provider: "anthropic",
+                request: streamRequest,
+              },
+              invoke: () => origStream(forwardParams, options),
+              finalize: finalizeAnthropicStreamChunks,
+              options: bounds,
+              onCommitted: (ix) => resolveCommitted(ix),
+              onAborted: (err) =>
+                rejectCommitted(
+                  err ?? new Error("Anthropic stream aborted before completion")
+                ),
+            });
+
+          const ensureLiveIterator = (): Promise<
+            AsyncIterator<Record<string, unknown>>
+          > => {
+            if (!activeIterPromise) {
+              liveStarted = true;
+              activeIterPromise = startLiveRecording().then((stream) =>
+                stream[Symbol.asyncIterator]()
+              );
+              activeIterPromise.catch(() => {});
+            }
+            return activeIterPromise;
+          };
+
+          const pullNextSerialized = (): Promise<
+            IteratorResult<Record<string, unknown>>
+          > => {
+            const nextOp = pullQueue.then(async () => {
+              const iter = await ensureLiveIterator();
+              return iter.next();
+            });
+            pullQueue = nextOp.then(
+              () => undefined,
+              () => undefined
+            );
+            return nextOp;
+          };
+
+          const drainRemainingLive = (): Promise<CassetteInteractionV1> => {
+            liveDrainPromise ??= (async () => {
+              while (true) {
+                const step = await pullNextSerialized();
+                if (step.done) break;
               }
+              return committedPromise;
+            })();
+            return liveDrainPromise;
+          };
+
+          const resolveLiveOrReplayInteraction = (): Promise<CassetteInteractionV1> => {
+            if (
+              liveStarted ||
+              (vcr.isRecordingMode?.() && vcr.beginRecordInteraction)
+            ) {
+              return drainRemainingLive();
+            }
+            return ensureInteraction();
+          };
+
+          return {
+            [Symbol.asyncIterator](): AsyncIterator<Record<string, unknown>> {
+              if (vcr.isRecordingMode?.() && vcr.beginRecordInteraction) {
+                if (liveStarted) {
+                  throw new Error(
+                    "evalvcr: recording stream can only be iterated once"
+                  );
+                }
+                const iterPromise = ensureLiveIterator();
+                return {
+                  next: () => pullNextSerialized(),
+                  async return(value?: unknown) {
+                    const iter = await iterPromise;
+                    if (typeof iter.return === "function") {
+                      await iter.return(value);
+                    }
+                    return { value: value as undefined, done: true };
+                  },
+                  async throw(err?: unknown) {
+                    const iter = await iterPromise;
+                    if (typeof iter.throw === "function") {
+                      return iter.throw(err);
+                    }
+                    throw err;
+                  },
+                };
+              }
+              return (async function* () {
+                const interaction = await ensureInteraction();
+                const truncErr = getStreamFaultError(interaction);
+                for await (const chunk of replayAsyncChunks<Record<string, unknown>>(
+                  getRecordedStreamChunks(interaction),
+                  truncErr
+                )) {
+                  yield chunk;
+                }
+              })();
             },
             async finalText(): Promise<string> {
-              const interaction = await ensureInteraction();
+              const interaction = await resolveLiveOrReplayInteraction();
               assertNoNonStreamSdkFault(interaction);
               return interaction.response.sdk?.text ?? "";
             },
             async finalMessage(): Promise<Record<string, unknown>> {
-              const interaction = await ensureInteraction();
+              const interaction = await resolveLiveOrReplayInteraction();
               assertNoNonStreamSdkFault(interaction);
-              const recordedBody = interaction.response.body;
-              if (
-                recordedBody &&
-                typeof recordedBody === "object" &&
-                !Array.isArray(recordedBody) &&
-                (recordedBody as { type?: unknown }).type === "message"
-              ) {
-                return cloneReplayValue(recordedBody as Record<string, unknown>);
-              }
-              const usage = interaction.usage;
-              const toolCalls = interaction.response.sdk?.toolCalls ?? [];
-              const content: Array<Record<string, unknown>> = [];
-              if (interaction.response.sdk?.text) {
-                content.push({ type: "text", text: interaction.response.sdk.text });
-              }
-              for (const call of toolCalls) {
-                content.push({
-                  type: "tool_use",
-                  ...(call.id ? { id: call.id } : {}),
-                  name: call.name,
-                  input: call.args ?? {},
-                });
-              }
-              if (content.length === 0) {
-                content.push({ type: "text", text: "" });
-              }
-              return {
-                id:
-                  recordedBody &&
-                  typeof recordedBody === "object" &&
-                  !Array.isArray(recordedBody) &&
-                  typeof (recordedBody as { id?: unknown }).id === "string"
-                    ? (recordedBody as { id: string }).id
-                    : "msg_replay",
-                type: "message",
-                role: "assistant",
-                content,
-                stop_reason: interaction.response.sdk?.finishReason ?? "end_turn",
-                usage: {
-                  input_tokens: usage?.inputTokens ?? 0,
-                  output_tokens: usage?.outputTokens ?? 0,
-                },
-              };
+              return buildFinalMessageFromInteraction(interaction);
             },
           };
         };
@@ -422,7 +592,7 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
         targetObj,
         prop,
         receiver,
-        vcr.mode,
+        resolveEffectiveInterceptorMode(vcr),
         "wrapAnthropic",
         "messages",
         "messages.create()"
@@ -437,7 +607,7 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
         targetObj,
         prop,
         receiver,
-        vcr.mode,
+        resolveEffectiveInterceptorMode(vcr),
         "wrapAnthropic",
         "client",
         "messages.create()"
@@ -448,8 +618,10 @@ export function wrapAnthropic<T extends AnthropicClientLike>(
 
 export function wrapClaudeAgent<T extends ClaudeAgentRunnerLike>(
   runner: T,
-  vcr: VCRController
+  vcr: VCRController,
+  captureOptions?: StreamCaptureOptions
 ): T {
+  const bounds = resolveStreamCaptureBounds(captureOptions);
   return new Proxy(runner, {
     get(targetObj, prop, receiver) {
       if (prop === "query") {
@@ -459,40 +631,50 @@ export function wrapClaudeAgent<T extends ClaudeAgentRunnerLike>(
         ): AsyncIterable<Record<string, unknown>> {
           const model =
             typeof params.model === "string" ? params.model : "claude-agent";
+          const request: CassetteInteractionRequestV1 = {
+            method: "query",
+            target: "claude-agent://query",
+            body: params,
+            sdk: {
+              adapter: "claude-agent",
+              model,
+              operation: "query",
+            },
+          };
+
+          if (vcr.isRecordingMode?.() && vcr.beginRecordInteraction) {
+            const liveStream = await beginRecordingAsyncStream<
+              Record<string, unknown>,
+              Record<string, unknown>
+            >({
+              vcr,
+              input: {
+                kind: "agent.turn",
+                provider: "claude-agent",
+                request,
+              },
+              invoke: () => orig(params),
+              finalize: finalizeClaudeAgentEvents,
+              options: bounds,
+              transformChunk: (rawEv) =>
+                cloneReplayValue((rawEv ?? {}) as Record<string, unknown>),
+            });
+            for await (const ev of liveStream) {
+              yield ev;
+            }
+            return;
+          }
+
           const interaction = await vcr.interact({
             kind: "agent.turn",
             provider: "claude-agent",
-            request: {
-              method: "query",
-              target: "claude-agent://query",
-              body: params,
-              sdk: {
-                adapter: "claude-agent",
-                model,
-                operation: "query",
-              },
-            },
+            request,
             execute: async () => {
-              const events: Array<Record<string, unknown>> = [];
-              let finalText: string | undefined;
-              for await (const rawEv of orig(params)) {
-                const ev = (rawEv ?? {}) as Record<string, unknown>;
-                events.push(ev);
-                if (typeof ev.result === "string") {
-                  finalText = ev.result;
-                } else if (ev.type === "text" && typeof ev.text === "string") {
-                  finalText = (finalText ?? "") + ev.text;
-                }
-              }
-              return {
-                response: {
-                  body: events,
-                  sdk: {
-                    ...(finalText !== undefined ? { text: finalText } : {}),
-                    chunks: events,
-                  },
-                },
-              };
+              const rawChunks = await collectAsyncChunks(orig(params), bounds);
+              const events = rawChunks.map(
+                (rawEv) => (rawEv ?? {}) as Record<string, unknown>
+              );
+              return finalizeClaudeAgentEvents(events);
             },
           });
 
@@ -509,7 +691,7 @@ export function wrapClaudeAgent<T extends ClaudeAgentRunnerLike>(
         targetObj,
         prop,
         receiver,
-        vcr.mode,
+        resolveEffectiveInterceptorMode(vcr),
         "wrapClaudeAgent",
         "runner",
         "query()"

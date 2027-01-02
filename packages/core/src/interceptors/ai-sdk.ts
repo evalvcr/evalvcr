@@ -6,11 +6,18 @@
 import {
   assertNoNonStreamSdkFault,
   cloneReplayValue,
+  createRecordingReadableStream,
   createTruncatedReadableStream,
+  estimateChunkBytes,
+  getInterceptedOrFailClosed,
   getStreamFaultError,
   parseToolArgsJson,
+  resolveEffectiveInterceptorMode,
+  resolveStreamCaptureBounds,
+  type StreamCaptureOptions,
 } from "./stream-utils.js";
 import type {
+  CassetteInteractionResponseV1,
   CassetteInteractionUsageV1,
   CassetteToolCall,
   VCRController,
@@ -156,10 +163,63 @@ function finishReasonOf(value: unknown): string | undefined {
   return undefined;
 }
 
+const AI_SDK_METADATA_PROPS = new Set<string>([
+  "specificationVersion",
+  "provider",
+  "modelId",
+  "defaultObjectGenerationMode",
+  "supportedUrls",
+  "supportsStructuredOutputs",
+  "supportsImageUrls",
+]);
+
+function finalizeStreamResult(
+  restMeta: Record<string, unknown>,
+  chunks: unknown[]
+): {
+  response: CassetteInteractionResponseV1;
+  usage?: CassetteInteractionUsageV1;
+} {
+  let finishReason: string | undefined;
+  let usage: CassetteInteractionUsageV1 | undefined;
+  const textParts: string[] = [];
+  const toolCalls = toolCallsFromChunks(chunks);
+  for (const ch of chunks) {
+    if (typeof ch === "object" && ch !== null) {
+      const rec = ch as Record<string, unknown>;
+      if (rec.type === "text-delta" && typeof rec.textDelta === "string") {
+        textParts.push(rec.textDelta);
+      } else if (rec.type === "text-delta" && typeof rec.delta === "string") {
+        textParts.push(rec.delta);
+      }
+      if (rec.type === "finish") {
+        if (finishReasonOf(rec.finishReason) !== undefined) {
+          finishReason = finishReasonOf(rec.finishReason);
+        }
+        usage = extractUsage(rec);
+      }
+    }
+  }
+  return {
+    response: {
+      body: restMeta,
+      sdk: {
+        ...(textParts.length > 0 ? { text: textParts.join("") } : {}),
+        ...(toolCalls ? { toolCalls } : {}),
+        ...(finishReason !== undefined ? { finishReason } : {}),
+        chunks,
+      },
+    },
+    ...(usage ? { usage } : {}),
+  };
+}
+
 export function wrapAISDKModel<T extends AISDKModelLike>(
   model: T,
-  vcr: VCRController
+  vcr: VCRController,
+  captureOptions?: StreamCaptureOptions
 ): T {
+  const captureBounds = resolveStreamCaptureBounds(captureOptions);
   const provider = model.provider ?? "vercel-ai";
   const modelId = model.modelId ?? "unknown-model";
   const target = `ai-sdk://${provider}/${modelId}`;
@@ -227,73 +287,92 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
         return async (
           options: Record<string, unknown>
         ): Promise<{ stream: ReadableStream<unknown>; [key: string]: unknown }> => {
-          const interaction = await vcr.interact({
-            kind: "llm.chat",
+          const streamRequest = {
+            kind: "llm.chat" as const,
             provider,
             request: {
               method: "doStream",
               target,
               body: recordedRequestBody(options),
               sdk: {
-                adapter: "vercel-ai",
+                adapter: "vercel-ai" as const,
                 model: modelId,
                 operation: "doStream",
               },
             },
+          };
+
+          if (
+            vcr.isRecordingMode?.() &&
+            typeof vcr.beginRecordInteraction === "function"
+          ) {
+            const handle = vcr.beginRecordInteraction(streamRequest);
+            let res: { stream: ReadableStream<unknown>; [key: string]: unknown };
+            try {
+              res = await orig(options);
+            } catch (err) {
+              handle.abort();
+              throw err;
+            }
+            if (!res || !res.stream || typeof res.stream.getReader !== "function") {
+              handle.abort();
+              throw new TypeError(
+                "evalvcr wrapAISDKModel: doStream() did not return a ReadableStream"
+              );
+            }
+            const restMeta: Record<string, unknown> = { ...res };
+            delete restMeta.stream;
+            const stream = createRecordingReadableStream<unknown>({
+              upstream: res.stream,
+              handle,
+              options: captureOptions,
+              finalize: (chunks) => finalizeStreamResult(restMeta, chunks),
+            });
+            return {
+              ...restMeta,
+              stream,
+            };
+          }
+
+          const interaction = await vcr.interact({
+            ...streamRequest,
             execute: async () => {
               const res = await orig(options);
               const chunks: unknown[] = [];
+              let capturedBytes = 0;
               let reader: ReadableStreamDefaultReader<unknown> | undefined;
               try {
                 reader = res.stream.getReader();
                 while (true) {
                   const { done, value } = await reader.read();
                   if (done) break;
-                  chunks.push(value);
+                  const recorded = cloneReplayValue(value);
+                  const chunkBytes = estimateChunkBytes(recorded);
+                  if (chunks.length + 1 > captureBounds.maxStreamChunks) {
+                    void reader.cancel().catch(() => {});
+                    throw new Error(
+                      `evalvcr stream capture exceeded maxStreamChunks (${captureBounds.maxStreamChunks})`
+                    );
+                  }
+                  if (capturedBytes + chunkBytes > captureBounds.maxCaptureBytes) {
+                    void reader.cancel().catch(() => {});
+                    throw new Error(
+                      `evalvcr stream capture exceeded maxCaptureBytes (${captureBounds.maxCaptureBytes})`
+                    );
+                  }
+                  chunks.push(recorded);
+                  capturedBytes += chunkBytes;
                 }
               } finally {
-                reader?.releaseLock();
-              }
-              let finishReason: string | undefined;
-              let usage: CassetteInteractionUsageV1 | undefined;
-              const textParts: string[] = [];
-              const toolCalls = toolCallsFromChunks(chunks);
-              for (const ch of chunks) {
-                if (typeof ch === "object" && ch !== null) {
-                  const rec = ch as Record<string, unknown>;
-                  if (
-                    rec.type === "text-delta" &&
-                    typeof rec.textDelta === "string"
-                  ) {
-                    textParts.push(rec.textDelta);
-                  } else if (
-                    rec.type === "text-delta" &&
-                    typeof rec.delta === "string"
-                  ) {
-                    textParts.push(rec.delta);
-                  }
-                  if (rec.type === "finish") {
-                    if (finishReasonOf(rec.finishReason) !== undefined) {
-                      finishReason = finishReasonOf(rec.finishReason);
-                    }
-                    usage = extractUsage(rec);
-                  }
+                try {
+                  reader?.releaseLock();
+                } catch {
+                  // Lock may already be released.
                 }
               }
-              const restMeta = { ...res };
-              delete (restMeta as { stream?: unknown }).stream;
-              return {
-                response: {
-                  body: restMeta,
-                  sdk: {
-                    ...(textParts.length > 0 ? { text: textParts.join("") } : {}),
-                    ...(toolCalls ? { toolCalls } : {}),
-                    ...(finishReason !== undefined ? { finishReason } : {}),
-                    chunks,
-                  },
-                },
-                ...(usage ? { usage } : {}),
-              };
+              const restMeta: Record<string, unknown> = { ...res };
+              delete restMeta.stream;
+              return finalizeStreamResult(restMeta, chunks);
             },
           });
 
@@ -316,8 +395,21 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
         };
       }
 
-      const value = Reflect.get(targetObj, prop, receiver);
-      return typeof value === "function" ? value.bind(targetObj) : value;
+      if (typeof prop === "string" && AI_SDK_METADATA_PROPS.has(prop)) {
+        const value = Reflect.get(targetObj, prop, targetObj);
+        if (typeof value !== "function") {
+          return value;
+        }
+      }
+      return getInterceptedOrFailClosed(
+        targetObj,
+        prop,
+        receiver,
+        resolveEffectiveInterceptorMode(vcr),
+        "wrapAISDKModel",
+        "model",
+        "doGenerate() or doStream()"
+      );
     },
   });
 }

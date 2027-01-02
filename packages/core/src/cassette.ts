@@ -39,6 +39,7 @@ import type {
   VCRInteractionInput,
   VCRMode,
   VCRProfile,
+  VCRStreamRecordHandle,
   VerifyIntegrityMode,
 } from "./types.js";
 import { EVALVCR_VERSION } from "./version.js";
@@ -991,8 +992,25 @@ export class VCREngine implements VCRController {
     }
   }
 
-  async interact(input: VCRInteractionInput): Promise<CassetteInteractionV1> {
-    const isRecording = this.isRecordingEffectiveMode();
+  isRecordingMode(): boolean {
+    return this.isRecordingEffectiveMode();
+  }
+
+  private prepareInteractionRequest(
+    input: Omit<VCRInteractionInput, "execute">,
+    isRecording: boolean
+  ): {
+    rawReqSnapshot: CassetteInteractionRequestV1;
+    scrubbedReq: {
+      value: CassetteInteractionRequestV1;
+      redactedCount: number;
+      rulesApplied: string[];
+      scrubbedFields: string[];
+    };
+    effectiveReq: CassetteInteractionRequestV1;
+    fpOpts: FingerprintOptions | undefined;
+    fingerprint: string;
+  } {
     const rawReqSnapshot = isRecording
       ? VCREngine.snapshotRequestPreservingTypes(input.request)
       : input.request;
@@ -1026,73 +1044,135 @@ export class VCREngine implements VCRController {
               fpOpts
             )
           : computeFingerprint(input.kind, input.provider, input.request, fpOpts);
+    return {
+      rawReqSnapshot,
+      scrubbedReq,
+      effectiveReq,
+      fpOpts,
+      fingerprint,
+    };
+  }
 
-    if (this.isRecordingEffectiveMode()) {
-      const start = performance.now();
-      const slotIndex = this.captured.length;
-      this.captured.push(undefined as unknown as CassetteInteractionV1);
+  private createRecordSlotHandle(
+    input: Omit<VCRInteractionInput, "execute">,
+    prepared: {
+      rawReqSnapshot: CassetteInteractionRequestV1;
+      scrubbedReq: {
+        value: CassetteInteractionRequestV1;
+        redactedCount: number;
+        rulesApplied: string[];
+        scrubbedFields: string[];
+      };
+      effectiveReq: CassetteInteractionRequestV1;
+      fingerprint: string;
+    }
+  ): VCRStreamRecordHandle {
+    const start = performance.now();
+    const slotIndex = this.captured.length;
+    this.captured.push(undefined as unknown as CassetteInteractionV1);
+    let settled = false;
+
+    return {
+      commit: (result): CassetteInteractionV1 => {
+        if (settled) {
+          throw new Error(
+            `VCR recording handle for slot ${slotIndex} has already been settled`
+          );
+        }
+        settled = true;
+        const durationMs = Math.max(
+          0,
+          Math.round((performance.now() - start) * 100) / 100
+        );
+
+        this.checkRecordScrubCollision({
+          slotIndex,
+          kind: input.kind,
+          provider: input.provider,
+          rawRequest: prepared.rawReqSnapshot,
+          effectiveReq: prepared.effectiveReq,
+          fingerprint: prepared.fingerprint,
+          scrubbedFields: prepared.scrubbedReq.scrubbedFields,
+        });
+
+        const scrubbedResp = this.scrubEnabled
+          ? scrubValueDetailed(result.response, "response")
+          : {
+              value: result.response,
+              redactedCount: 0,
+              rulesApplied: [] as string[],
+              scrubbedFields: [] as string[],
+            };
+
+        this.totalRedactedCount +=
+          prepared.scrubbedReq.redactedCount + scrubbedResp.redactedCount;
+        for (const r of [
+          ...prepared.scrubbedReq.rulesApplied,
+          ...scrubbedResp.rulesApplied,
+        ]) {
+          if (!this.rulesApplied.includes(r)) {
+            this.rulesApplied.push(r);
+          }
+        }
+
+        const scrubbedFields = Array.from(
+          new Set([
+            ...prepared.scrubbedReq.scrubbedFields,
+            ...scrubbedResp.scrubbedFields,
+          ])
+        );
+
+        const interaction: CassetteInteractionV1 = {
+          seq: slotIndex,
+          kind: input.kind,
+          provider: input.provider,
+          fingerprint: prepared.fingerprint,
+          timestamp: new Date().toISOString(),
+          durationMs,
+          request: prepared.effectiveReq,
+          response: scrubbedResp.value,
+          ...(result.usage !== undefined ? { usage: result.usage } : {}),
+          ...(scrubbedFields.length > 0 ? { scrubbedFields } : {}),
+        };
+
+        this.captured[slotIndex] = interaction;
+        this.dirty = true;
+        return interaction;
+      },
+      abort: (): void => {
+        settled = true;
+      },
+    };
+  }
+
+  beginRecordInteraction(
+    input: Omit<VCRInteractionInput, "execute">
+  ): VCRStreamRecordHandle {
+    if (!this.isRecordingEffectiveMode()) {
+      throw new Error(
+        `beginRecordInteraction() is only available in recording mode (current mode: "${this.mode}")`
+      );
+    }
+    const prepared = this.prepareInteractionRequest(input, true);
+    return this.createRecordSlotHandle(input, prepared);
+  }
+
+  async interact(input: VCRInteractionInput): Promise<CassetteInteractionV1> {
+    const isRecording = this.isRecordingEffectiveMode();
+    const prepared = this.prepareInteractionRequest(input, isRecording);
+    const { effectiveReq, fpOpts, fingerprint } = prepared;
+
+    if (isRecording) {
+      const handle = this.createRecordSlotHandle(input, prepared);
       let result: Awaited<ReturnType<VCRInteractionInput["execute"]>>;
       try {
         result = await input.execute();
       } catch (err) {
         // Leave the reserved undefined tombstone so concurrent captures keep their slots.
+        handle.abort();
         throw err;
       }
-      const durationMs = Math.max(
-        0,
-        Math.round((performance.now() - start) * 100) / 100
-      );
-
-      this.checkRecordScrubCollision({
-        slotIndex,
-        kind: input.kind,
-        provider: input.provider,
-        rawRequest: rawReqSnapshot,
-        effectiveReq,
-        fingerprint,
-        scrubbedFields: scrubbedReq.scrubbedFields,
-      });
-
-      const scrubbedResp = this.scrubEnabled
-        ? scrubValueDetailed(result.response, "response")
-        : {
-            value: result.response,
-            redactedCount: 0,
-            rulesApplied: [] as string[],
-            scrubbedFields: [] as string[],
-          };
-
-      this.totalRedactedCount +=
-        scrubbedReq.redactedCount + scrubbedResp.redactedCount;
-      for (const r of [
-        ...scrubbedReq.rulesApplied,
-        ...scrubbedResp.rulesApplied,
-      ]) {
-        if (!this.rulesApplied.includes(r)) {
-          this.rulesApplied.push(r);
-        }
-      }
-
-      const scrubbedFields = Array.from(
-        new Set([...scrubbedReq.scrubbedFields, ...scrubbedResp.scrubbedFields])
-      );
-
-      const interaction: CassetteInteractionV1 = {
-        seq: slotIndex,
-        kind: input.kind,
-        provider: input.provider,
-        fingerprint,
-        timestamp: new Date().toISOString(),
-        durationMs,
-        request: effectiveReq,
-        response: scrubbedResp.value,
-        ...(result.usage !== undefined ? { usage: result.usage } : {}),
-        ...(scrubbedFields.length > 0 ? { scrubbedFields } : {}),
-      };
-
-      this.captured[slotIndex] = interaction;
-      this.dirty = true;
-      return interaction;
+      return handle.commit(result);
     }
 
     if (!this.fileExistedOnLoad) {
