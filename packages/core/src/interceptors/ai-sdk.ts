@@ -349,21 +349,13 @@ export function wrapAISDKModel<T extends AISDKModelLike>(
                   const recorded = cloneReplayValue(value);
                   const chunkBytes = estimateChunkBytes(recorded);
                   if (chunks.length + 1 > captureBounds.maxStreamChunks) {
-                    try {
-                      void reader.cancel().catch(() => {});
-                    } catch {
-                      // ignore cancel errors
-                    }
+                    void reader.cancel().catch(() => {});
                     throw new Error(
                       `evalvcr stream capture exceeded maxStreamChunks (${captureBounds.maxStreamChunks})`
                     );
                   }
                   if (capturedBytes + chunkBytes > captureBounds.maxCaptureBytes) {
-                    try {
-                      void reader.cancel().catch(() => {});
-                    } catch {
-                      // ignore cancel errors
-                    }
+                    void reader.cancel().catch(() => {});
                     throw new Error(
                       `evalvcr stream capture exceeded maxCaptureBytes (${captureBounds.maxCaptureBytes})`
                     );

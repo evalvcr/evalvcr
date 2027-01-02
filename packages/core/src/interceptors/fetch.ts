@@ -53,11 +53,7 @@ async function readBoundedResponseBuffer(
   if (!isBodyless) {
     const declaredLength = parseContentLength(resp.headers.get("content-length"));
     if (declaredLength !== undefined && declaredLength > maxResponseBytes) {
-      try {
-        void resp.body?.cancel().catch(() => {});
-      } catch {
-        // ignore cancel errors
-      }
+      void resp.body?.cancel().catch(() => {});
       throw new Error(
         `evalvcr createVCRFetch: response Content-Length (${declaredLength} bytes) exceeds maxResponseBytes (${maxResponseBytes})`
       );
@@ -84,11 +80,7 @@ async function readBoundedResponseBuffer(
       totalBytes += value.byteLength;
       if (totalBytes > maxResponseBytes) {
         cancelled = true;
-        try {
-          void reader.cancel().catch(() => {});
-        } catch {
-          // ignore cancel errors
-        }
+        void reader.cancel().catch(() => {});
         throw new Error(
           `evalvcr createVCRFetch: response body exceeded maxResponseBytes (${maxResponseBytes} bytes)`
         );
@@ -97,11 +89,7 @@ async function readBoundedResponseBuffer(
     }
   } catch (err) {
     if (!cancelled) {
-      try {
-        void reader.cancel().catch(() => {});
-      } catch {
-        // ignore secondary cancel error
-      }
+      void reader.cancel().catch(() => {});
     }
     throw err;
   } finally {
