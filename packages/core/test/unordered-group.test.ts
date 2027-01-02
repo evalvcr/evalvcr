@@ -3,11 +3,12 @@
 // packages/core/test/unordered-group.test.ts
 // language: TypeScript | runtime: Node >= 20 (Vitest) | EV-20 strict unordered group replay tests
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CassetteDriftError, VCREngine, withVCR } from "../src/cassette.js";
+import { timeoutFault } from "../src/faults.js";
 import {
   clearRegisteredSuites,
   defineEval,
@@ -434,5 +435,197 @@ describe("VCREngine.withUnorderedGroup (EV-20)", () => {
     expect(strictReport.summary.totalTokens).toBe(30);
     const trial = strictReport.suites[0]!.cases[0]!.trials[0]!;
     expect(trial.traces).toHaveLength(2);
+  });
+
+  it("releases delayed non-consuming timeout reservations synchronously against their originating group", async () => {
+    const dir = makeTempDir();
+    await withVCR(
+      { name: "delayed-fault-group", cassetteDir: dir, mode: "record" },
+      async (vcr) => {
+        await callTool(vcr, "step-a");
+        await callTool(vcr, "step-b");
+      }
+    );
+
+    const vcr = new VCREngine({
+      name: "delayed-fault-group",
+      cassetteDir: dir,
+      mode: "strict",
+      faults: [
+        timeoutFault({ seq: 0 }, { delayMs: 0, consumeInteraction: true }),
+        timeoutFault({ seq: 1 }, { delayMs: 40, consumeInteraction: false }),
+      ],
+    });
+
+    let delayedPromise: Promise<string> | undefined;
+    await expect(
+      vcr.withUnorderedGroup(
+        async () => {
+          const pA = callTool(vcr, "step-a");
+          delayedPromise = callTool(vcr, "step-b");
+          delayedPromise.catch(() => {});
+          return Promise.all([pA, delayedPromise]);
+        },
+        { size: 2 }
+      )
+    ).rejects.toThrow(/Injected timeout fault/);
+
+    // Immediately open a replacement group while step-b's delayed timeout is still in flight.
+    // Replaying step-b now must succeed and must not have its group counter decremented when
+    // the earlier delayed non-consuming timeout settles.
+    const replayAfterAbort = await vcr.withUnorderedGroup(
+      async () => {
+        const res = await callTool(vcr, "step-b");
+        await expect(delayedPromise).rejects.toThrow(/Injected timeout fault/);
+        return res;
+      },
+      { size: 1 }
+    );
+    expect(replayAfterAbort).toBe("step-b:ok");
+    expect(() => vcr.verifyComplete()).not.toThrow();
+
+    // Without retrying step-b, verifyComplete() must fail because step-b was NOT consumed.
+    const vcrNoRetry = new VCREngine({
+      name: "delayed-fault-group",
+      cassetteDir: dir,
+      mode: "strict",
+      faults: [
+        timeoutFault({ seq: 0 }, { delayMs: 0, consumeInteraction: true }),
+        timeoutFault({ seq: 1 }, { delayMs: 30, consumeInteraction: false }),
+      ],
+    });
+    let orphanDelayed: Promise<string> | undefined;
+    await expect(
+      vcrNoRetry.withUnorderedGroup(
+        async () => {
+          const pA = callTool(vcrNoRetry, "step-a");
+          orphanDelayed = callTool(vcrNoRetry, "step-b");
+          orphanDelayed.catch(() => {});
+          return Promise.all([pA, orphanDelayed]);
+        },
+        { size: 2 }
+      )
+    ).rejects.toThrow(/Injected timeout fault/);
+    await expect(orphanDelayed).rejects.toThrow(/Injected timeout fault/);
+    expect(() => vcrNoRetry.verifyComplete()).toThrow(CassetteDriftError);
+  });
+
+  it("retains strict drift failure when an unordered group throws after non-contiguous consumption", async () => {
+    const dir = makeTempDir();
+    await withVCR(
+      { name: "partial-throw-group", cassetteDir: dir, mode: "record" },
+      async (vcr) => {
+        await callTool(vcr, "first");
+        await callTool(vcr, "second");
+      }
+    );
+
+    const vcr = new VCREngine({
+      name: "partial-throw-group",
+      cassetteDir: dir,
+      mode: "strict",
+    });
+    await expect(
+      vcr.withUnorderedGroup(
+        async () => {
+          await callTool(vcr, "second");
+          throw new Error("abort-after-non-contiguous");
+        },
+        { size: 2 }
+      )
+    ).rejects.toThrow("abort-after-non-contiguous");
+
+    await callTool(vcr, "first");
+    await callTool(vcr, "second");
+    expect(() => vcr.verifyComplete()).toThrow(CassetteDriftError);
+  });
+
+  it("forwards runner profile: strict into VCREngine for integrity checks and pre-scrub collision failures", async () => {
+    const dir = makeTempDir();
+    const cassetteDir = join(dir, "cassettes");
+    const storageDir = join(dir, "store");
+
+    clearRegisteredSuites();
+    defineEval("strict-profile-integrity-suite", {
+      data: [{ name: "case-1", input: "go", expected: "alpha:ok" }],
+      task: async (_input, { vcr }) => callTool(vcr, "alpha"),
+      scorers: [
+        createScorer({
+          name: "exact",
+          scorer: ({ output, expected }) => (output === expected ? 1 : 0),
+        }),
+      ],
+    });
+
+    const recorded = await runEvals({
+      mode: "record",
+      profile: "strict",
+      cassetteDir,
+      storageDir,
+      persist: false,
+    });
+    expect(recorded.status).toBe("passed");
+
+    // Strip integrity block from cassette on disk: standard passes, strict must fail closed
+    const recordedFiles = readdirSync(cassetteDir).filter((f) => f.endsWith(".json"));
+    expect(recordedFiles).toHaveLength(1);
+    const cassettePath = join(cassetteDir, recordedFiles[0]!);
+    const raw = JSON.parse(readFileSync(cassettePath, "utf8")) as Record<string, unknown>;
+    delete raw.integrity;
+    writeFileSync(cassettePath, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+
+    const stdReplay = await runEvals({
+      mode: "strict",
+      profile: "standard",
+      cassetteDir,
+      storageDir,
+      persist: false,
+    });
+    expect(stdReplay.status).toBe("passed");
+
+    await expect(
+      runEvals({
+        mode: "strict",
+        profile: "strict",
+        cassetteDir,
+        storageDir,
+        persist: false,
+      })
+    ).rejects.toThrow(/integrity\.digest/i);
+
+    // Pre-scrub collision during strict profile recording must fail closed
+    clearRegisteredSuites();
+    const key1 = `${"sk"}-proj-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`;
+    const key2 = `${"sk"}-proj-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`;
+    defineEval("strict-profile-collision-suite", {
+      data: [{ name: "collision-case", input: "go" }],
+      task: async (_input, { vcr }) => {
+        await vcr.interact({
+          kind: "http.fetch",
+          provider: "tools.local",
+          request: { method: "POST", target: "https://tools.local/auth", body: { token: key1 } },
+          execute: () => ({ response: { status: 200, body: { ok: true } } }),
+        });
+        await vcr.interact({
+          kind: "http.fetch",
+          provider: "tools.local",
+          request: { method: "POST", target: "https://tools.local/auth", body: { token: key2 } },
+          execute: () => ({ response: { status: 200, body: { ok: true } } }),
+        });
+        return "ok";
+      },
+      scorers: [createScorer({ name: "ok", scorer: () => 1 })],
+    });
+
+    const collisionRec = await runEvals({
+      mode: "record",
+      profile: "strict",
+      cassetteDir,
+      storageDir,
+      persist: false,
+    });
+    expect(collisionRec.status).not.toBe("passed");
+    const collisionErr = collisionRec.suites[0]!.cases[0]!.trials[0]!.error ?? "";
+    expect(collisionErr).toMatch(/collision/i);
   });
 });

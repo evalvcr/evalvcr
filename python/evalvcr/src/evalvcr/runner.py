@@ -353,6 +353,7 @@ def _run_case(
             sanitize_cassette_name(trial_cassette_name),
             cassette_dir=resolved_cassette_dir,
             mode=effective_mode,
+            profile="strict" if strict_profile else "standard",
             request_normalizers=opts.get("requestNormalizers"),
             faults=opts.get("faults"),
             fault_seed=opts.get("faultSeed", DEFAULT_FAULT_SEED),

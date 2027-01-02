@@ -810,27 +810,32 @@ export class VCREngine implements VCRController {
     if (!fault) {
       return null;
     }
+    const originatingGroup = this.activeUnorderedGroup;
     const releaseGroupSlotIfNonConsuming = (): void => {
-      const group = this.activeUnorderedGroup;
-      if (!group || fault.consumeInteraction) {
+      if (!originatingGroup || fault.consumeInteraction) {
         return;
       }
       if (this.consumedIndices.delete(params.slotIndex)) {
-        group.consumed = Math.max(0, group.consumed - 1);
-        let maxIdx = group.start - 1;
-        for (let i = group.start; i < group.end; i += 1) {
+        originatingGroup.consumed = Math.max(0, originatingGroup.consumed - 1);
+        let maxIdx = originatingGroup.start - 1;
+        for (let i = originatingGroup.start; i < originatingGroup.end; i += 1) {
           if (this.consumedIndices.has(i)) {
             maxIdx = i;
           }
         }
-        group.maxIndex = maxIdx;
+        originatingGroup.maxIndex = maxIdx;
       }
     };
     if (fault.consumeInteraction) {
-      if (params.strict && !this.activeUnorderedGroup) {
+      if (params.strict && !originatingGroup) {
         this.cursor += 1;
       }
       this.consumedIndices.add(params.slotIndex);
+    } else {
+      // Release the unordered-group reservation synchronously against its
+      // originating group before awaiting any timeout delay so an early group
+      // exit or replacement group cannot retain or corrupt group counts.
+      releaseGroupSlotIfNonConsuming();
     }
     if (fault.action.type === "timeout") {
       const requestedDelayMs = fault.action.delayMs ?? 0;
@@ -838,14 +843,11 @@ export class VCREngine implements VCRController {
       if (delayMs > 0) {
         await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
       }
-      releaseGroupSlotIfNonConsuming();
       throw createFaultError({ event: fault.event, action: fault.action });
     }
     if (!fault.syntheticInteraction) {
-      releaseGroupSlotIfNonConsuming();
       throw new Error(`Fault rule "${fault.event.ruleId}" produced no synthetic interaction`);
     }
-    releaseGroupSlotIfNonConsuming();
     return fault.syntheticInteraction;
   }
 

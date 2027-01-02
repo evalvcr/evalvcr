@@ -258,22 +258,30 @@ describe("scrubber adversarial hardening", () => {
       return performance.now() - start;
     };
 
-    const medianMs = (p: ReturnType<typeof makePayloads>): number => {
-      const times = [runBatch(p), runBatch(p), runBatch(p)].sort((a, b) => a - b);
-      return times[1]!;
-    };
-
-    const small = makePayloads(0.1);
+    const small = makePayloads(1 / 16);
     const full = makePayloads(1);
 
-    // Warm up JIT/regex compilation before timing
+    // Warm up JIT/regex compilation on both scales before timing
     runBatch(small);
+    runBatch(full);
 
-    const tSmall = medianMs(small);
-    const tFull = medianMs(full);
+    // Equal-work 16x split: 16 runs of N/16 process the exact same total input bytes as 1 run of N.
+    // Linear O(N) yields ratio ~1.0; quadratic O(N^2) yields ratio ~16.0 (decisively > 5).
+    const smallSamples: number[] = [];
+    const fullSamples: number[] = [];
+    for (let round = 0; round < 3; round += 1) {
+      const s0 = performance.now();
+      for (let i = 0; i < 16; i += 1) {
+        runBatch(small);
+      }
+      smallSamples.push(performance.now() - s0);
+      fullSamples.push(runBatch(full));
+    }
+
+    const tSmallTotal = Math.min(...smallSamples);
+    const tFull = Math.min(...fullSamples);
     expect(tFull).toBeLessThan(2000);
-    // 10x input growth: linear ~10x vs quadratic ~100x
-    expect(tFull / Math.max(tSmall, 0.5)).toBeLessThan(35);
+    expect(tFull / Math.max(tSmallTotal, 0.5)).toBeLessThan(5);
   });
 });
 
